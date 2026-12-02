@@ -612,8 +612,8 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const recordEntryKey = uniqueId('chs_record_entry');
 
     const defaultName = isUpdate ? existing.name : targetCharName;
-    const defaultRecordConn = canRecordConn && (isUpdate ? Boolean(existing.recordConnection) : false);
-    const defaultRecordWb = isUpdate ? Boolean(existing.recordWorldbooks) : false;
+    const defaultRecordConn = canRecordConn && (isUpdate ? Boolean(existing.recordConnection) : true);
+    const defaultRecordWb = isUpdate ? Boolean(existing.recordWorldbooks) : true;
     const defaultRecordEntry = isUpdate ? existing.recordEntries !== false : true;
 
     const charHint = currentChar
