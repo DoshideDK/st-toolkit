@@ -121,7 +121,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
       toastr.warning('请先完成消息编辑再重新生成。', '后台生成');
       return null;
     }
-    if (!lastMsg || lastMsg.is_user) {
+    if (!lastMsg || lastMsg.is_user || lastMsg.is_system) {
       mode = 'send';
       userText = '';
     } else {
@@ -149,8 +149,9 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
 
   let targetMesId = -1;
   let swipeIndex = 0;
+  let prevRegenSnapshot = null;
 
-  // 阶段 1：写入用户消息与 AI 占位楼层 / 新 Swipe 槽位
+  // 阶段 1：写入用户消息与 AI 占位楼层 / 替换当前空闲 Swipe 槽位 / 新建 Swipe 槽位
   if (mode === 'send') {
     if (runtime.isSendStarting) return null;
     runtime.isSendStarting = true;
@@ -186,11 +187,52 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
       runtime.isSendStarting = false;
     }
   } else if (mode === 'regenerate') {
-    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedIso, generationId);
-    chatArr[mesId] = freshAiMsg;
+    const msg = chatArr[mesId];
+    if (!msg || msg.is_user || msg.is_system) return null;
+    st.ensureMessageSwipesInitialized(msg);
+
+    const curSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+    const existingTaskId = msg.swipe_info?.[curSwipeId]?.[TASK_TRACK_KEY];
+    if (existingTaskId && tasks.has(existingTaskId)) {
+      return null;
+    }
+
+    // 仅替换当前非忙碌 Swipe 槽位，完整保留同楼层的其他兄弟 Swipe 及其分支树与后台任务
+    prevRegenSnapshot = {
+      swipeId: curSwipeId,
+      text: msg.swipes[curSwipeId],
+      swipeInfo: structuredClone(msg.swipe_info[curSwipeId] || {}),
+      send_date: msg.send_date,
+      gen_started: msg.gen_started,
+      gen_finished: msg.gen_finished,
+      extra: structuredClone(msg.extra || {}),
+    };
+
+    const sendDate = ctx.humanizedDateTime();
+    const genStarted = startedIso;
+    const freshExtra = {
+      api: ctx.mainApi,
+      model: ctx.getChatCompletionModel?.() || '',
+    };
+
+    msg.swipes[curSwipeId] = '...';
+    msg.swipe_info[curSwipeId] = {
+      send_date: sendDate,
+      gen_started: genStarted,
+      gen_finished: null,
+      [TASK_TRACK_KEY]: generationId,
+      extra: structuredClone(freshExtra),
+    };
+    msg.swipe_id = curSwipeId;
+    msg.mes = '...';
+    msg.send_date = sendDate;
+    msg.gen_started = genStarted;
+    msg.gen_finished = null;
+    msg.extra = freshExtra;
+
     targetMesId = mesId;
-    swipeIndex = 0;
-    rerenderMessageInPlace(ctx, targetMesId, freshAiMsg, { scroll: true });
+    swipeIndex = curSwipeId;
+    rerenderMessageInPlace(ctx, targetMesId, msg, { scroll: true });
   } else if (mode === 'swipe') {
     const msg = chatArr[mesId];
     if (!msg || msg.is_user || msg.is_system) return null;
@@ -295,6 +337,25 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
         curMsg.swipe_id = Math.min(curMsg.swipe_id, curMsg.swipes.length - 1);
         curMsg.mes = curMsg.swipes[curMsg.swipe_id] ?? '';
         rerenderMessageInPlace(st.getContext(), targetMesId, curMsg, { scroll: false });
+      }
+    } else if (mode === 'regenerate' && prevRegenSnapshot && st.computeCurrentChatKey() === chatKey) {
+      const curMsg = st.getContext().chat?.[targetMesId];
+      const snap = prevRegenSnapshot;
+      if (
+        curMsg &&
+        Array.isArray(curMsg.swipes) &&
+        curMsg.swipe_info?.[snap.swipeId]?.[TASK_TRACK_KEY] === generationId
+      ) {
+        curMsg.swipes[snap.swipeId] = snap.text;
+        curMsg.swipe_info[snap.swipeId] = snap.swipeInfo;
+        if (curMsg.swipe_id === snap.swipeId) {
+          curMsg.mes = snap.text ?? '';
+          curMsg.send_date = snap.send_date;
+          curMsg.gen_started = snap.gen_started;
+          curMsg.gen_finished = snap.gen_finished;
+          curMsg.extra = snap.extra;
+          rerenderMessageInPlace(st.getContext(), targetMesId, curMsg, { scroll: false });
+        }
       }
     }
     notifyState(chatKey);
