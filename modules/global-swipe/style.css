@@ -1,0 +1,120 @@
+/* ==================== 全局 Swipe 历史楼层显隐控制 ==================== */
+/* 仅作用于 .mes:not(.last_mes).stk-gs-eligible，完全不干扰末层原生逻辑 */
+
+/* 1. 模式 multi（默认）：仅多 Swipe 或正在生成的历史 AI 楼层显示计数与左右箭头 */
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-generating) .swipes-counter,
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi .swipe_left,
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-generating) .swipe_right {
+  opacity: 0.35 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 2. 模式 all：所有历史 AI 楼层均显示计数；多条显示左箭头；多条或可新建显示右箭头 */
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible .swipes-counter,
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi .swipe_left,
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-can-create, .stk-gs-generating) .swipe_right {
+  opacity: 0.35 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 3. 模式 hover：仅悬停/聚焦或正在生成时显示 */
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible:is(:hover, :focus-within, .stk-gs-generating) .swipes-counter,
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi:is(:hover, :focus-within, .stk-gs-generating) .swipe_left,
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-can-create, .stk-gs-generating):is(:hover, :focus-within, .stk-gs-generating) .swipe_right {
+  opacity: 0.45 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 历史楼层位于末条且右箭头将触发后台新建时，与原生 .last_swipe 一致略微提亮提示（仅在按钮可见时生效） */
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-at-last.stk-gs-can-create:is(.stk-gs-multi, .stk-gs-generating) .swipe_right,
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-at-last.stk-gs-can-create .swipe_right,
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-at-last.stk-gs-can-create:is(:hover, :focus-within, .stk-gs-generating) .swipe_right {
+  opacity: 0.72 !important;
+}
+
+/* 悬停在按钮或计数上时高亮 */
+body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
+  opacity: 0.9 !important;
+}
+
+/* 后台生成中状态指示（脉冲小圆点） */
+.stk-gs-gen-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--SmartThemeQuoteColor, #4ade80);
+  margin-right: 4px;
+  align-self: center;
+  flex-shrink: 0;
+  animation: stk-gs-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes stk-gs-pulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+/* 历史楼层 Swipe Picker 注入的「切换」按钮 */
+.stk-gs-picker-go {
+  min-width: 64px;
+  text-align: center;
+}
+
+/* ==================== 设置面板内部样式 ==================== */
+.stk-gs-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.stk-gs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stk-gs-label {
+  opacity: 0.85;
+  font-size: 12px;
+}
+
+.stk-gs-select {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+  color: var(--SmartThemeBodyColor, inherit);
+  font-size: 12px;
+}
+
+.stk-gs-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.stk-gs-hint {
+  font-size: 11px;
+  opacity: 0.65;
+  line-height: 1.4;
+}

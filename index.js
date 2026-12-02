@@ -3,6 +3,7 @@ import { registry } from './core/registry.js';
 import { mountSettingsUI } from './core/ui.js';
 import { initGenerationTracker } from './shared/generation.js';
 import backgroundGenerate from './modules/background-generate/index.js';
+import globalSwipe from './modules/global-swipe/index.js';
 import messageQueue from './modules/message-queue/index.js';
 import fastChatManager from './modules/fast-chat-manager/index.js';
 import cacheUsageLog from './modules/cache-usage-log/index.js';
@@ -11,6 +12,7 @@ import quoteFormat from './modules/quote-format/index.js';
 
 const MODULES = [
   backgroundGenerate,
+  globalSwipe,
   messageQueue,
   fastChatManager,
   cacheUsageLog,
