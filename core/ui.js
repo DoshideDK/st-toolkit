@@ -54,31 +54,56 @@ function renderModuleList(body) {
     card.className = `${CSS_PREFIX}-card`;
     card.dataset.moduleId = mod.id;
 
-    const head = document.createElement('label');
-    head.className = `${CSS_PREFIX}-card-head`;
+    const head = document.createElement('div');
+    head.className = `${CSS_PREFIX}-card-head${mod.hasSettingsUI ? ` ${CSS_PREFIX}-expandable` : ''}`;
     head.innerHTML = `
       <input type="checkbox" class="${CSS_PREFIX}-toggle" ${mod.enabled ? 'checked' : ''} />
       <span class="${CSS_PREFIX}-card-info">
         <span class="${CSS_PREFIX}-card-name">${escapeHtml(mod.name)}</span>
         ${mod.description ? `<span class="${CSS_PREFIX}-card-desc">${escapeHtml(mod.description)}</span>` : ''}
       </span>
+      ${mod.hasSettingsUI ? `<i class="${CSS_PREFIX}-chevron fa-solid fa-chevron-right"></i>` : ''}
     `;
 
     const checkbox = head.querySelector(`.${CSS_PREFIX}-toggle`);
+    const chevron = head.querySelector(`.${CSS_PREFIX}-chevron`);
+    let settingsWrap = null;
+    let expanded = false;
+
+    const setExpanded = next => {
+      if (!settingsWrap) return;
+      expanded = Boolean(next);
+      settingsWrap.hidden = !expanded;
+      if (chevron) {
+        chevron.classList.toggle('fa-chevron-down', expanded);
+        chevron.classList.toggle('fa-chevron-right', !expanded);
+      }
+    };
+
+    checkbox.addEventListener('click', e => {
+      e.stopPropagation();
+    });
+
     checkbox.addEventListener('change', () => {
       registry.toggle(mod.id, checkbox.checked);
-      if (settingsWrap) {
-        settingsWrap.hidden = !checkbox.checked;
+      if (!checkbox.checked && expanded) {
+        setExpanded(false);
       }
     });
 
+    if (mod.hasSettingsUI) {
+      head.addEventListener('click', e => {
+        if (e.target === checkbox || e.target.closest(`.${CSS_PREFIX}-toggle`)) return;
+        setExpanded(!expanded);
+      });
+    }
+
     card.appendChild(head);
 
-    let settingsWrap = null;
     if (mod.hasSettingsUI) {
       settingsWrap = document.createElement('div');
       settingsWrap.className = `${CSS_PREFIX}-card-settings`;
-      settingsWrap.hidden = !mod.enabled;
+      settingsWrap.hidden = true;
       const modCtx = registry.getReadonlyContext(mod.id);
       try {
         mod.def.renderSettings(settingsWrap, modCtx);
