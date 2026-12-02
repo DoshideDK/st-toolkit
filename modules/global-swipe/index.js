@@ -8,7 +8,12 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
-import { handleHistoricalSwipeClick, handleNativeSwipeRestore } from './actions.js';
+import {
+  handleHistoricalSwipeClick,
+  handleNativeSwipeRestore,
+  revealBranchPath,
+  scrollToMessage,
+} from './actions.js';
 import {
   cleanupAllUI,
   observeHistoricalSwipePicker,
@@ -77,10 +82,23 @@ function bindHistoricalSwipeClicks(modCtx) {
   };
 }
 
+const service = {
+  revealBranchPath: (steps, opts = {}) => {
+    if (!activeCtx) return Promise.resolve(false);
+    return revealBranchPath(activeCtx, steps, {
+      onAfterSwitch: id => refreshMessageSwipeUI(activeCtx, id),
+      onAfterBranchChange: () => scheduleRefreshAll(activeCtx),
+      ...opts,
+    });
+  },
+  scrollToMessage: (mesId, opts = {}) => scrollToMessage(mesId, opts),
+};
+
 export default {
   id: 'global-swipe',
   name: '全局 Swipe',
   description: '允许在所有历史 AI 楼层查看与切换 Swipe，并在开启后台生成时直接为历史楼层新建 Swipe。',
+  service,
   defaultSettings: {
     enabled: true,
     branchMode: 'dependency', // 'dependency' | 'inplace'

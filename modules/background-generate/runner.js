@@ -143,6 +143,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
   const rawUserText = mode === 'send' ? String(userText ?? '') : '';
   const hasUserText = mode === 'send' && Boolean(rawUserText.trim());
   const startedAt = Date.now();
+  const startedIso = new Date(startedAt).toISOString();
   const generationId = `bg_${mode}_${ctx.uuidv4()}`;
   const $ta = $('#send_textarea');
 
@@ -170,7 +171,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
         return null;
       }
 
-      const aiMsg = buildAiPlaceholder(ctx, ch, startedAt, generationId);
+      const aiMsg = buildAiPlaceholder(ctx, ch, startedIso, generationId);
       chatArr.push(aiMsg);
       targetMesId = chatArr.length - 1;
       swipeIndex = 0;
@@ -185,7 +186,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
       runtime.isSendStarting = false;
     }
   } else if (mode === 'regenerate') {
-    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt, generationId);
+    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedIso, generationId);
     chatArr[mesId] = freshAiMsg;
     targetMesId = mesId;
     swipeIndex = 0;
@@ -197,7 +198,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
 
     const newSwipeIndex = msg.swipes.length;
     const sendDate = ctx.humanizedDateTime();
-    const genStarted = new Date(startedAt).toISOString();
+    const genStarted = startedIso;
     msg.swipes.push('...');
     msg.swipe_info.push({
       send_date: sendDate,
@@ -235,6 +236,8 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
     targetMesId,
     swipeIndex,
     startedAt,
+    startedIso,
+    finishedIso: null,
     text: '',
     reasoning: '',
     reasoningSignature: null,
@@ -403,9 +406,9 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
       ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
       : '';
 
-    await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
+    const persistRes = await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
     task.status = wasStopped ? 'stopped' : 'done';
-    recordRecentTask(task, task.status);
+    recordRecentTask(task, task.status, '', { wasVisible: persistRes?.wasVisible });
     bus.emit(wasStopped ? 'bg:task:stopped' : 'bg:task:done', taskSummary(task, { chars: finalText.length }));
   })()
     .catch(async err => {

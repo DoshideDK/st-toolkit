@@ -4,9 +4,9 @@ import { LOG } from './state.js';
 
 const STREAM_RENDER_INTERVAL_MS = 60;
 
-export function buildAiPlaceholder(ctx, ch, startedAt, taskId = null) {
+export function buildAiPlaceholder(ctx, ch, startedIso, taskId = null) {
   const sendDate = ctx.humanizedDateTime();
-  const genStarted = new Date(startedAt).toISOString();
+  const genStarted = typeof startedIso === 'string' ? startedIso : new Date(startedIso).toISOString();
   const swipeInfoItem = {
     send_date: sendDate,
     gen_started: genStarted,
@@ -55,6 +55,9 @@ export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = fals
 
   msg.swipes[swipeIndex] = displayText;
   const swipeInfo = msg.swipe_info[swipeIndex] || (msg.swipe_info[swipeIndex] = {});
+  if (!swipeInfo.gen_started && task.startedIso) {
+    swipeInfo.gen_started = task.startedIso;
+  }
   swipeInfo.extra = swipeInfo.extra || {};
   if (task.reasoning) {
     swipeInfo.extra.reasoning = task.reasoning;

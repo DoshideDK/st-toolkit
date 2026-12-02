@@ -25,26 +25,116 @@ export function hasTaskOnMessage(msg, taskId) {
 }
 
 /**
- * 递归搜索隐藏分支数组中的目标任务槽位。
+ * 递归搜索隐藏分支数组中的目标任务槽位，并返回从顶层开始的分支切换路径。
  */
-function findInBranchArray(messages, taskId) {
+function findPathInBranchArray(messages, matcher, baseMesId, prefixSteps) {
   if (!Array.isArray(messages)) return null;
   for (let idx = 0; idx < messages.length; idx++) {
     const msg = messages[idx];
     if (!msg || !Array.isArray(msg.swipe_info)) continue;
+    const absMesId = baseMesId + idx;
 
     for (let s = 0; s < msg.swipe_info.length; s++) {
       const info = msg.swipe_info[s];
       if (!info) continue;
-      if (info[TASK_TRACK_KEY] === taskId) {
-        return { msg, swipeIndex: s, isLive: false, mesId: -1 };
+      if (matchSwipeInfo(info, matcher)) {
+        return {
+          msg,
+          swipeIndex: s,
+          isLive: false,
+          mesId: -1,
+          absMesId,
+          steps: [...prefixSteps, { mesId: absMesId, swipeIndex: s }],
+        };
       }
       const tail = info[BRANCH_TAIL_KEY];
       if (Array.isArray(tail) && tail.length > 0) {
-        const nested = findInBranchArray(tail, taskId);
+        const nested = findPathInBranchArray(
+          tail,
+          matcher,
+          absMesId + 1,
+          [...prefixSteps, { mesId: absMesId, swipeIndex: s }],
+        );
         if (nested) return nested;
       }
     }
+  }
+  return null;
+}
+
+function matchSwipeInfo(info, { taskId, startedIso, finishedIso }) {
+  if (!info) return false;
+  if (taskId && info[TASK_TRACK_KEY] === taskId) {
+    return true;
+  }
+  if (!taskId && startedIso && info.gen_started === startedIso) {
+    if (!finishedIso || !info.gen_finished || info.gen_finished === finishedIso) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 在整棵聊天消息树（含当前可见 chat[] 与所有隐藏分支）中查找目标任务对应的完整分支切换路径。
+ * 优先按 taskId（进行中任务）匹配；若已落盘清除，则回退按 startedIso（gen_started）+ finishedIso 匹配。
+ *
+ * @param {Array<object>} chatArray 顶层可见消息数组
+ * @param {{ taskId?: string, startedIso?: string, finishedIso?: string }} matcher
+ * @returns {{
+ *   msg: object,
+ *   swipeIndex: number,
+ *   isLive: boolean,
+ *   mesId: number,
+ *   absMesId: number,
+ *   steps: Array<{ mesId: number, swipeIndex: number }>,
+ * } | null}
+ */
+export function findTaskPath(chatArray, { taskId = '', startedIso = '', finishedIso = '' } = {}) {
+  if (!Array.isArray(chatArray)) return null;
+
+  const trySearch = matcher => {
+    // 1. 优先搜索当前可见层
+    for (let idx = 0; idx < chatArray.length; idx++) {
+      const msg = chatArray[idx];
+      if (!msg || !Array.isArray(msg.swipe_info)) continue;
+      for (let s = 0; s < msg.swipe_info.length; s++) {
+        if (matchSwipeInfo(msg.swipe_info[s], matcher)) {
+          return {
+            msg,
+            swipeIndex: s,
+            isLive: true,
+            mesId: idx,
+            absMesId: idx,
+            steps: [{ mesId: idx, swipeIndex: s }],
+          };
+        }
+      }
+    }
+
+    // 2. 递归搜索隐藏在 swipe_info[s][BRANCH_TAIL_KEY] 中的所有分支
+    for (let idx = 0; idx < chatArray.length; idx++) {
+      const msg = chatArray[idx];
+      if (!msg || !Array.isArray(msg.swipe_info)) continue;
+      for (let s = 0; s < msg.swipe_info.length; s++) {
+        const tail = msg.swipe_info[s]?.[BRANCH_TAIL_KEY];
+        if (Array.isArray(tail) && tail.length > 0) {
+          const hit = findPathInBranchArray(tail, matcher, idx + 1, [{ mesId: idx, swipeIndex: s }]);
+          if (hit) return hit;
+        }
+      }
+    }
+
+    return null;
+  };
+
+  if (taskId) {
+    const byId = trySearch({ taskId });
+    if (byId) return byId;
+  }
+  if (startedIso) {
+    const byTime = trySearch({ startedIso, finishedIso });
+    if (byTime) return byTime;
   }
   return null;
 }
@@ -56,33 +146,8 @@ function findInBranchArray(messages, taskId) {
  * @returns {{ msg: object, swipeIndex: number, isLive: boolean, mesId: number } | null}
  */
 export function findMessageByTaskId(chatArray, taskId) {
-  if (!Array.isArray(chatArray) || !taskId) return null;
-
-  // 1. 优先搜索当前可见层
-  for (let idx = 0; idx < chatArray.length; idx++) {
-    const msg = chatArray[idx];
-    if (!msg || !Array.isArray(msg.swipe_info)) continue;
-    for (let s = 0; s < msg.swipe_info.length; s++) {
-      if (msg.swipe_info[s]?.[TASK_TRACK_KEY] === taskId) {
-        return { msg, swipeIndex: s, isLive: true, mesId: idx };
-      }
-    }
-  }
-
-  // 2. 递归搜索隐藏在 swipe_info[s][BRANCH_TAIL_KEY] 中的所有分支
-  for (let idx = 0; idx < chatArray.length; idx++) {
-    const msg = chatArray[idx];
-    if (!msg || !Array.isArray(msg.swipe_info)) continue;
-    for (let s = 0; s < msg.swipe_info.length; s++) {
-      const tail = msg.swipe_info[s]?.[BRANCH_TAIL_KEY];
-      if (Array.isArray(tail) && tail.length > 0) {
-        const hit = findInBranchArray(tail, taskId);
-        if (hit) return hit;
-      }
-    }
-  }
-
-  return null;
+  if (!taskId) return null;
+  return findTaskPath(chatArray, { taskId });
 }
 
 /**

@@ -9,9 +9,11 @@
  * - 历史楼层末条新建 Swipe（自然通过 ctx.getService('background-generate') 委派，无服务时自然降级为循环）
  */
 
+import { CSS_PREFIX } from '../../core/meta.js';
 import { BRANCH_TAIL_KEY } from '../../shared/swipe-branch.js';
 
 const LOG = '[全局 Swipe]';
+const JUMP_FLASH_CLASS = `${CSS_PREFIX}-gs-jump-flash`;
 export { BRANCH_TAIL_KEY };
 
 let isSwitching = false;
@@ -159,6 +161,79 @@ function hasNativeBusyConflict(modCtx) {
 }
 
 /**
+ * 记录切换前目标楼层在 #chat 视口中的相对位置，用于切换后锁定视口停留在当前楼层。
+ */
+function captureMessageScrollAnchor(mesId) {
+  const chatEl = document.getElementById('chat');
+  const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+  if (!chatEl || !mesEl) return null;
+  const chatRect = chatEl.getBoundingClientRect();
+  const mesRect = mesEl.getBoundingClientRect();
+  return {
+    offsetTop: mesRect.top - chatRect.top,
+    scrollTop: chatEl.scrollTop,
+  };
+}
+
+/**
+ * 恢复 #chat 滚动位置，使其停留在目标楼层，不因下方恢复新楼层或高度变化而跳到底部。
+ */
+function restoreMessageScrollAnchor(mesId, anchor, { stabilize = false } = {}) {
+  const apply = () => {
+    const chatEl = document.getElementById('chat');
+    const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+    if (!chatEl || !mesEl) return;
+
+    const chatRect = chatEl.getBoundingClientRect();
+    const mesRect = mesEl.getBoundingClientRect();
+    // 若切换前该楼层顶部在视口内，保持原相对偏移；若楼层过长导致顶部已滚出视口上方，则对齐到视口顶部偏下 16px
+    const desiredOffset =
+      anchor && Number.isFinite(anchor.offsetTop) && anchor.offsetTop >= 0
+        ? Math.min(anchor.offsetTop, Math.max(16, chatEl.clientHeight - 80))
+        : 16;
+    const nextScrollTop = chatEl.scrollTop + (mesRect.top - chatRect.top) - desiredOffset;
+    chatEl.scrollTop = Math.max(0, nextScrollTop);
+  };
+
+  apply();
+  if (stabilize) {
+    window.requestAnimationFrame(() => {
+      apply();
+      window.requestAnimationFrame(apply);
+    });
+  }
+}
+
+/**
+ * 将聊天视图滚动到指定楼层，并可选高亮提示。
+ */
+export function scrollToMessage(mesId, { flash = false } = {}) {
+  const apply = () => {
+    const chatEl = document.getElementById('chat');
+    const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+    if (!chatEl || !mesEl) return false;
+
+    const chatRect = chatEl.getBoundingClientRect();
+    const mesRect = mesEl.getBoundingClientRect();
+    const desiredOffset = mesRect.height < chatEl.clientHeight * 0.75 ? Math.min(60, chatEl.clientHeight * 0.15) : 16;
+    const nextScrollTop = chatEl.scrollTop + (mesRect.top - chatRect.top) - desiredOffset;
+    chatEl.scrollTop = Math.max(0, nextScrollTop);
+
+    if (flash) {
+      mesEl.classList.remove(JUMP_FLASH_CLASS);
+      void mesEl.offsetWidth;
+      mesEl.classList.add(JUMP_FLASH_CLASS);
+      window.setTimeout(() => mesEl.classList.remove(JUMP_FLASH_CLASS), 1400);
+    }
+    return true;
+  };
+
+  const ok = apply();
+  window.requestAnimationFrame(() => apply());
+  return ok;
+}
+
+/**
  * 同步分支切换后 mesId 之后的 DOM 节点。
  * 若切到空分支（mesId 成为新末层），补齐 last_mes 类并交还原生末层 Swipe 控件。
  */
@@ -217,6 +292,8 @@ export async function switchHistoricalSwipe(
     return false;
   }
 
+  const scrollAnchor = captureMessageScrollAnchor(mesId);
+
   isSwitching = true;
   try {
     const prevSwipeId = msg.swipe_id;
@@ -268,6 +345,9 @@ export async function switchHistoricalSwipe(
         console.warn(LOG, `重渲染楼层 #${mesId} 后续分支失败:`, err);
       }
     }
+
+    // 4.5 锁定视口停留在当前切换的楼层，不因下方恢复新楼层而跳到底部
+    restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: branchChanged });
 
     // 5. 刷新 UI 状态、通知后台生成同步流式可见性并触发原生 MESSAGE_SWIPED 事件
     if (branchChanged && onAfterBranchChange) {
@@ -327,12 +407,16 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
   const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
   if (!Array.isArray(savedTail) || savedTail.length === 0) return false;
 
+  const scrollAnchor = captureMessageScrollAnchor(mesId);
+
   isSwitching = true;
   try {
     stCtx.chat.push(...structuredClone(savedTail));
     delete targetInfo[BRANCH_TAIL_KEY];
 
     await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+    // 末层原生 swipe 切回有后续楼层的分支时，强力锁定在当前楼层，防止原生动画或新楼层把视口带到底部
+    restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: true });
     onAfterRestore?.();
     modCtx.bus.emit('gs:branch:changed', { mesId });
 
@@ -438,5 +522,140 @@ export async function handleHistoricalSwipeClick(
   // 未启用后台生成或不允许新建时，自然降级为循环切回第 1 条
   if (total > 1) {
     await switchHistoricalSwipe(modCtx, mesId, 0, { onAfterSwitch, onAfterBranchChange });
+  }
+}
+
+/**
+ * 按分支路径 steps = [{ mesId, swipeIndex }, ...] 依次展开依赖分支并切换到目标楼层的目标 Swipe。
+ * 兼容隐藏分支与末层楼层，供后台生成跳转等跨模块协作使用。
+ */
+export async function revealBranchPath(
+  modCtx,
+  steps,
+  { scroll = true, flash = true, onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx || !Array.isArray(steps) || steps.length === 0) return false;
+  if (isSwitching) return false;
+  if (!(await waitIfBgPrepping(modCtx))) return false;
+  if (hasNativeBusyConflict(modCtx)) return false;
+
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  if (!Array.isArray(stCtx?.chat)) return false;
+
+  const dependencyMode = isDependencyMode(modCtx);
+  const finalStep = steps[steps.length - 1];
+
+  isSwitching = true;
+  try {
+    let firstChangedMesId = -1;
+    let branchChanged = false;
+    let anyChanged = false;
+
+    for (let i = 0; i < steps.length; i++) {
+      const { mesId, swipeIndex } = steps[i];
+      if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) {
+        return false;
+      }
+
+      const msg = stCtx.chat[mesId];
+      if (!msg || msg.is_user || msg.is_system) return false;
+      st.ensureMessageSwipesInitialized(msg);
+
+      if (!Number.isInteger(swipeIndex) || swipeIndex < 0 || swipeIndex >= msg.swipes.length) {
+        return false;
+      }
+
+      if (msg.swipe_id === swipeIndex) {
+        continue;
+      }
+
+      const prevSwipeId = msg.swipe_id;
+      syncCurrentToSwipe(stCtx, msg);
+
+      // 中间祖先节点强制走依赖分支展开；最后一个目标节点遵循当前模式
+      const shouldManageBranch = i < steps.length - 1 || dependencyMode;
+      if (shouldManageBranch) {
+        const currentTail = stCtx.chat.splice(mesId + 1);
+        const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
+        if (currentTail.length > 0) {
+          prevInfo[BRANCH_TAIL_KEY] = structuredClone(currentTail);
+          branchChanged = true;
+        } else {
+          delete prevInfo[BRANCH_TAIL_KEY];
+        }
+      }
+
+      syncSwipeToMessage(msg, swipeIndex);
+
+      if (shouldManageBranch) {
+        const targetInfo = msg.swipe_info[swipeIndex];
+        const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
+        if (Array.isArray(savedTail) && savedTail.length > 0) {
+          stCtx.chat.push(...structuredClone(savedTail));
+          delete targetInfo[BRANCH_TAIL_KEY];
+          branchChanged = true;
+        }
+      }
+
+      anyChanged = true;
+      if (firstChangedMesId === -1) {
+        firstChangedMesId = mesId;
+      }
+    }
+
+    if (anyChanged && firstChangedMesId !== -1) {
+      const firstMsg = stCtx.chat[firstChangedMesId];
+      if (firstMsg) {
+        try {
+          stCtx.updateMessageBlock(firstChangedMesId, firstMsg, { rerenderMessage: true });
+        } catch (err) {
+          console.warn(LOG, `跳转重渲染楼层 #${firstChangedMesId} 失败:`, err);
+        }
+        syncAuxiliaryMessageDOM(firstChangedMesId, firstMsg);
+      }
+
+      if (branchChanged) {
+        try {
+          await syncTailDOMAfterBranchSwitch(modCtx, stCtx, firstChangedMesId);
+        } catch (err) {
+          console.warn(LOG, `跳转重渲染楼层 #${firstChangedMesId} 后续分支失败:`, err);
+        }
+      }
+
+      st.refreshSwipeUI(stCtx, finalStep.mesId);
+
+      if (branchChanged && onAfterBranchChange) {
+        onAfterBranchChange();
+      } else {
+        onAfterSwitch?.(finalStep.mesId);
+      }
+
+      if (branchChanged) {
+        modCtx.bus.emit('gs:branch:changed', { mesId: finalStep.mesId });
+      }
+
+      internalSwipeEmitDepth++;
+      try {
+        await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPED, finalStep.mesId);
+      } catch (err) {
+        console.warn(LOG, '派发 MESSAGE_SWIPED 事件异常:', err);
+      } finally {
+        internalSwipeEmitDepth--;
+      }
+
+      try {
+        await stCtx.saveChat();
+      } catch (err) {
+        console.warn(LOG, '跳转分支后保存聊天失败:', err);
+      }
+    }
+
+    if (scroll) {
+      scrollToMessage(finalStep.mesId, { flash });
+    }
+    return true;
+  } finally {
+    isSwitching = false;
   }
 }

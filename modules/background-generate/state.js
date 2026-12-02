@@ -1,6 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
-import { hasTaskOnMessage } from '../../shared/swipe-branch.js';
+import { findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
@@ -24,6 +24,7 @@ export const runtime = {
   isSendStarting: false,
   destroyed: false,
   ignoreSyntheticSwipeRightUntil: 0,
+  getService: null,
 };
 
 export function isPreppingPrompt() {
@@ -101,8 +102,10 @@ export function isChatBusy(chatKey) {
   return getActiveTasksForChat(chatKey).length > 0;
 }
 
-export function recordRecentTask(task, finalStatus, errorMessage = '') {
-  const isUnread = finalStatus === 'done' && st.computeCurrentChatKey() !== task.chatKey;
+export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisible = null } = {}) {
+  const visible =
+    typeof wasVisible === 'boolean' ? wasVisible : st.computeCurrentChatKey() === task.chatKey;
+  const isUnread = finalStatus === 'done' && !visible;
   recentTasks.unshift({
     id: task.id,
     mode: task.mode,
@@ -112,6 +115,8 @@ export function recordRecentTask(task, finalStatus, errorMessage = '') {
     fileName: task.fileName,
     targetMesId: task.targetMesId,
     swipeIndex: task.swipeIndex,
+    startedIso: task.startedIso || new Date(task.startedAt).toISOString(),
+    finishedIso: task.finishedIso || null,
     chars: task.text.length,
     finishedAt: Date.now(),
     status: finalStatus,
@@ -123,10 +128,32 @@ export function recordRecentTask(task, finalStatus, errorMessage = '') {
   }
 }
 
+export function markRecentReadForTask(taskId) {
+  if (!taskId) return;
+  for (const item of recentTasks) {
+    if (item.id === taskId) {
+      item.unread = false;
+    }
+  }
+}
+
 export function markRecentReadForChat(chatKey) {
   if (!chatKey) return;
+  const isCurrent = st.computeCurrentChatKey() === chatKey;
+  const chat = isCurrent ? st.getContext()?.chat : null;
   for (const item of recentTasks) {
-    if (item.chatKey === chatKey) {
+    if (item.chatKey !== chatKey || !item.unread) continue;
+    if (!chat) {
+      item.unread = false;
+      continue;
+    }
+    const hit = findTaskPath(chat, {
+      taskId: item.id,
+      startedIso: item.startedIso,
+      finishedIso: item.finishedIso,
+    });
+    // 仅当目标确实位于当前可见楼层且当前正停在该 Swipe 上时标为已读；隐藏分支/其他 Swipe 保持未读以便一键切回
+    if (!hit || (hit.isLive && hit.msg?.swipe_id === hit.swipeIndex)) {
       item.unread = false;
     }
   }

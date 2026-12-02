@@ -68,8 +68,12 @@ export default {
   },
   service,
 
-  enable({ bus: modBus, loadStyle, onCleanup }) {
+  enable({ bus: modBus, getService, loadStyle, onCleanup }) {
     runtime.destroyed = false;
+    runtime.getService = getService;
+    onCleanup(() => {
+      runtime.getService = null;
+    });
     loadStyle(STYLE_URL);
 
     // 兼容尚未迁移的旧版酒馆助手脚本（如 message-queue）
@@ -93,6 +97,8 @@ export default {
           applyTaskProgressToLiveChat(task, { isFinal: false });
         }
       }
+      markRecentReadForChat(currentKey);
+      renderCapsule();
     };
 
     const ctx = st.getContext();

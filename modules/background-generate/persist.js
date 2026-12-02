@@ -1,14 +1,60 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
-import { findMessageByTaskId } from '../../shared/swipe-branch.js';
+import { findMessageByTaskId, findTaskPath } from '../../shared/swipe-branch.js';
 import {
   LOG,
   enqueueWrite,
   isPreppingPrompt,
   markRecentReadForChat,
+  markRecentReadForTask,
+  runtime,
+  tasks,
   whenPrepIdle,
 } from './state.js';
 import { applyTaskProgressToLiveChat, writeTaskResultToMessage } from './render.js';
+
+function scrollMesIntoViewFallback(mesId) {
+  const chatEl = document.getElementById('chat');
+  const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+  if (!chatEl || !mesEl) return;
+  const chatRect = chatEl.getBoundingClientRect();
+  const mesRect = mesEl.getBoundingClientRect();
+  const nextScrollTop = chatEl.scrollTop + (mesRect.top - chatRect.top) - 16;
+  chatEl.scrollTop = Math.max(0, nextScrollTop);
+}
+
+/**
+ * 降级切回：未启用 global-swipe 时，在当前可见楼层切换目标 Swipe 并定位。
+ */
+async function fallbackSwitchVisibleSwipe(ctx, mesId, swipeIndex) {
+  const msg = ctx.chat?.[mesId];
+  if (!msg || msg.is_user || msg.is_system) return false;
+  st.ensureMessageSwipesInitialized(msg);
+  if (swipeIndex < 0 || swipeIndex >= msg.swipes.length) return false;
+
+  if (msg.swipe_id !== swipeIndex) {
+    const info = msg.swipe_info?.[swipeIndex];
+    msg.swipe_id = swipeIndex;
+    msg.mes = msg.swipes[swipeIndex];
+    msg.send_date = info?.send_date ?? msg.send_date;
+    msg.gen_started = info?.gen_started ?? msg.gen_started;
+    msg.gen_finished = info?.gen_finished ?? msg.gen_finished;
+    msg.extra = structuredClone(info?.extra || {});
+    try {
+      ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
+    } catch (_) {
+      // 忽略
+    }
+    st.refreshSwipeUI(ctx, mesId);
+    try {
+      await ctx.saveChat();
+    } catch (_) {
+      // 忽略
+    }
+  }
+  scrollMesIntoViewFallback(mesId);
+  return true;
+}
 
 export async function jumpToTask(task) {
   if (!task) return;
@@ -35,6 +81,39 @@ export async function jumpToTask(task) {
     await nowCtx.openCharacterChat(targetFile);
   }
 
+  // 在当前聊天整棵分支树中查找目标楼层与 Swipe 路径并一键切回
+  const finalCtx = st.getContext();
+  const activeTask = task.id ? tasks.get(task.id) : null;
+  const pathHit = findTaskPath(finalCtx.chat, {
+    taskId: task.id,
+    startedIso: task.startedIso || (task.startedAt ? new Date(task.startedAt).toISOString() : ''),
+    finishedIso: task.finishedIso || '',
+  });
+
+  const gs = runtime.getService?.('global-swipe');
+  if (pathHit) {
+    if (gs && typeof gs.revealBranchPath === 'function') {
+      await gs.revealBranchPath(pathHit.steps, { scroll: true, flash: true });
+    } else if (pathHit.isLive) {
+      await fallbackSwitchVisibleSwipe(finalCtx, pathHit.mesId, pathHit.swipeIndex);
+    } else {
+      toastr.info('目标消息位于隐藏分支中，请启用「全局 Swipe」模块以自动切回', '后台生成');
+    }
+
+    // 若任务仍在流式生成，切回后立即刷新最新已生成文本
+    if (activeTask && activeTask.status === 'streaming') {
+      applyTaskProgressToLiveChat(activeTask, { isFinal: false });
+    }
+  } else if (Number.isInteger(task.targetMesId) && task.targetMesId >= 0 && task.targetMesId < (finalCtx.chat?.length || 0)) {
+    const fallbackSteps = [{ mesId: task.targetMesId, swipeIndex: Number(task.swipeIndex || 0) }];
+    if (gs && typeof gs.revealBranchPath === 'function') {
+      await gs.revealBranchPath(fallbackSteps, { scroll: true, flash: true });
+    } else {
+      await fallbackSwitchVisibleSwipe(finalCtx, task.targetMesId, Number(task.swipeIndex || 0));
+    }
+  }
+
+  markRecentReadForTask(task.id);
   markRecentReadForChat(task.chatKey);
   bus.emit('bg:ui:refresh', { closePanel: true });
 }
@@ -70,6 +149,8 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
   }
 
   const finishedIso = new Date().toISOString();
+  task.finishedIso = finishedIso;
+  let wasVisible = false;
 
   await enqueueWrite(task.chatKey, async () => {
     if (isPreppingPrompt()) {
@@ -85,13 +166,15 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
           const genType = task.mode === 'swipe' ? 'swipe' : task.mode === 'regenerate' ? 'regenerate' : 'normal';
           const liveMesId = res.hit.mesId;
           const liveSwipeIndex = res.hit.swipeIndex;
+          const liveMsg = ctx.chat?.[liveMesId];
+          const isOnTargetSwipe = Boolean(liveMsg && liveMsg.swipe_id === liveSwipeIndex);
+          wasVisible = isOnTargetSwipe;
           if (!wasStopped) {
             try {
               await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, liveMesId, genType);
             } catch (_) {
               // 忽略扩展回调异常
             }
-            const liveMsg = ctx.chat?.[liveMesId];
             if (liveMsg && liveMsg.swipe_id === liveSwipeIndex) {
               if (typeof liveMsg.mes === 'string' && liveMsg.mes !== task.text) {
                 task.text = liveMsg.mes;
@@ -113,15 +196,33 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
             } catch (_) {
               // 忽略扩展回调异常
             }
+            if (!isOnTargetSwipe) {
+              const modeLabel =
+                task.mode === 'swipe' ? `Swipe #${liveSwipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
+              toastr.success(
+                `「${task.chName}」#${liveMesId + 1}楼的后台${modeLabel}已完成（点击切换查看）`,
+                '后台生成',
+                {
+                  timeOut: 3500,
+                  onclick: () => {
+                    jumpToTask(task);
+                  },
+                },
+              );
+            }
           }
         } else {
           // 目标位于同聊天的隐藏分支中：内存树已更新，直接静默落盘
+          wasVisible = false;
           await ctx.saveChat();
           if (!wasStopped) {
             const modeLabel =
               task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
-            toastr.success(`另一分支中的「${task.chName}」后台${modeLabel}已完成，切回即可查看`, '后台生成', {
-              timeOut: 3000,
+            toastr.success(`另一分支中的「${task.chName}」后台${modeLabel}已完成（点击切回）`, '后台生成', {
+              timeOut: 3500,
+              onclick: () => {
+                jumpToTask(task);
+              },
             });
           }
         }
@@ -217,8 +318,10 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
       }
 
       if (st.computeCurrentChatKey() === task.chatKey) {
-        applyTaskProgressToLiveChat(task, { isFinal: true });
+        const applied = applyTaskProgressToLiveChat(task, { isFinal: true });
+        wasVisible = Boolean(applied?.isLive && applied.hit?.msg?.swipe_id === applied.hit?.swipeIndex);
       } else if (!wasStopped) {
+        wasVisible = false;
         showCompletionToast(task);
       }
     } catch (err) {
@@ -226,4 +329,6 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
       toastr.error(`后台写入 ${task.chName} 失败：${err?.message || err}`, '后台生成');
     }
   });
+
+  return { wasVisible, finishedIso };
 }

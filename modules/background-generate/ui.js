@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { findTaskPath } from '../../shared/swipe-branch.js';
 import {
   MOD_VERSION,
   getActiveTasks,
@@ -57,7 +58,34 @@ export function renderCapsule() {
   if (!$capsule.length) return;
 
   const currentKey = st.computeCurrentChatKey();
-  const otherCount = active.filter(t => t.chatKey !== currentKey).length;
+  const currentChat = st.getContext()?.chat;
+
+  const describeTaskLocation = t => {
+    if (t.chatKey !== currentKey) {
+      const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼` : '';
+      return { isVisibleHere: false, prefix: floorHint ? `${floorHint} · ` : '' };
+    }
+    const hit = findTaskPath(currentChat, {
+      taskId: t.id,
+      startedIso: t.startedIso || (t.startedAt ? new Date(t.startedAt).toISOString() : ''),
+      finishedIso: t.finishedIso || '',
+    });
+    if (!hit) {
+      const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
+      return { isVisibleHere: false, prefix: `当前 · ${floorHint}` };
+    }
+    const floorTag = `#${hit.absMesId + 1}楼`;
+    if (!hit.isLive) {
+      return { isVisibleHere: false, prefix: `其他分支 · ${floorTag} · ` };
+    }
+    if (hit.msg?.swipe_id !== hit.swipeIndex) {
+      return { isVisibleHere: false, prefix: `其他Swipe · ${floorTag} · ` };
+    }
+    return { isVisibleHere: true, prefix: `当前 · ${floorTag} · ` };
+  };
+
+  const activeLocations = new Map(active.map(t => [t.id, describeTaskLocation(t)]));
+  const otherCount = active.filter(t => !activeLocations.get(t.id)?.isVisibleHere).length;
   const unreadCount = recentTasks.filter(t => t.unread).length;
 
   $capsule.toggleClass('bg-active', active.length > 0);
@@ -79,12 +107,12 @@ export function renderCapsule() {
   const now = Date.now();
   const activeHtml = active
     .map(t => {
-      const isHere = t.chatKey === currentKey;
+      const loc = activeLocations.get(t.id);
       const tag =
         t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : t.mode === 'regenerate' ? '重生成' : '发送';
       const chars = t.text.length;
       const elapsed = formatElapsed(now - t.startedAt);
-      const sub = `${isHere ? '当前 · ' : ''}${tag} · ${chars}字 · ${elapsed}`;
+      const sub = `${loc?.prefix || ''}${tag} · ${chars}字 · ${elapsed}`;
       return `
         <div class="bg-task-item" data-bg-kind="active" data-bg-id="${escapeHtml(t.id)}" title="${escapeHtml(t.fileName)}">
           <div class="bg-task-meta">
@@ -101,10 +129,11 @@ export function renderCapsule() {
 
   const recentHtml = recentTasks
     .map(t => {
+      const loc = describeTaskLocation(t);
       const tag =
         t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : t.mode === 'regenerate' ? '重生成' : '发送';
       const ago = formatElapsed(now - t.finishedAt);
-      const sub = `${tag} · ${t.chars}字 · ${ago}前`;
+      const sub = `${loc.prefix}${tag} · ${t.chars}字 · ${ago}前`;
       const badgeClass = t.status === 'done' ? 'bg-done' : t.status === 'stopped' ? 'bg-stopped' : 'bg-error';
       const badgeText = t.status === 'done' ? '完成' : t.status === 'stopped' ? '中止' : '失败';
       const unreadClass = t.unread ? 'bg-recent-unread' : '';
