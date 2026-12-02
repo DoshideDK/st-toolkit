@@ -321,20 +321,28 @@ export default {
     const s = ctx.settings;
     container.innerHTML = `
       <div class="cul-settings">
-        <label class="checkbox_label">
+        <label class="cul-check">
           <input id="cul_badge" type="checkbox" ${s.showBadge ? 'checked' : ''} />
           <span>在消息上显示用量</span>
         </label>
-        <label for="cul_mode">缓存口径（input_tokens 是否含缓存）</label>
-        <select id="cul_mode" class="text_pole">
-          <option value="auto">自动（推荐）</option>
-          <option value="separate_from_input">不含缓存：↑ = input（原生 Claude）</option>
-          <option value="included_in_input">含缓存：↑ = input − R − W（OpenAI 等）</option>
-          <option value="read_included_creation_separate">含读取不含写入：↑ = input − R</option>
-        </select>
+        <div class="cul-field">
+          <label class="cul-label" for="cul_mode">缓存口径（input_tokens 是否含缓存）</label>
+          <select id="cul_mode" class="cul-select">
+            <option value="auto">自动（推荐）</option>
+            <option value="separate_from_input">不含缓存：↑ = input（原生 Claude）</option>
+            <option value="included_in_input">含缓存：↑ = input − R − W（OpenAI 等）</option>
+            <option value="read_included_creation_separate">含读取不含写入：↑ = input − R</option>
+          </select>
+        </div>
         <div class="cul-row">
-          <div id="cul_export" class="menu_button">导出 JSON</div>
-          <div id="cul_clear" class="menu_button">清空记录</div>
+          <button type="button" id="cul_export" class="cul-btn">
+            <i class="fa-solid fa-download"></i>
+            <span>导出 JSON</span>
+          </button>
+          <button type="button" id="cul_clear" class="cul-btn cul-btn-danger">
+            <i class="fa-solid fa-trash-can"></i>
+            <span>清空记录</span>
+          </button>
         </div>
       </div>
     `;
