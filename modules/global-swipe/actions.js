@@ -9,10 +9,10 @@
  * - 历史楼层末条新建 Swipe（自然通过 ctx.getService('background-generate') 委派，无服务时自然降级为循环）
  */
 
-import { CSS_PREFIX } from '../../core/meta.js';
+import { BRANCH_TAIL_KEY } from '../../shared/swipe-branch.js';
 
 const LOG = '[全局 Swipe]';
-export const BRANCH_TAIL_KEY = `${CSS_PREFIX}_branch_tail`;
+export { BRANCH_TAIL_KEY };
 
 let isSwitching = false;
 let internalSwipeEmitDepth = 0;
@@ -147,19 +147,12 @@ function syncAuxiliaryMessageDOM(mesId, msg) {
 }
 
 /**
- * 检查 mesId 下方是否存在冲突状态（原生生成中 / 子楼层后台生成中）。
+ * 检查当前是否处于原生生成/切换中。
+ * 后台生成（background-generate）已支持通过任务追踪键跨分支实时同步与落盘，不再拦截。
  */
-function hasDescendantConflict(modCtx, mesId) {
-  const { st } = modCtx;
-  if (st.isNativeBusy()) {
-    toastr.info('当前正在生成或切换回复，请稍后再切换分支', '全局 Swipe');
-    return true;
-  }
-
-  const bg = modCtx.getService('background-generate');
-  const activeTasks = bg?.getActiveTasksForChat?.(st.computeCurrentChatKey()) || [];
-  if (activeTasks.some(t => typeof t?.targetMesId === 'number' && t.targetMesId > mesId)) {
-    toastr.warning('该楼层下方存在进行中的后台生成任务，请等待完成或停止后再切换分支', '全局 Swipe');
+function hasNativeBusyConflict(modCtx) {
+  if (modCtx.st.isNativeBusy()) {
+    toastr.info('当前正在原生生成或切换回复，请稍后再切换分支', '全局 Swipe');
     return true;
   }
   return false;
@@ -220,7 +213,7 @@ export async function switchHistoricalSwipe(
   }
 
   const dependencyMode = isDependencyMode(modCtx);
-  if (dependencyMode && hasDescendantConflict(modCtx, mesId)) {
+  if (dependencyMode && hasNativeBusyConflict(modCtx)) {
     return false;
   }
 
@@ -276,11 +269,15 @@ export async function switchHistoricalSwipe(
       }
     }
 
-    // 5. 刷新 UI 状态并触发原生 MESSAGE_SWIPED 事件（兼容 cache-usage-log、background-generate 等）
+    // 5. 刷新 UI 状态、通知后台生成同步流式可见性并触发原生 MESSAGE_SWIPED 事件
     if (branchChanged && onAfterBranchChange) {
       onAfterBranchChange();
     } else {
       onAfterSwitch?.(mesId);
+    }
+
+    if (branchChanged) {
+      modCtx.bus.emit('gs:branch:changed', { mesId });
     }
 
     internalSwipeEmitDepth++;
@@ -337,6 +334,7 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
 
     await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
     onAfterRestore?.();
+    modCtx.bus.emit('gs:branch:changed', { mesId });
 
     try {
       await stCtx.saveChat();
@@ -401,9 +399,38 @@ export async function handleHistoricalSwipeClick(
     const bg = modCtx.getService('background-generate');
     // 新建前先把当前槽位的潜在修改同步回 swipe_info
     syncCurrentToSwipe(stCtx, msg);
+
+    // 依赖分支模式下：先将当前后续楼层收进当前 Swipe，再在干净的新 Swipe 分支上后台生成
+    let stashedTail = null;
+    if (isDependencyMode(modCtx)) {
+      if (hasNativeBusyConflict(modCtx)) return;
+      stashedTail = stCtx.chat.splice(mesId + 1);
+      const curInfo = msg.swipe_info[cur] || (msg.swipe_info[cur] = {});
+      if (stashedTail.length > 0) {
+        curInfo[BRANCH_TAIL_KEY] = structuredClone(stashedTail);
+        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+      } else {
+        delete curInfo[BRANCH_TAIL_KEY];
+      }
+    }
+
     const taskId = await bg.submitSwipe(mesId, { allowNonLastSwipe: true });
     if (taskId) {
-      onAfterSwitch?.(mesId);
+      if (stashedTail && stashedTail.length > 0) {
+        onAfterBranchChange?.();
+        modCtx.bus.emit('gs:branch:changed', { mesId });
+      } else {
+        onAfterSwitch?.(mesId);
+      }
+    } else if (stashedTail && stashedTail.length > 0) {
+      // 启动失败时还原刚刚收起的后续楼层
+      const curInfo = msg.swipe_info[cur];
+      if (curInfo) {
+        delete curInfo[BRANCH_TAIL_KEY];
+      }
+      stCtx.chat.push(...stashedTail);
+      await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+      onAfterBranchChange?.();
     }
     return;
   }

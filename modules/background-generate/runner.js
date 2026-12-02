@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { TASK_TRACK_KEY, clearTaskTrack, findMessageByTaskId } from '../../shared/swipe-branch.js';
 import {
   LOG,
   enqueueWrite,
@@ -169,7 +170,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
         return null;
       }
 
-      const aiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+      const aiMsg = buildAiPlaceholder(ctx, ch, startedAt, generationId);
       chatArr.push(aiMsg);
       targetMesId = chatArr.length - 1;
       swipeIndex = 0;
@@ -184,7 +185,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
       runtime.isSendStarting = false;
     }
   } else if (mode === 'regenerate') {
-    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt, generationId);
     chatArr[mesId] = freshAiMsg;
     targetMesId = mesId;
     swipeIndex = 0;
@@ -202,6 +203,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
       send_date: sendDate,
       gen_started: genStarted,
       gen_finished: null,
+      [TASK_TRACK_KEY]: generationId,
       extra: {
         api: ctx.mainApi,
         model: ctx.getChatCompletionModel?.() || '',
@@ -428,6 +430,12 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
         return;
       }
       task.status = 'error';
+      if (st.computeCurrentChatKey() === task.chatKey) {
+        const hit = findMessageByTaskId(st.getContext().chat, task.id);
+        if (hit) {
+          clearTaskTrack(hit.msg, hit.swipeIndex, task.id);
+        }
+      }
       recordRecentTask(task, 'error', String(err?.message || err));
       bus.emit('bg:task:error', taskSummary(task, { error: String(err?.message || err) }));
       console.error(LOG, `任务 ${task.id} 失败:`, err);

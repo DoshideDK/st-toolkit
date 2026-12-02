@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { hasTaskOnMessage } from '../../shared/swipe-branch.js';
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
@@ -83,7 +84,17 @@ export function getActiveTasksForChat(chatKey) {
 
 export function getActiveTasksByMesId(mesId, chatKey = st.computeCurrentChatKey()) {
   const targetId = Number(mesId);
-  return getActiveTasksForChat(chatKey).filter(t => t.targetMesId === targetId);
+  const active = getActiveTasksForChat(chatKey);
+  if (active.length === 0) return [];
+
+  if (chatKey && chatKey === st.computeCurrentChatKey()) {
+    const msg = st.getContext().chat?.[targetId];
+    if (msg) {
+      return active.filter(t => hasTaskOnMessage(msg, t.id));
+    }
+    return [];
+  }
+  return active.filter(t => t.targetMesId === targetId);
 }
 
 export function isChatBusy(chatKey) {

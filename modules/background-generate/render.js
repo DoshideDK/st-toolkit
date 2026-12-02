@@ -1,11 +1,21 @@
 import { st } from '../../core/st-bridge.js';
+import { TASK_TRACK_KEY, clearTaskTrack, findMessageByTaskId } from '../../shared/swipe-branch.js';
 import { LOG } from './state.js';
 
 const STREAM_RENDER_INTERVAL_MS = 60;
 
-export function buildAiPlaceholder(ctx, ch, startedAt) {
+export function buildAiPlaceholder(ctx, ch, startedAt, taskId = null) {
   const sendDate = ctx.humanizedDateTime();
   const genStarted = new Date(startedAt).toISOString();
+  const swipeInfoItem = {
+    send_date: sendDate,
+    gen_started: genStarted,
+    gen_finished: null,
+    extra: {},
+  };
+  if (taskId) {
+    swipeInfoItem[TASK_TRACK_KEY] = taskId;
+  }
   return {
     name: ch.name,
     is_user: false,
@@ -16,14 +26,7 @@ export function buildAiPlaceholder(ctx, ch, startedAt) {
     gen_finished: null,
     swipe_id: 0,
     swipes: ['...'],
-    swipe_info: [
-      {
-        send_date: sendDate,
-        gen_started: genStarted,
-        gen_finished: null,
-        extra: {},
-      },
-    ],
+    swipe_info: [swipeInfoItem],
     extra: {
       api: ctx.mainApi,
       model: ctx.getChatCompletionModel?.() || '',
@@ -31,37 +34,27 @@ export function buildAiPlaceholder(ctx, ch, startedAt) {
   };
 }
 
-export function isTaskVisibleInDom(task) {
-  if (st.computeCurrentChatKey() !== task.chatKey) return false;
-  const ctx = st.getContext();
-  const msg = ctx.chat?.[task.targetMesId];
-  if (!msg) return false;
-  st.ensureMessageSwipesInitialized(msg);
-  return msg.swipe_id === task.swipeIndex;
-}
-
-export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
-  if (st.computeCurrentChatKey() !== task.chatKey) return;
-  const ctx = st.getContext();
-  const msg = ctx.chat?.[task.targetMesId];
-  if (!msg) return;
-
+/**
+ * 将后台任务的当前/最终结果写入目标消息对象的指定 swipe 槽位（兼容可见楼层与隐藏分支）。
+ */
+export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = false, finishedIso = null } = {}) {
   st.ensureMessageSwipesInitialized(msg);
   const displayText = task.text || (isFinal ? '' : '...');
+  const finalTimeIso = isFinal ? finishedIso || new Date().toISOString() : null;
   const reasoningDuration =
     task.reasoning && task.reasoningStartedAt
       ? (task.reasoningFinishedAt || Date.now()) - task.reasoningStartedAt
       : null;
 
-  while (msg.swipes.length <= task.swipeIndex) {
+  while (msg.swipes.length <= swipeIndex) {
     msg.swipes.push('');
   }
-  while (msg.swipe_info.length <= task.swipeIndex) {
+  while (msg.swipe_info.length <= swipeIndex) {
     msg.swipe_info.push({ extra: {} });
   }
 
-  msg.swipes[task.swipeIndex] = displayText;
-  const swipeInfo = msg.swipe_info[task.swipeIndex] || (msg.swipe_info[task.swipeIndex] = {});
+  msg.swipes[swipeIndex] = displayText;
+  const swipeInfo = msg.swipe_info[swipeIndex] || (msg.swipe_info[swipeIndex] = {});
   swipeInfo.extra = swipeInfo.extra || {};
   if (task.reasoning) {
     swipeInfo.extra.reasoning = task.reasoning;
@@ -73,61 +66,101 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
     swipeInfo.extra.reasoning_signature = task.reasoningSignature;
   }
   if (isFinal) {
-    swipeInfo.gen_finished = new Date().toISOString();
+    swipeInfo.gen_finished = finalTimeIso;
+    clearTaskTrack(msg, swipeIndex, task.id);
   }
 
-  // 仅当用户当前正停在该 swipe 槽位上时，同步顶层字段并刷新 DOM
-  if (msg.swipe_id !== task.swipeIndex) {
+  if (msg.swipe_id === swipeIndex) {
+    msg.mes = displayText;
+    msg.extra = msg.extra || {};
+    if (task.reasoning) {
+      msg.extra.reasoning = task.reasoning;
+      if (reasoningDuration !== null) {
+        msg.extra.reasoning_duration = reasoningDuration;
+      }
+    }
+    if (task.reasoningSignature) {
+      msg.extra.reasoning_signature = task.reasoningSignature;
+    }
     if (isFinal) {
-      st.refreshSwipeUI(ctx, task.targetMesId);
-    }
-    return;
-  }
-
-  msg.mes = displayText;
-  msg.extra = msg.extra || {};
-  if (task.reasoning) {
-    msg.extra.reasoning = task.reasoning;
-    if (reasoningDuration !== null) {
-      msg.extra.reasoning_duration = reasoningDuration;
+      msg.gen_finished = finalTimeIso;
     }
   }
-  if (task.reasoningSignature) {
-    msg.extra.reasoning_signature = task.reasoningSignature;
+
+  return displayText;
+}
+
+export function isTaskVisibleInDom(task) {
+  if (st.computeCurrentChatKey() !== task.chatKey) return false;
+  const ctx = st.getContext();
+  const hit = findMessageByTaskId(ctx.chat, task.id);
+  if (!hit || !hit.isLive) return false;
+  st.ensureMessageSwipesInitialized(hit.msg);
+  return hit.msg.swipe_id === hit.swipeIndex;
+}
+
+export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
+  if (st.computeCurrentChatKey() !== task.chatKey) {
+    return { found: false, isLive: false };
   }
-  if (isFinal) {
-    msg.gen_finished = new Date().toISOString();
+  const ctx = st.getContext();
+  const hit = findMessageByTaskId(ctx.chat, task.id);
+  if (!hit) {
+    return { found: false, isLive: false };
   }
 
-  const $mes = $(`#chat .mes[mesid="${task.targetMesId}"]`);
-  if (!$mes.length) return;
+  const { msg, swipeIndex, isLive, mesId } = hit;
+  const displayText = writeTaskResultToMessage(msg, swipeIndex, task, { isFinal });
+
+  // 目标当前位于隐藏分支中：仅更新内存树数据，不触碰当前视图 DOM
+  if (!isLive) {
+    return { found: true, isLive: false, hit };
+  }
+
+  task.targetMesId = mesId;
+  task.swipeIndex = swipeIndex;
+
+  // 仅当用户当前正停在该 swipe 槽位上时，刷新 DOM
+  if (msg.swipe_id !== swipeIndex) {
+    if (isFinal) {
+      st.refreshSwipeUI(ctx, mesId);
+    }
+    return { found: true, isLive: true, hit };
+  }
+
+  const $mes = $(`#chat .mes[mesid="${mesId}"]`);
+  if (!$mes.length) {
+    return { found: true, isLive: true, hit };
+  }
 
   if (isFinal) {
     try {
-      ctx.updateMessageBlock(task.targetMesId, msg, { rerenderMessage: true });
+      ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
     } catch (err) {
       console.warn(LOG, 'updateMessageBlock 失败，回退手动渲染', err);
-      $mes.find('.mes_text').html(ctx.messageFormatting(displayText, task.chName, false, false, task.targetMesId));
+      $mes.find('.mes_text').html(ctx.messageFormatting(displayText, task.chName, false, false, mesId));
     }
     if (task.reasoning) {
       try {
-        ctx.updateReasoningUI(task.targetMesId);
+        ctx.updateReasoningUI(mesId);
       } catch (_) {
         // 忽略
       }
     }
-    st.refreshSwipeUI(ctx, task.targetMesId);
+    st.refreshSwipeUI(ctx, mesId);
   } else {
-    const html = ctx.messageFormatting(displayText, task.chName, false, false, task.targetMesId);
+    const html = ctx.messageFormatting(displayText, task.chName, false, false, mesId);
     $mes.find('.mes_text').html(html);
     if (task.reasoning) {
       try {
-        ctx.updateReasoningUI?.(task.targetMesId);
+        ctx.updateReasoningUI?.(mesId);
       } catch (_) {
         // 忽略
       }
     }
   }
+
+  return { found: true, isLive: true, hit };
 }
 
 export function scheduleStreamRender(task) {

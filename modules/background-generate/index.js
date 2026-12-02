@@ -68,7 +68,7 @@ export default {
   },
   service,
 
-  enable({ loadStyle, onCleanup }) {
+  enable({ bus: modBus, loadStyle, onCleanup }) {
     runtime.destroyed = false;
     loadStyle(STYLE_URL);
 
@@ -85,21 +85,25 @@ export default {
     onCleanup(mountUI());
     onCleanup(installInterceptors());
 
+    const syncStreamingTasksInCurrentChat = () => {
+      const currentKey = st.computeCurrentChatKey();
+      const activeHere = getActiveTasksForChat(currentKey);
+      for (const task of activeHere) {
+        if (task.status === 'streaming') {
+          applyTaskProgressToLiveChat(task, { isFinal: false });
+        }
+      }
+    };
+
     const ctx = st.getContext();
     const ev = ctx.eventTypes || {};
 
     if (ev.MESSAGE_SWIPED) {
-      onCleanup(
-        st.on(ev.MESSAGE_SWIPED, swipedMesId => {
-          const currentKey = st.computeCurrentChatKey();
-          const activeHere = getActiveTasksForChat(currentKey);
-          for (const task of activeHere) {
-            if (task.targetMesId === Number(swipedMesId) && task.status === 'streaming') {
-              applyTaskProgressToLiveChat(task, { isFinal: false });
-            }
-          }
-        }),
-      );
+      onCleanup(st.on(ev.MESSAGE_SWIPED, () => syncStreamingTasksInCurrentChat()));
+    }
+
+    if (modBus) {
+      onCleanup(modBus.on('gs:branch:changed', () => syncStreamingTasksInCurrentChat()));
     }
 
     if (ev.CHAT_CHANGED) {

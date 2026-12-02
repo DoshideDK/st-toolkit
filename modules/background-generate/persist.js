@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { findMessageByTaskId } from '../../shared/swipe-branch.js';
 import {
   LOG,
   enqueueWrite,
@@ -7,7 +8,7 @@ import {
   markRecentReadForChat,
   whenPrepIdle,
 } from './state.js';
-import { applyTaskProgressToLiveChat } from './render.js';
+import { applyTaskProgressToLiveChat, writeTaskResultToMessage } from './render.js';
 
 export async function jumpToTask(task) {
   if (!task) return;
@@ -69,10 +70,6 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
   }
 
   const finishedIso = new Date().toISOString();
-  const reasoningDuration =
-    task.reasoning && task.reasoningStartedAt
-      ? (task.reasoningFinishedAt || Date.now()) - task.reasoningStartedAt
-      : null;
 
   await enqueueWrite(task.chatKey, async () => {
     if (isPreppingPrompt()) {
@@ -80,39 +77,57 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
     }
     const ctx = st.getContext();
 
-    // 情况 1：落盘时仍在目标聊天且目标楼层仍在内存中
-    if (st.computeCurrentChatKey() === task.chatKey && ctx.chat?.[task.targetMesId]) {
-      const genType = task.mode === 'swipe' ? 'swipe' : task.mode === 'regenerate' ? 'regenerate' : 'normal';
-      applyTaskProgressToLiveChat(task, { isFinal: true });
-      if (!wasStopped) {
-        try {
-          await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, task.targetMesId, genType);
-        } catch (_) {
-          // 忽略扩展回调异常
-        }
-        const liveMsg = ctx.chat?.[task.targetMesId];
-        if (liveMsg && liveMsg.swipe_id === task.swipeIndex) {
-          if (typeof liveMsg.mes === 'string' && liveMsg.mes !== task.text) {
-            task.text = liveMsg.mes;
-            if (Array.isArray(liveMsg.swipes)) {
-              liveMsg.swipes[task.swipeIndex] = liveMsg.mes;
+    // 情况 1：落盘时仍在目标聊天（目标可能在当前可见分支，也可能在隐藏的依赖分支树中）
+    if (st.computeCurrentChatKey() === task.chatKey) {
+      const res = applyTaskProgressToLiveChat(task, { isFinal: true });
+      if (res?.found) {
+        if (res.isLive) {
+          const genType = task.mode === 'swipe' ? 'swipe' : task.mode === 'regenerate' ? 'regenerate' : 'normal';
+          const liveMesId = res.hit.mesId;
+          const liveSwipeIndex = res.hit.swipeIndex;
+          if (!wasStopped) {
+            try {
+              await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, liveMesId, genType);
+            } catch (_) {
+              // 忽略扩展回调异常
+            }
+            const liveMsg = ctx.chat?.[liveMesId];
+            if (liveMsg && liveMsg.swipe_id === liveSwipeIndex) {
+              if (typeof liveMsg.mes === 'string' && liveMsg.mes !== task.text) {
+                task.text = liveMsg.mes;
+                if (Array.isArray(liveMsg.swipes)) {
+                  liveMsg.swipes[liveSwipeIndex] = liveMsg.mes;
+                }
+              }
+              try {
+                ctx.updateMessageBlock(liveMesId, liveMsg, { rerenderMessage: true });
+              } catch (_) {
+                // 忽略
+              }
             }
           }
-          try {
-            ctx.updateMessageBlock(task.targetMesId, liveMsg, { rerenderMessage: true });
-          } catch (_) {
-            // 忽略
+          await ctx.saveChat();
+          if (!wasStopped) {
+            try {
+              await ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, liveMesId, genType);
+            } catch (_) {
+              // 忽略扩展回调异常
+            }
+          }
+        } else {
+          // 目标位于同聊天的隐藏分支中：内存树已更新，直接静默落盘
+          await ctx.saveChat();
+          if (!wasStopped) {
+            const modeLabel =
+              task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
+            toastr.success(`另一分支中的「${task.chName}」后台${modeLabel}已完成，切回即可查看`, '后台生成', {
+              timeOut: 3000,
+            });
           }
         }
+        return;
       }
-      await ctx.saveChat();
-      if (!wasStopped) {
-        try {
-          await ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, task.targetMesId, genType);
-        } catch (_) {
-          // 忽略扩展回调异常
-        }
-      }
+      // 仍在同一聊天中但整棵树都找不到该任务标记（通常意味着消息已被用户删除），安全结束不覆盖其他楼层
       return;
     }
 
@@ -144,68 +159,39 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
 
         const header = rawChat[0];
         const messages = rawChat.slice(1);
-        let msg = messages[task.targetMesId];
+        const treeHit = findMessageByTaskId(messages, task.id);
 
-        if (!msg) {
-          msg = {
-            name: task.chName,
-            is_user: false,
-            is_system: false,
-            send_date: ctx.humanizedDateTime(),
-            mes: finalText,
-            gen_started: new Date(task.startedAt).toISOString(),
-            gen_finished: finishedIso,
-            swipe_id: 0,
-            swipes: [finalText],
-            swipe_info: [
-              {
-                send_date: ctx.humanizedDateTime(),
-                gen_started: new Date(task.startedAt).toISOString(),
-                gen_finished: finishedIso,
-                extra: {},
-              },
-            ],
-            extra: {},
-          };
-          messages.push(msg);
-          task.swipeIndex = 0;
-        }
+        if (treeHit) {
+          writeTaskResultToMessage(treeHit.msg, treeHit.swipeIndex, task, { isFinal: true, finishedIso });
+        } else {
+          let msg = messages[task.targetMesId];
 
-        st.ensureMessageSwipesInitialized(msg);
-        while (msg.swipes.length <= task.swipeIndex) {
-          msg.swipes.push('');
-        }
-        while (msg.swipe_info.length <= task.swipeIndex) {
-          msg.swipe_info.push({ extra: {} });
-        }
-
-        msg.swipes[task.swipeIndex] = finalText;
-        const swipeInfo = msg.swipe_info[task.swipeIndex] || (msg.swipe_info[task.swipeIndex] = {});
-        swipeInfo.gen_finished = finishedIso;
-        swipeInfo.extra = swipeInfo.extra || {};
-        if (task.reasoning) {
-          swipeInfo.extra.reasoning = task.reasoning;
-          if (reasoningDuration !== null) {
-            swipeInfo.extra.reasoning_duration = reasoningDuration;
+          if (!msg) {
+            msg = {
+              name: task.chName,
+              is_user: false,
+              is_system: false,
+              send_date: ctx.humanizedDateTime(),
+              mes: finalText,
+              gen_started: new Date(task.startedAt).toISOString(),
+              gen_finished: finishedIso,
+              swipe_id: 0,
+              swipes: [finalText],
+              swipe_info: [
+                {
+                  send_date: ctx.humanizedDateTime(),
+                  gen_started: new Date(task.startedAt).toISOString(),
+                  gen_finished: finishedIso,
+                  extra: {},
+                },
+              ],
+              extra: {},
+            };
+            messages.push(msg);
+            task.swipeIndex = 0;
           }
-        }
-        if (task.reasoningSignature) {
-          swipeInfo.extra.reasoning_signature = task.reasoningSignature;
-        }
 
-        if (msg.swipe_id === task.swipeIndex) {
-          msg.mes = finalText;
-          msg.gen_finished = finishedIso;
-          msg.extra = msg.extra || {};
-          if (task.reasoning) {
-            msg.extra.reasoning = task.reasoning;
-            if (reasoningDuration !== null) {
-              msg.extra.reasoning_duration = reasoningDuration;
-            }
-          }
-          if (task.reasoningSignature) {
-            msg.extra.reasoning_signature = task.reasoningSignature;
-          }
+          writeTaskResultToMessage(msg, task.swipeIndex, task, { isFinal: true, finishedIso });
         }
 
         const saveRes = await fetch('/api/chats/save', {
