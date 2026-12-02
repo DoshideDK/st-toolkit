@@ -1,6 +1,11 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
-import { TASK_TRACK_KEY, clearTaskTrack, findMessageByTaskId } from '../../shared/swipe-branch.js';
+import {
+  TASK_TRACK_KEY,
+  clearTaskTrack,
+  findMessageByTaskId,
+  locateBranchEndpoint,
+} from '../../shared/swipe-branch.js';
 import {
   LOG,
   enqueueWrite,
@@ -33,6 +38,8 @@ function taskSummary(task, extra = {}) {
     fileName: task.fileName,
     targetMesId: task.targetMesId,
     swipeIndex: task.swipeIndex,
+    startedIso: task.startedIso,
+    finishedIso: task.finishedIso,
     status: task.status,
     ...extra,
   };
@@ -521,4 +528,161 @@ export function launchBackgroundSwipe(mesId, { allowNonLastSwipe = false } = {})
 
 export function launchBackgroundRegenerate() {
   return startBackgroundTask({ mode: 'regenerate' });
+}
+
+/**
+ * 沿指定前置任务所在的会话树分支末端静默追加用户消息并继续后台生成：
+ * - 若目标分支正是当前可见分支末端：直接复用标准后台发送（含实时流式渲染）；
+ * - 若目标分支隐藏在 BRANCH_TAIL_KEY 或非当前激活 Swipe 中：不切换视图、不抢占输入框，
+ *   直接向该隐藏分支末端追加用户消息与 AI 占位，临时用该分支完整线性历史组装原生 Prompt 并发起后台生成。
+ *
+ * @param {{ taskId?: string, startedIso?: string, finishedIso?: string }} anchor
+ * @param {string} userText
+ * @returns {Promise<{ taskId: string, startedIso: string } | null>}
+ */
+export async function launchBackgroundSendAfterTask(anchor, userText) {
+  const rawUserText = String(userText ?? '');
+  if (!rawUserText.trim()) return null;
+
+  if (isPreppingPrompt()) {
+    await whenPrepIdle();
+  }
+  if (!st.isSingleCharChatReady()) return null;
+
+  const ctx = st.getContext();
+  const ch = ctx.characters[ctx.characterId];
+  const fileName = st.getCurrentChatFileName(ctx);
+  if (!fileName || !Array.isArray(ctx.chat)) return null;
+
+  const endpoint = locateBranchEndpoint(ctx.chat, anchor || {});
+  if (!endpoint) return null;
+
+  // 情况 1：目标分支正是当前可见分支末端 -> 直接走标准后台发送（带原生 DOM 渲染）
+  if (endpoint.isLiveEndpoint) {
+    const taskId = await startBackgroundTask({ mode: 'send', userText: rawUserText });
+    if (!taskId) return null;
+    const t = tasks.get(taskId);
+    return { taskId, startedIso: t?.startedIso || new Date().toISOString() };
+  }
+
+  // 情况 2：目标分支位于隐藏分支 / 非当前激活 Swipe -> 全静默向目标分支末端追加并后台生成
+  let native;
+  try {
+    native = await st.loadNativeModules();
+  } catch (err) {
+    console.error(LOG, '加载 SillyTavern 原生模块失败:', err);
+    return null;
+  }
+
+  const chatKey = st.makeChatKey(ch.avatar, fileName);
+  const startedAt = Date.now();
+  const startedIso = new Date(startedAt).toISOString();
+  const generationId = `bg_send_${ctx.uuidv4()}`;
+
+  // 构造标准用户消息对象（与原生 sendMessageAsUser 语义一致，但不触碰当前视图 DOM）
+  let formattedUserText = rawUserText;
+  try {
+    formattedUserText = native.getRegexedString(formattedUserText, native.regex_placement.USER_INPUT, {});
+  } catch (_) {
+    // 忽略
+  }
+  if (ctx.powerUserSettings?.trim_spaces) {
+    formattedUserText = formattedUserText.trim();
+  }
+  const { messageBias } = native.getBiasStrings(formattedUserText, 'normal');
+  const substitutedText =
+    typeof ctx.substituteParams === 'function' ? ctx.substituteParams(formattedUserText) : formattedUserText;
+
+  const userMsg = {
+    name: ctx.name1,
+    is_user: true,
+    is_system: false,
+    send_date: ctx.humanizedDateTime(),
+    mes: substitutedText,
+    extra: messageBias ? { bias: messageBias } : {},
+  };
+
+  const aiMsg = buildAiPlaceholder(ctx, ch, startedIso, generationId);
+  const targetMesId = endpoint.lineageMessages.length + 1;
+  endpoint.tailArray.push(userMsg, aiMsg);
+
+  const task = {
+    id: generationId,
+    mode: 'send',
+    genType: 'normal',
+    chatKey,
+    avatarUrl: ch.avatar,
+    chName: ch.name,
+    fileName,
+    targetMesId,
+    swipeIndex: 0,
+    startedAt,
+    startedIso,
+    finishedIso: null,
+    text: '',
+    reasoning: '',
+    reasoningSignature: null,
+    reasoningStartedAt: null,
+    reasoningFinishedAt: null,
+    abortController: new AbortController(),
+    status: 'preparing',
+    lastRenderAt: 0,
+    renderTimer: null,
+    userText: rawUserText,
+  };
+
+  tasks.set(generationId, task);
+  notifyState(chatKey);
+  bus.emit('bg:task:start', taskSummary(task));
+
+  // 在串行窗口内临时用该隐藏分支从根到 userMsg 的完整线性历史组装原生 Prompt，完毕立即原样还原 ctx.chat
+  let promptMessages = null;
+  try {
+    await serializePrep(async () => {
+      const nowCtx = st.getContext();
+      const liveChat = nowCtx.chat;
+      if (st.computeCurrentChatKey() !== chatKey || !Array.isArray(liveChat)) {
+        throw new Error('聊天已切换，取消后台队列续发');
+      }
+
+      const branchPromptChat = [...endpoint.lineageMessages, userMsg];
+      const savedLive = liveChat.splice(0, liveChat.length, ...branchPromptChat);
+      try {
+        promptMessages = await buildNativePrompt(nowCtx, native, 'normal', rawUserText);
+      } finally {
+        if (st.computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat) {
+          liveChat.splice(0, liveChat.length, ...savedLive);
+        }
+      }
+
+      if (task.status === 'preparing') {
+        task.status = 'streaming';
+      }
+    });
+  } catch (err) {
+    console.error(LOG, '隐藏分支后台续发启动失败:', err);
+    tasks.delete(generationId);
+    // 回滚刚刚追加到隐藏分支末端的 userMsg 与 aiMsg
+    const aiIdx = endpoint.tailArray.indexOf(aiMsg);
+    if (aiIdx !== -1) endpoint.tailArray.splice(aiIdx, 1);
+    const userIdx = endpoint.tailArray.indexOf(userMsg);
+    if (userIdx !== -1) endpoint.tailArray.splice(userIdx, 1);
+    notifyState(chatKey);
+    bus.emit('bg:task:error', taskSummary(task, { error: String(err?.message || err) }));
+    return null;
+  }
+
+  notifyState(chatKey);
+
+  enqueueWrite(chatKey, async () => {
+    if (isPreppingPrompt()) {
+      await whenPrepIdle();
+    }
+    if (st.computeCurrentChatKey() === chatKey) {
+      await st.getContext().saveChat();
+    }
+  });
+
+  runNativeBackgroundRequest(task, native, 'normal', promptMessages);
+  return { taskId: generationId, startedIso };
 }

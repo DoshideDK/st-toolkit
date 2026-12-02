@@ -107,22 +107,42 @@ export function isChatBusy(chatKey) {
  * - 隐藏在旧分支（BRANCH_TAIL_KEY）或非当前激活 Swipe 上的后台任务不阻塞当前分支继续发送/重生成；
  * - 仅当活跃任务位于当前可见 chat[] 且处于当前激活 swipe_id（或正处于极短的 prompt 组装阶段）时返回 true。
  */
-export function isLiveBranchBusy(chatKey) {
+/**
+ * 查找当前可见分支（当前激活 Swipe）上正在运行的活跃后台任务。
+ * 若存在返回 { id, startedIso, finishedIso, targetMesId, swipeIndex }，否则返回 null。
+ */
+export function getActiveLiveBranchTask(chatKey) {
   const active = getActiveTasksForChat(chatKey);
-  if (active.length === 0) return false;
-  if (!chatKey || chatKey !== st.computeCurrentChatKey()) return true;
+  if (active.length === 0) return null;
+  if (!chatKey || chatKey !== st.computeCurrentChatKey()) {
+    const t = active[active.length - 1];
+    return t ? { id: t.id, startedIso: t.startedIso, finishedIso: t.finishedIso } : null;
+  }
 
   const chat = st.getContext()?.chat;
-  if (!Array.isArray(chat)) return true;
+  if (!Array.isArray(chat)) return null;
 
-  for (const task of active) {
-    if (task.status === 'preparing') return true;
+  for (let i = active.length - 1; i >= 0; i--) {
+    const task = active[i];
+    if (task.status === 'preparing') {
+      return { id: task.id, startedIso: task.startedIso, finishedIso: task.finishedIso };
+    }
     const hit = findMessageByTaskId(chat, task.id);
     if (hit && hit.isLive && hit.msg?.swipe_id === hit.swipeIndex) {
-      return true;
+      return {
+        id: task.id,
+        startedIso: task.startedIso,
+        finishedIso: task.finishedIso,
+        targetMesId: hit.mesId,
+        swipeIndex: hit.swipeIndex,
+      };
     }
   }
-  return false;
+  return null;
+}
+
+export function isLiveBranchBusy(chatKey) {
+  return Boolean(getActiveLiveBranchTask(chatKey));
 }
 
 export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisible = null } = {}) {

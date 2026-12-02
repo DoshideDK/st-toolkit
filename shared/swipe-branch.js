@@ -159,3 +159,147 @@ export function clearTaskTrack(msg, swipeIndex, taskId) {
     delete info[TASK_TRACK_KEY];
   }
 }
+
+/**
+ * 计算当前可见消息数组的分支拓扑路径签名：
+ * 仅记录具有多 Swipe（或 swipe_id > 0）的楼层索引与当前 swipe_id，
+ * 同一分支末尾追加新消息（单 Swipe）时签名保持不变，切分支时签名立刻变化。
+ * @param {Array<object>} chatArray
+ * @returns {string}
+ */
+export function computeBranchPath(chatArray) {
+  if (!Array.isArray(chatArray) || chatArray.length === 0) return '';
+  const parts = [];
+  for (let i = 0; i < chatArray.length; i++) {
+    const msg = chatArray[i];
+    if (!msg) continue;
+    const total = Array.isArray(msg.swipes) ? msg.swipes.length : 1;
+    const cur = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+    if (total > 1 || cur > 0) {
+      parts.push(`${i}:${cur}`);
+    }
+  }
+  return parts.join('/');
+}
+
+/**
+ * 构造某个分叉节点在指定 swipeIndex 下的浅层消息快照（不修改原消息对象），
+ * 用于在不切换当前视图的情况下为隐藏分支组装完整上下文。
+ */
+function buildMessageSnapshotAtSwipe(msg, swipeIndex) {
+  if (!msg) return msg;
+  const swipes = Array.isArray(msg.swipes) ? msg.swipes : null;
+  const info = Array.isArray(msg.swipe_info) ? msg.swipe_info[swipeIndex] : null;
+  if (!swipes || typeof swipes[swipeIndex] !== 'string') {
+    return { ...msg };
+  }
+  return {
+    ...msg,
+    swipe_id: swipeIndex,
+    mes: swipes[swipeIndex],
+    send_date: info?.send_date ?? msg.send_date,
+    gen_started: info?.gen_started ?? msg.gen_started,
+    gen_finished: info?.gen_finished ?? msg.gen_finished,
+    extra: info?.extra ? structuredClone(info.extra) : structuredClone(msg.extra || {}),
+  };
+}
+
+/**
+ * 根据任务匹配条件在整棵会话树中精确定位目标分支末端，并重建从根节点到该分支末端的完整线性历史。
+ * - 支持目标位于当前可见分支、隐藏在多层 BRANCH_TAIL_KEY 中、或位于可见楼层的非当前激活 Swipe 上；
+ * - 返回的 tailArray 为可直接 push 新消息的目标数组引用（不会破坏当前视图）。
+ *
+ * @param {Array<object>} chatArray 顶层可见消息数组
+ * @param {{ taskId?: string, startedIso?: string, finishedIso?: string }} matcher
+ * @returns {{
+ *   hit: object,
+ *   isLiveEndpoint: boolean,
+ *   tailArray: Array<object>,
+ *   lineageMessages: Array<object>,
+ *   branchKey: string,
+ * } | null}
+ */
+export function locateBranchEndpoint(chatArray, matcher) {
+  if (!Array.isArray(chatArray) || chatArray.length === 0) return null;
+  const hit = findTaskPath(chatArray, matcher);
+  if (!hit || !Array.isArray(hit.steps) || hit.steps.length === 0) return null;
+
+  const steps = hit.steps;
+  const lineageMessages = [];
+  let curArray = chatArray;
+  let curBaseMesId = 0;
+  let isAllOnActiveSwipe = true;
+
+  for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+    const { mesId, swipeIndex } = steps[sIdx];
+    const localIdx = mesId - curBaseMesId;
+    if (localIdx < 0 || localIdx >= curArray.length) return null;
+
+    // 收集本段中目标节点之前的消息
+    for (let i = 0; i < localIdx; i++) {
+      lineageMessages.push(curArray[i]);
+    }
+
+    const node = curArray[localIdx];
+    const isLastStep = sIdx === steps.length - 1;
+    const onActiveSwipe = (node?.swipe_id ?? 0) === swipeIndex;
+
+    if (!onActiveSwipe) {
+      isAllOnActiveSwipe = false;
+    }
+
+    // 收集当前节点在 swipeIndex 下的快照
+    lineageMessages.push(onActiveSwipe ? node : buildMessageSnapshotAtSwipe(node, swipeIndex));
+
+    if (isLastStep) {
+      let tailArray;
+      let isLiveEndpoint = false;
+
+      if (isAllOnActiveSwipe && hit.isLive && localIdx === curArray.length - 1) {
+        // 目标正是当前可见分支的末层
+        tailArray = curArray;
+        isLiveEndpoint = true;
+      } else if (onActiveSwipe) {
+        // 目标在某个隐藏分支数组里且处于该节点激活 swipe（可能后面已有继续消息）
+        for (let i = localIdx + 1; i < curArray.length; i++) {
+          lineageMessages.push(curArray[i]);
+        }
+        tailArray = curArray;
+        isLiveEndpoint = isAllOnActiveSwipe && hit.isLive;
+      } else {
+        // 目标在某个节点的非当前激活 swipe 上，后续对话存于 swipe_info[swipeIndex][BRANCH_TAIL_KEY]
+        if (!Array.isArray(node.swipe_info)) {
+          node.swipe_info = [];
+        }
+        while (node.swipe_info.length <= swipeIndex) {
+          node.swipe_info.push({ extra: {} });
+        }
+        const slotInfo = node.swipe_info[swipeIndex] || (node.swipe_info[swipeIndex] = { extra: {} });
+        if (!Array.isArray(slotInfo[BRANCH_TAIL_KEY])) {
+          slotInfo[BRANCH_TAIL_KEY] = [];
+        }
+        tailArray = slotInfo[BRANCH_TAIL_KEY];
+        for (let i = 0; i < tailArray.length; i++) {
+          lineageMessages.push(tailArray[i]);
+        }
+        isLiveEndpoint = false;
+      }
+
+      return {
+        hit,
+        isLiveEndpoint,
+        tailArray,
+        lineageMessages,
+        branchKey: computeBranchPath(lineageMessages),
+      };
+    }
+
+    // 非最后一步：必须沿着 swipe_info[swipeIndex][BRANCH_TAIL_KEY] 向下进入子树
+    const nextTail = node?.swipe_info?.[swipeIndex]?.[BRANCH_TAIL_KEY];
+    if (!Array.isArray(nextTail)) return null;
+    curArray = nextTail;
+    curBaseMesId = mesId + 1;
+  }
+
+  return null;
+}
