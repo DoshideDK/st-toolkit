@@ -1,6 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
-import { findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
+import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
@@ -102,6 +102,29 @@ export function isChatBusy(chatKey) {
   return getActiveTasksForChat(chatKey).length > 0;
 }
 
+/**
+ * 判断当前可见分支是否存在正在活跃生成的任务：
+ * - 隐藏在旧分支（BRANCH_TAIL_KEY）或非当前激活 Swipe 上的后台任务不阻塞当前分支继续发送/重生成；
+ * - 仅当活跃任务位于当前可见 chat[] 且处于当前激活 swipe_id（或正处于极短的 prompt 组装阶段）时返回 true。
+ */
+export function isLiveBranchBusy(chatKey) {
+  const active = getActiveTasksForChat(chatKey);
+  if (active.length === 0) return false;
+  if (!chatKey || chatKey !== st.computeCurrentChatKey()) return true;
+
+  const chat = st.getContext()?.chat;
+  if (!Array.isArray(chat)) return true;
+
+  for (const task of active) {
+    if (task.status === 'preparing') return true;
+    const hit = findMessageByTaskId(chat, task.id);
+    if (hit && hit.isLive && hit.msg?.swipe_id === hit.swipeIndex) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisible = null } = {}) {
   const visible =
     typeof wasVisible === 'boolean' ? wasVisible : st.computeCurrentChatKey() === task.chatKey;
@@ -166,7 +189,7 @@ export function notifyState(chatKey) {
   const currentKey = st.computeCurrentChatKey();
   const targetKey = chatKey || currentKey;
   const chatActiveCount = getActiveTasksForChat(targetKey).length;
-  const currentBusy = isChatBusy(currentKey);
+  const currentBusy = isLiveBranchBusy(currentKey);
   const totalActive = getActiveTasks().length;
 
   if (currentBusy) {

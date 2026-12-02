@@ -6,7 +6,7 @@ import {
   enqueueWrite,
   getActiveTasks,
   getActiveTasksForChat,
-  isChatBusy,
+  isLiveBranchBusy,
   isPreppingPrompt,
   notifyState,
   recordRecentTask,
@@ -114,7 +114,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
   if (!Array.isArray(chatArr)) return null;
 
   if (mode === 'regenerate') {
-    if (isChatBusy(chatKey) || st.isNativeBusy() || runtime.isSendStarting) return null;
+    if (isLiveBranchBusy(chatKey) || st.isNativeBusy() || runtime.isSendStarting) return null;
     const lastIdx = chatArr.length - 1;
     const lastMsg = lastIdx >= 0 ? chatArr[lastIdx] : null;
     if (lastMsg && !lastMsg.is_user && $(`.mes[mesid="${lastIdx}"] .mes_edit_done:visible`).length > 0) {

@@ -1,7 +1,7 @@
 import { st } from '../../core/st-bridge.js';
 import {
   LOG,
-  isChatBusy,
+  isLiveBranchBusy,
   isPreppingPrompt,
   runtime,
   whenPrepIdle,
@@ -31,7 +31,7 @@ export function shouldInterceptSend({ allowEmpty = false } = {}) {
   const ctx = st.getContext();
   if (!st.getCurrentChatFileName(ctx)) return false;
   if (st.hasPendingFileAttachment()) return false;
-  if (isChatBusy(st.computeCurrentChatKey())) return false;
+  if (isLiveBranchBusy(st.computeCurrentChatKey())) return false;
 
   const text = String($('#send_textarea').val() ?? '');
   if (isContinueOnSendCondition(ctx, text)) return false;
@@ -109,7 +109,7 @@ function onDocumentKeyDown(e) {
       }
 
       if (st.isSingleCharChatReady() && !st.isPopupOpen() && !st.isNativeBusy()) {
-        if (isChatBusy(st.computeCurrentChatKey())) {
+        if (isLiveBranchBusy(st.computeCurrentChatKey())) {
           e.preventDefault();
           e.stopImmediatePropagation();
           return;
@@ -130,7 +130,7 @@ function onDocumentKeyDown(e) {
     if (!taEl || document.activeElement !== taEl) return;
 
     const text = String($(taEl).val() ?? '');
-    if (runtime.isSendStarting || (isChatBusy(st.computeCurrentChatKey()) && !text.trim())) {
+    if (runtime.isSendStarting || (isLiveBranchBusy(st.computeCurrentChatKey()) && !text.trim())) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
@@ -146,7 +146,7 @@ function onDocumentKeyDown(e) {
 
   // 1.5 当前聊天正在后台生成时，屏蔽 Alt+Enter（原生 Continue）
   if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.metaKey) {
-    if (runtime.isSendStarting || isChatBusy(st.computeCurrentChatKey())) {
+    if (runtime.isSendStarting || isLiveBranchBusy(st.computeCurrentChatKey())) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
@@ -208,7 +208,7 @@ function onDocumentClickCapture(e) {
   const sendBtn = targetEl.closest('#send_but');
   if (sendBtn) {
     const text = String($('#send_textarea').val() ?? '');
-    if (runtime.isSendStarting || (isChatBusy(st.computeCurrentChatKey()) && !text.trim())) {
+    if (runtime.isSendStarting || (isLiveBranchBusy(st.computeCurrentChatKey()) && !text.trim())) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
@@ -224,7 +224,7 @@ function onDocumentClickCapture(e) {
   const regenBtn = targetEl.closest('#option_regenerate');
   if (regenBtn) {
     if (st.isSingleCharChatReady() && !st.isPopupOpen() && !st.isNativeBusy()) {
-      if (isChatBusy(st.computeCurrentChatKey())) {
+      if (isLiveBranchBusy(st.computeCurrentChatKey())) {
         e.preventDefault();
         e.stopImmediatePropagation();
         $('#options').hide();

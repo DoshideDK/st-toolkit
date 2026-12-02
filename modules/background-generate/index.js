@@ -13,6 +13,7 @@ import {
   getActiveTasksByMesId,
   getActiveTasksForChat,
   isChatBusy,
+  isLiveBranchBusy,
   isPreppingPrompt,
   markRecentReadForChat,
   notifyState,
@@ -37,7 +38,9 @@ const STYLE_URL = new URL('./style.css', import.meta.url).href;
  * 对外协作服务（其他模块通过 ctx.getService('background-generate') 获取）。
  */
 const service = {
-  isChatBusy: key => isChatBusy(key || st.computeCurrentChatKey()),
+  isChatBusy: key => isLiveBranchBusy(key || st.computeCurrentChatKey()),
+  isLiveBranchBusy: key => isLiveBranchBusy(key || st.computeCurrentChatKey()),
+  hasAnyChatTask: key => isChatBusy(key || st.computeCurrentChatKey()),
   getActiveCount: () => getActiveTasks().length,
   getActiveTasks: () => getActiveTasks(),
   getActiveTasksForChat: key => getActiveTasksForChat(key || st.computeCurrentChatKey()),
@@ -98,6 +101,7 @@ export default {
         }
       }
       markRecentReadForChat(currentKey);
+      notifyState(currentKey);
       renderCapsule();
     };
 
