@@ -709,20 +709,20 @@ export default {
     });
     ctx.onCleanup(() => bodyObserver.disconnect());
 
-    // 纯事件驱动订阅后台生成生命周期
+    // 纯事件驱动订阅后台生成生命周期（bus.on 已自动解包 event.detail 作为第一参数）
     ctx.onCleanup(
-      ctx.bus.on('bg:task:done', e => {
-        handleBgTaskDone(e?.detail);
+      ctx.bus.on('bg:task:done', detail => {
+        handleBgTaskDone(detail);
       }),
     );
     ctx.onCleanup(
-      ctx.bus.on('bg:task:stopped', e => {
-        handleBgTaskStoppedOrError(e?.detail, false);
+      ctx.bus.on('bg:task:stopped', detail => {
+        handleBgTaskStoppedOrError(detail, false);
       }),
     );
     ctx.onCleanup(
-      ctx.bus.on('bg:task:error', e => {
-        handleBgTaskStoppedOrError(e?.detail, true);
+      ctx.bus.on('bg:task:error', detail => {
+        handleBgTaskStoppedOrError(detail, true);
       }),
     );
     ctx.onCleanup(

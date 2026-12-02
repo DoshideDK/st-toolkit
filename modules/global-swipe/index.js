@@ -405,8 +405,8 @@ export default {
     // 监听后台生成模块启停与总线事件（通过 bus 弱耦合，后台生成未启用时无副作用）
     for (const modEvent of ['module:enabled', 'module:disabled']) {
       ctx.onCleanup(
-        ctx.bus.on(modEvent, e => {
-          if (e?.detail?.id === 'background-generate') {
+        ctx.bus.on(modEvent, detail => {
+          if (detail?.id === 'background-generate') {
             scheduleRefreshAll(ctx);
           }
         }),
@@ -414,8 +414,8 @@ export default {
     }
     for (const busEvent of ['bg:task:start', 'bg:task:done', 'bg:task:stopped', 'bg:task:error', 'bg:state']) {
       ctx.onCleanup(
-        ctx.bus.on(busEvent, e => {
-          const mesId = e?.detail?.targetMesId;
+        ctx.bus.on(busEvent, detail => {
+          const mesId = detail?.targetMesId;
           if (typeof mesId === 'number') {
             refreshMessageSwipeUI(ctx, mesId);
           } else {
