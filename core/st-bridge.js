@@ -1,0 +1,260 @@
+/**
+ * SillyTavern 接口统一适配层。
+ * 优先走官方稳定接口 SillyTavern.getContext()；
+ * 仅在 getContext() 未暴露时，通过本文件集中动态 import ST 内部模块，
+ * 以便上游变更时只需修改这一处。
+ */
+
+export function getContext() {
+  return SillyTavern.getContext();
+}
+
+/**
+ * 订阅 SillyTavern eventSource 事件，返回解绑函数。
+ */
+export function on(eventName, handler) {
+  if (!eventName || typeof handler !== 'function') {
+    return () => {};
+  }
+  const { eventSource } = getContext();
+  eventSource.on(eventName, handler);
+  return () => {
+    try {
+      if (typeof eventSource.removeListener === 'function') {
+        eventSource.removeListener(eventName, handler);
+      } else if (typeof eventSource.off === 'function') {
+        eventSource.off(eventName, handler);
+      }
+    } catch (_) {
+      // 忽略解绑异常
+    }
+  };
+}
+
+let nativeModulesPromise = null;
+
+/**
+ * 按需加载并缓存 SillyTavern 原生内部模块（基于主页面 URL 解析，不受扩展安装深度影响）。
+ */
+export function loadNativeModules() {
+  if (!nativeModulesPromise) {
+    nativeModulesPromise = (async () => {
+      const base = window.location.href;
+      const resolveUrl = rel => new URL(rel, base).href;
+
+      const [
+        scriptMod,
+        openaiMod,
+        regexMod,
+        reasoningMod,
+        wiMod,
+        anMod,
+        extMod,
+        constMod,
+        powerMod,
+      ] = await Promise.all([
+        import(resolveUrl('./script.js')),
+        import(resolveUrl('./scripts/openai.js')),
+        import(resolveUrl('./scripts/extensions/regex/engine.js')),
+        import(resolveUrl('./scripts/reasoning.js')),
+        import(resolveUrl('./scripts/world-info.js')),
+        import(resolveUrl('./scripts/authors-note.js')),
+        import(resolveUrl('./scripts/extensions.js')),
+        import(resolveUrl('./scripts/constants.js')),
+        import(resolveUrl('./scripts/power-user.js')),
+      ]);
+
+      return {
+        // script.js
+        sendMessageAsUser: scriptMod.sendMessageAsUser,
+        cleanUpMessage: scriptMod.cleanUpMessage,
+        getBiasStrings: scriptMod.getBiasStrings,
+        baseChatReplace: scriptMod.baseChatReplace,
+        parseMesExamples: scriptMod.parseMesExamples,
+        getMaxPromptTokens: scriptMod.getMaxPromptTokens,
+        getExtensionPromptRoleByName: scriptMod.getExtensionPromptRoleByName,
+        extension_prompt_types: scriptMod.extension_prompt_types,
+        // openai.js
+        setOpenAIMessages: openaiMod.setOpenAIMessages,
+        setOpenAIMessageExamples: openaiMod.setOpenAIMessageExamples,
+        prepareOpenAIMessages: openaiMod.prepareOpenAIMessages,
+        sendOpenAIRequest: openaiMod.sendOpenAIRequest,
+        // regex
+        getRegexedString: regexMod.getRegexedString,
+        regex_placement: regexMod.regex_placement,
+        // reasoning
+        PromptReasoning: reasoningMod.PromptReasoning,
+        extractReasoningFromData: reasoningMod.extractReasoningFromData,
+        extractReasoningSignatureFromData: reasoningMod.extractReasoningSignatureFromData,
+        parseReasoningFromString: reasoningMod.parseReasoningFromString,
+        // world-info
+        getWorldInfoPrompt: wiMod.getWorldInfoPrompt,
+        wi_anchor_position: wiMod.wi_anchor_position,
+        getWorldInfoIncludeNames: () => wiMod.world_info_include_names,
+        // authors-note
+        setFloatingPrompt: anMod.setFloatingPrompt,
+        anMetadataKeys: anMod.metadata_keys,
+        NOTE_MODULE_NAME: anMod.NOTE_MODULE_NAME,
+        getShouldWIAddPrompt: () => anMod.shouldWIAddPrompt,
+        // extensions
+        runGenerationInterceptors: extMod.runGenerationInterceptors,
+        // constants & power-user
+        inject_ids: constMod.inject_ids,
+        persona_description_positions: powerMod.persona_description_positions,
+      };
+    })().catch(err => {
+      nativeModulesPromise = null;
+      throw err;
+    });
+  }
+  return nativeModulesPromise;
+}
+
+// ==================== 常用聊天与状态辅助 ====================
+
+export function normalizeFileName(fileName) {
+  return String(fileName ?? '').replace(/\.jsonl$/i, '');
+}
+
+export function getCurrentChatFileName(ctx = getContext()) {
+  if (ctx.groupId) return '';
+  if (ctx.characterId === undefined || ctx.characterId === null) return '';
+  const ch = ctx.characters?.[ctx.characterId];
+  if (!ch) return '';
+  return normalizeFileName(ctx.getCurrentChatId?.() ?? ctx.chatId ?? ch.chat ?? '');
+}
+
+export function makeChatKey(avatarUrl, fileName) {
+  return `char:${avatarUrl || ''}:${normalizeFileName(fileName)}`;
+}
+
+export function computeCurrentChatKey() {
+  const ctx = getContext();
+  if (ctx.groupId) return '';
+  if (ctx.characterId === undefined || ctx.characterId === null) return '';
+  const ch = ctx.characters?.[ctx.characterId];
+  if (!ch) return '';
+  return makeChatKey(ch.avatar, getCurrentChatFileName(ctx));
+}
+
+export function isSingleCharChatReady() {
+  const ctx = getContext();
+  if (ctx.groupId) return false;
+  if (ctx.characterId === undefined || ctx.characterId === null) return false;
+  if (!ctx.characters?.[ctx.characterId]) return false;
+  if (ctx.mainApi !== 'openai') return false;
+  if (ctx.onlineStatus === 'no_connection') return false;
+  return true;
+}
+
+export function isNativeBusy() {
+  if (document.body.dataset.generating === 'true' || document.body.dataset.swiping === 'true') {
+    return true;
+  }
+  const mesStop = document.getElementById('mes_stop');
+  if (mesStop && window.getComputedStyle(mesStop).display !== 'none') {
+    return true;
+  }
+  return false;
+}
+
+export function isPopupOpen() {
+  return Boolean(getContext().Popup?.util?.isPopupOpen?.());
+}
+
+export function shouldSendOnEnter() {
+  const ctx = getContext();
+  if (typeof ctx.shouldSendOnEnter === 'function') {
+    return Boolean(ctx.shouldSendOnEnter());
+  }
+  const mode = ctx.powerUserSettings?.send_on_enter;
+  if (mode === 0 || mode === 'disabled') return false;
+  if (mode === 2 || mode === 'enabled') return true;
+  const isMob = typeof ctx.isMobile === 'function' ? ctx.isMobile() : false;
+  return !isMob;
+}
+
+export function hasPendingFileAttachment() {
+  const fileInput = document.getElementById('file_form_input');
+  return Boolean(fileInput && fileInput.files && fileInput.files.length > 0);
+}
+
+export function ensureMessageSwipesInitialized(msg) {
+  if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
+    msg.swipes = [msg.mes ?? ''];
+    msg.swipe_id = 0;
+  }
+  if (typeof msg.swipe_id !== 'number' || msg.swipe_id < 0 || msg.swipe_id >= msg.swipes.length) {
+    msg.swipe_id = 0;
+  }
+  if (!Array.isArray(msg.swipe_info)) {
+    msg.swipe_info = [];
+  }
+  while (msg.swipe_info.length < msg.swipes.length) {
+    msg.swipe_info.push({
+      send_date: msg.send_date,
+      gen_started: msg.gen_started,
+      gen_finished: msg.gen_finished,
+      extra: structuredClone(msg.extra || {}),
+    });
+  }
+}
+
+export function refreshMessage(mesId) {
+  const ctx = getContext();
+  const msg = ctx.chat?.[mesId];
+  if (!msg) return;
+  ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
+}
+
+export function refreshSwipeUI(ctx = getContext(), mesId = undefined) {
+  try {
+    ctx.swipe?.show?.();
+  } catch (_) {
+    // 忽略
+  }
+  try {
+    ctx.swipe?.refresh?.(true);
+  } catch (_) {
+    // 忽略
+  }
+  try {
+    $(document.body).removeClass('hideAllSwipeButtons');
+    const targetId = typeof mesId === 'number' ? mesId : (Array.isArray(ctx.chat) ? ctx.chat.length - 1 : -1);
+    if (targetId >= 0 && ctx.chat?.[targetId]) {
+      const msg = ctx.chat[targetId];
+      if (!msg.is_user && !msg.is_system) {
+        ensureMessageSwipesInitialized(msg);
+        const $mes = $(`#chat .mes[mesid="${targetId}"]`);
+        if ($mes.length) {
+          const total = msg.swipes.length;
+          const cur = msg.swipe_id;
+          $mes.attr('swipeid', String(cur));
+          $mes.toggleClass('swipes_visible', total > 1);
+          $mes.toggleClass('last_swipe', cur >= total - 1);
+          $mes.find('.swipes-counter').text(`${cur + 1}/${total}`).prop('hidden', false);
+        }
+      }
+    }
+  } catch (_) {
+    // 忽略
+  }
+}
+
+export const st = {
+  getContext,
+  on,
+  loadNativeModules,
+  normalizeFileName,
+  getCurrentChatFileName,
+  makeChatKey,
+  computeCurrentChatKey,
+  isSingleCharChatReady,
+  isNativeBusy,
+  isPopupOpen,
+  shouldSendOnEnter,
+  hasPendingFileAttachment,
+  ensureMessageSwipesInitialized,
+  refreshMessage,
+  refreshSwipeUI,
+};

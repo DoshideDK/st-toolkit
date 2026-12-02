@@ -1,0 +1,11 @@
+{
+  "display_name": "ST Toolkit",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "styles/panel.css",
+  "author": "dk",
+  "version": "0.1.0",
+  "homePage": ""
+}
