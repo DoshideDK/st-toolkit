@@ -74,6 +74,7 @@ export function loadNativeModules() {
         getMaxPromptTokens: scriptMod.getMaxPromptTokens,
         getExtensionPromptRoleByName: scriptMod.getExtensionPromptRoleByName,
         extension_prompt_types: scriptMod.extension_prompt_types,
+        redisplayChat: scriptMod.redisplayChat,
         // openai.js
         setOpenAIMessages: openaiMod.setOpenAIMessages,
         setOpenAIMessageExamples: openaiMod.setOpenAIMessageExamples,

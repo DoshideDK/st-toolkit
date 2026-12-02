@@ -76,6 +76,23 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
   text-align: center;
 }
 
+/* Swipe Picker 依赖分支层数徽章 */
+.stk-gs-branch-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: normal;
+  background: rgba(96, 165, 250, 0.16);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  color: var(--SmartThemeQuoteColor, #93c5fd);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
 /* Swipe Selection 搜索过滤栏 */
 .stk-gs-search-bar {
   box-sizing: border-box;

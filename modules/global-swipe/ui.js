@@ -8,6 +8,8 @@
 import { CSS_PREFIX } from '../../core/meta.js';
 import {
   canCreateHistoricalSwipe,
+  getSwipeBranchCount,
+  isDependencyMode,
   isHistoricalSwipeableMessage,
   switchHistoricalSwipe,
 } from './actions.js';
@@ -290,10 +292,54 @@ function attachSwipePickerSearch(dlg, modCtx, mesId) {
 }
 
 /**
+ * 在依赖分支模式下，为 Swipe Picker 列表项标注各自包含的后续楼层数。
+ */
+function attachSwipePickerBranchBadges(dlg, modCtx, mesId) {
+  if (!isDependencyMode(modCtx)) return;
+  const listContainer = dlg.querySelector('.swipe_picker_div');
+  if (!listContainer) return;
+
+  const renderBadges = () => {
+    const stCtx = modCtx.st.getContext();
+    const chat = stCtx?.chat;
+    const msg = chat?.[mesId];
+    if (!msg) return;
+
+    const currentSwipeId = Number(msg.swipe_id ?? 0);
+    const liveTailCount = Array.isArray(chat) ? Math.max(0, chat.length - 1 - mesId) : 0;
+
+    for (const block of listContainer.querySelectorAll('.swipe_picker_block')) {
+      const idx = Number(block.getAttribute('data-swipe-id'));
+      if (!Number.isInteger(idx)) continue;
+
+      const filenameEl = block.querySelector('.select_chat_block_filename');
+      if (!filenameEl) continue;
+
+      filenameEl.querySelector(`.${P}-branch-badge`)?.remove();
+
+      const branchCount = idx === currentSwipeId ? liveTailCount : getSwipeBranchCount(msg, idx);
+      if (branchCount > 0) {
+        const badge = document.createElement('span');
+        badge.className = `${P}-branch-badge`;
+        badge.textContent = `含 ${branchCount} 层后续`;
+        badge.title = `该 Swipe 下保存了 ${branchCount} 层后续对话`;
+        filenameEl.appendChild(badge);
+      }
+    }
+  };
+
+  renderBadges();
+
+  const observer = new MutationObserver(() => renderBadges());
+  observer.observe(listContainer, { childList: true });
+  dlg.addEventListener('close', () => observer.disconnect(), { once: true });
+}
+
+/**
  * 增强原生 Swipe Picker 弹窗：
- * 1. 为所有楼层的 Swipe Selection 注入搜索过滤栏。
+ * 1. 为所有楼层的 Swipe Selection 注入搜索过滤栏与依赖分支徽章。
  * 2. 原生 ST 对历史楼层打开 Swipe Picker 时仅作只读预览（.popup-button-ok 被 display:none 且双击无效）。
- *    这里识别历史楼层后注入「切换」按钮，并支持双击/回车直接原地切换，同时完整保留原生预览、复制、删除与建分支功能。
+ *    这里识别历史楼层后注入「切换」按钮，并支持双击/回车直接切换，同时完整保留原生预览、复制、删除与建分支功能。
  */
 function enhanceSwipePickerDialog(dlg, modCtx) {
   if (!(dlg instanceof HTMLElement)) return;
@@ -308,8 +354,9 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
 
   dlg.setAttribute(PICKER_ENHANCED_ATTR, '1');
 
-  // 1. 所有楼层（最新层 + 历史层）统一加上搜索过滤框
+  // 1. 所有楼层（最新层 + 历史层）统一加上搜索过滤框与依赖分支徽章
   attachSwipePickerSearch(dlg, modCtx, mesId);
+  attachSwipePickerBranchBadges(dlg, modCtx, mesId);
 
   // 1.5 修正上下方向键导航：下选下一个、上选上一个（覆盖原生 input[type="number"] 反向增减），且跳过被搜索隐藏的项
   dlg.addEventListener(
@@ -405,6 +452,7 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
     closePopup();
     await switchHistoricalSwipe(modCtx, mesId, targetId, {
       onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+      onAfterBranchChange: () => scheduleRefreshAll(modCtx),
     });
   };
 
@@ -414,7 +462,9 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
   goBtn.setAttribute('role', 'button');
   goBtn.tabIndex = 0;
   goBtn.textContent = '切换';
-  goBtn.title = '原地切换到选中的 Swipe';
+  goBtn.title = isDependencyMode(modCtx)
+    ? '切换到选中的 Swipe（自动收起/恢复对应后续楼层）'
+    : '原地切换到选中的 Swipe';
   goBtn.addEventListener('click', e => {
     e.preventDefault();
     e.stopPropagation();

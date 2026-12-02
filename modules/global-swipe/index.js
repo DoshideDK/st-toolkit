@@ -8,7 +8,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
-import { handleHistoricalSwipeClick } from './actions.js';
+import { handleHistoricalSwipeClick, handleNativeSwipeRestore } from './actions.js';
 import {
   cleanupAllUI,
   observeHistoricalSwipePicker,
@@ -64,6 +64,7 @@ function bindHistoricalSwipeClicks(modCtx) {
 
       handleHistoricalSwipeClick(modCtx, mesId, direction, {
         onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
       });
     };
 
@@ -82,6 +83,7 @@ export default {
   description: '允许在所有历史 AI 楼层查看与切换 Swipe，并在开启后台生成时直接为历史楼层新建 Swipe。',
   defaultSettings: {
     enabled: true,
+    branchMode: 'dependency', // 'dependency' | 'inplace'
     displayMode: 'multi', // 'multi' | 'all' | 'hover'
     allowCreateOnRight: true,
   },
@@ -92,6 +94,16 @@ export default {
 
     container.innerHTML = `
       <div class="${P}-settings">
+        <div class="${P}-field">
+          <label class="${P}-label" for="${P}_branch_mode">切换行为模式</label>
+          <select id="${P}_branch_mode" class="${P}-select">
+            <option value="dependency">依赖分支模式（默认，记录并随 Swipe 切换后续楼层）</option>
+            <option value="inplace">原地替换模式（仅替换当前楼层，保留下方楼层）</option>
+          </select>
+        </div>
+        <div class="${P}-hint">
+          依赖分支模式下，切到其他 Swipe 时会自动收起当前后续楼层并恢复目标 Swipe 对应的后续楼层；切回即可还原。
+        </div>
         <div class="${P}-field">
           <label class="${P}-label" for="${P}_display_mode">历史 AI 楼层显示策略</label>
           <select id="${P}_display_mode" class="${P}-select">
@@ -111,6 +123,16 @@ export default {
     `;
 
     const $c = $(container);
+    $c.find(`#${P}_branch_mode`)
+      .val(s.branchMode || 'dependency')
+      .on('change', function () {
+        s.branchMode = this.value;
+        ctx.saveSettings();
+        if (activeCtx) {
+          scheduleRefreshAll(activeCtx);
+        }
+      });
+
     $c.find(`#${P}_display_mode`)
       .val(s.displayMode || 'multi')
       .on('change', function () {
@@ -151,7 +173,6 @@ export default {
       ev.CHAT_CHANGED,
       ev.MORE_MESSAGES_LOADED,
       ev.CHARACTER_MESSAGE_RENDERED,
-      ev.MESSAGE_SWIPED,
       ev.MESSAGE_UPDATED,
       ev.MESSAGE_DELETED,
       ev.MESSAGE_SENT,
@@ -161,6 +182,18 @@ export default {
       if (evName) {
         ctx.onCleanup(ctx.st.on(evName, () => scheduleRefreshAll(ctx)));
       }
+    }
+
+    // 单独监听 MESSAGE_SWIPED：末层原生切回带有依赖分支的 Swipe 时自动恢复后续楼层
+    if (ev.MESSAGE_SWIPED) {
+      ctx.onCleanup(
+        ctx.st.on(ev.MESSAGE_SWIPED, async swipedMesId => {
+          await handleNativeSwipeRestore(ctx, swipedMesId, {
+            onAfterRestore: () => scheduleRefreshAll(ctx),
+          });
+          scheduleRefreshAll(ctx);
+        }),
+      );
     }
 
     // 监听后台生成模块启停与总线事件（通过 bus 弱耦合，后台生成未启用时无副作用）

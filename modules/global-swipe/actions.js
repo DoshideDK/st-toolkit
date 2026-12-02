@@ -1,14 +1,40 @@
 /**
  * 全局 Swipe 核心操作：
  * - 历史 AI 楼层判定
- * - 原地切换已有 Swipe（同步 swipe_info、局部重渲染、触发 MESSAGE_SWIPED 并持久化）
+ * - 支持两种切换模式：
+ *   1. 依赖分支模式（默认）：将当前楼层之后的对话存入当前 swipe_info 的自定义字段，
+ *      切到目标 Swipe 后自动还原其对应的后续楼层（无后续楼层则该层成为末层）；
+ *      在末层通过原生 Swipe 切回时，自动监听 MESSAGE_SWIPED 恢复对应分支。
+ *   2. 原地替换模式：仅替换当前楼层内容，保留下方已有楼层不变。
  * - 历史楼层末条新建 Swipe（自然通过 ctx.getService('background-generate') 委派，无服务时自然降级为循环）
  */
 
+import { CSS_PREFIX } from '../../core/meta.js';
+
 const LOG = '[全局 Swipe]';
+export const BRANCH_TAIL_KEY = `${CSS_PREFIX}_branch_tail`;
+
+let isSwitching = false;
+let internalSwipeEmitDepth = 0;
+
+/**
+ * 当前是否处于「依赖分支模式」（默认开启）。
+ */
+export function isDependencyMode(modCtx) {
+  return (modCtx?.settings?.branchMode || 'dependency') === 'dependency';
+}
+
+/**
+ * 获取某条消息的指定 swipe 下保存的隐藏分支楼层数量。
+ */
+export function getSwipeBranchCount(msg, swipeId) {
+  const tail = msg?.swipe_info?.[swipeId]?.[BRANCH_TAIL_KEY];
+  return Array.isArray(tail) ? tail.length : 0;
+}
 
 /**
  * 判断某楼层是否为可操作的历史 AI 楼层（严格排除末层、用户消息、系统消息等）。
+ * 开场白（mesId === 0）视作普通楼层一并纳入。
  */
 export function isHistoricalSwipeableMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
@@ -121,10 +147,54 @@ function syncAuxiliaryMessageDOM(mesId, msg) {
 }
 
 /**
- * 原地切换到指定历史 AI 楼层的目标 Swipe。
+ * 检查 mesId 下方是否存在冲突状态（原生生成中 / 子楼层后台生成中）。
  */
-export async function switchHistoricalSwipe(modCtx, mesId, targetSwipeId, { onAfterSwitch } = {}) {
-  if (!modCtx) return false;
+function hasDescendantConflict(modCtx, mesId) {
+  const { st } = modCtx;
+  if (st.isNativeBusy()) {
+    toastr.info('当前正在生成或切换回复，请稍后再切换分支', '全局 Swipe');
+    return true;
+  }
+
+  const bg = modCtx.getService('background-generate');
+  const activeTasks = bg?.getActiveTasksForChat?.(st.computeCurrentChatKey()) || [];
+  if (activeTasks.some(t => typeof t?.targetMesId === 'number' && t.targetMesId > mesId)) {
+    toastr.warning('该楼层下方存在进行中的后台生成任务，请等待完成或停止后再切换分支', '全局 Swipe');
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 同步分支切换后 mesId 之后的 DOM 节点。
+ * 若切到空分支（mesId 成为新末层），补齐 last_mes 类并交还原生末层 Swipe 控件。
+ */
+async function syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId) {
+  const { redisplayChat } = await modCtx.st.loadNativeModules();
+  await redisplayChat({ startIndex: mesId + 1, fade: false });
+
+  const lastId = stCtx.chat.length - 1;
+  if (lastId >= 0 && lastId === mesId) {
+    const $cur = $(`#chat > .mes[mesid="${mesId}"]`);
+    if ($cur.length) {
+      $cur.addClass('last_mes');
+    }
+    modCtx.st.refreshSwipeUI(stCtx, mesId);
+  }
+}
+
+/**
+ * 切换到指定历史 AI 楼层的目标 Swipe。
+ * 依赖分支模式下会同步收起当前后续楼层并恢复目标 Swipe 对应的分支；
+ * 原地替换模式下仅替换当前楼层内容。
+ */
+export async function switchHistoricalSwipe(
+  modCtx,
+  mesId,
+  targetSwipeId,
+  { onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx || isSwitching) return false;
   if (!(await waitIfBgPrepping(modCtx))) return false;
 
   const { st } = modCtx;
@@ -149,37 +219,137 @@ export async function switchHistoricalSwipe(modCtx, mesId, targetSwipeId, { onAf
     return true;
   }
 
-  // 1. 回写当前槽位，再切到目标槽位
-  syncCurrentToSwipe(stCtx, msg);
-  if (!syncSwipeToMessage(msg, clampedTarget)) {
-    console.warn(LOG, `切换历史楼层 #${mesId} 到 Swipe #${clampedTarget} 失败`);
+  const dependencyMode = isDependencyMode(modCtx);
+  if (dependencyMode && hasDescendantConflict(modCtx, mesId)) {
     return false;
   }
 
-  // 2. 局部重渲染该楼层（含正文、思考过程 UI、代码块复制按钮、媒体）
+  isSwitching = true;
   try {
-    stCtx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
-  } catch (err) {
-    console.warn(LOG, `重渲染历史楼层 #${mesId} 失败:`, err);
-  }
-  syncAuxiliaryMessageDOM(mesId, msg);
+    const prevSwipeId = msg.swipe_id;
+    if (typeof msg.swipes[clampedTarget] !== 'string') {
+      console.warn(LOG, `切换历史楼层 #${mesId} 到 Swipe #${clampedTarget} 失败：目标槽位无效`);
+      return false;
+    }
 
-  // 3. 刷新 UI 状态并触发原生 MESSAGE_SWIPED 事件（兼容 cache-usage-log、background-generate 等）
-  onAfterSwitch?.(mesId);
+    // 1. 回写当前槽位，依赖模式下同时收起当前后续楼层到原槽位
+    syncCurrentToSwipe(stCtx, msg);
+    let branchChanged = false;
+    if (dependencyMode) {
+      const currentTail = stCtx.chat.splice(mesId + 1);
+      const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
+      if (currentTail.length > 0) {
+        prevInfo[BRANCH_TAIL_KEY] = structuredClone(currentTail);
+        branchChanged = true;
+      } else {
+        delete prevInfo[BRANCH_TAIL_KEY];
+      }
+    }
+
+    // 2. 切到目标槽位，依赖模式下恢复目标槽位保存的后续楼层
+    syncSwipeToMessage(msg, clampedTarget);
+
+    if (dependencyMode) {
+      const targetInfo = msg.swipe_info[clampedTarget];
+      const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
+      if (Array.isArray(savedTail) && savedTail.length > 0) {
+        stCtx.chat.push(...structuredClone(savedTail));
+        delete targetInfo[BRANCH_TAIL_KEY];
+        branchChanged = true;
+      }
+    }
+
+    // 3. 局部重渲染当前楼层（含正文、思考过程 UI、代码块复制按钮、媒体）
+    try {
+      stCtx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
+    } catch (err) {
+      console.warn(LOG, `重渲染历史楼层 #${mesId} 失败:`, err);
+    }
+    syncAuxiliaryMessageDOM(mesId, msg);
+
+    // 4. 若后续楼层发生变化，增量重渲染 mesId 之后的 DOM
+    if (branchChanged) {
+      try {
+        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+      } catch (err) {
+        console.warn(LOG, `重渲染楼层 #${mesId} 后续分支失败:`, err);
+      }
+    }
+
+    // 5. 刷新 UI 状态并触发原生 MESSAGE_SWIPED 事件（兼容 cache-usage-log、background-generate 等）
+    if (branchChanged && onAfterBranchChange) {
+      onAfterBranchChange();
+    } else {
+      onAfterSwitch?.(mesId);
+    }
+
+    internalSwipeEmitDepth++;
+    try {
+      await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPED, mesId);
+    } catch (err) {
+      console.warn(LOG, '派发 MESSAGE_SWIPED 事件异常:', err);
+    } finally {
+      internalSwipeEmitDepth--;
+    }
+
+    // 6. 持久化聊天记录
+    try {
+      await stCtx.saveChat();
+    } catch (err) {
+      console.warn(LOG, '保存聊天失败:', err);
+    }
+
+    return true;
+  } finally {
+    isSwitching = false;
+  }
+}
+
+/**
+ * 响应 ST 原生末层 Swipe（如切到空分支成为末层后，再切回带有后续楼层的 Swipe）：
+ * 自动将目标 Swipe 下保存的后续楼层恢复到 chat[] 并增量重绘 DOM。
+ */
+export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestore } = {}) {
+  if (!modCtx || !isDependencyMode(modCtx)) return false;
+  if (internalSwipeEmitDepth > 0 || isSwitching) return false;
+
+  const mesId = Number(rawMesId);
+  const stCtx = modCtx.st.getContext();
+  if (!Array.isArray(stCtx?.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId !== stCtx.chat.length - 1) return false;
+
+  const msg = stCtx.chat[mesId];
+  if (!msg || !Array.isArray(msg.swipes) || !Array.isArray(msg.swipe_info)) return false;
+
+  const curSwipeId = msg.swipe_id;
+  if (!Number.isInteger(curSwipeId) || curSwipeId < 0 || curSwipeId >= msg.swipes.length) {
+    return false;
+  }
+
+  const targetInfo = msg.swipe_info[curSwipeId];
+  const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
+  if (!Array.isArray(savedTail) || savedTail.length === 0) return false;
+
+  isSwitching = true;
   try {
-    await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPED, mesId);
-  } catch (err) {
-    console.warn(LOG, '派发 MESSAGE_SWIPED 事件异常:', err);
-  }
+    stCtx.chat.push(...structuredClone(savedTail));
+    delete targetInfo[BRANCH_TAIL_KEY];
 
-  // 4. 持久化聊天记录
-  try {
-    await stCtx.saveChat();
-  } catch (err) {
-    console.warn(LOG, '保存聊天失败:', err);
-  }
+    await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+    onAfterRestore?.();
 
-  return true;
+    try {
+      await stCtx.saveChat();
+    } catch (err) {
+      console.warn(LOG, '恢复分支后保存聊天失败:', err);
+    }
+    return true;
+  } catch (err) {
+    console.warn(LOG, `恢复楼层 #${mesId} 分支失败:`, err);
+    return false;
+  } finally {
+    isSwitching = false;
+  }
 }
 
 /**
@@ -189,7 +359,12 @@ export async function switchHistoricalSwipe(modCtx, mesId, targetSwipeId, { onAf
  * @param {'left'|'right'} direction 方向
  * @param {object} [hooks] 回调
  */
-export async function handleHistoricalSwipeClick(modCtx, mesId, direction, { onAfterSwitch } = {}) {
+export async function handleHistoricalSwipeClick(
+  modCtx,
+  mesId,
+  direction,
+  { onAfterSwitch, onAfterBranchChange } = {},
+) {
   if (!modCtx) return;
   if (!(await waitIfBgPrepping(modCtx))) return;
 
@@ -211,13 +386,13 @@ export async function handleHistoricalSwipeClick(modCtx, mesId, direction, { onA
   if (direction === 'left') {
     if (total <= 1) return;
     const prevId = cur > 0 ? cur - 1 : total - 1;
-    await switchHistoricalSwipe(modCtx, mesId, prevId, { onAfterSwitch });
+    await switchHistoricalSwipe(modCtx, mesId, prevId, { onAfterSwitch, onAfterBranchChange });
     return;
   }
 
   // direction === 'right'
   if (cur < total - 1) {
-    await switchHistoricalSwipe(modCtx, mesId, cur + 1, { onAfterSwitch });
+    await switchHistoricalSwipe(modCtx, mesId, cur + 1, { onAfterSwitch, onAfterBranchChange });
     return;
   }
 
@@ -235,6 +410,6 @@ export async function handleHistoricalSwipeClick(modCtx, mesId, direction, { onA
 
   // 未启用后台生成或不允许新建时，自然降级为循环切回第 1 条
   if (total > 1) {
-    await switchHistoricalSwipe(modCtx, mesId, 0, { onAfterSwitch });
+    await switchHistoricalSwipe(modCtx, mesId, 0, { onAfterSwitch, onAfterBranchChange });
   }
 }
