@@ -28,6 +28,35 @@ const MES_CLASSES = [
 ];
 
 const PICKER_ENHANCED_ATTR = `data-${P}-enhanced`;
+const GROUPED_LEFT_ATTR = `data-${P}-grouped`;
+
+/**
+ * 将 .swipe_left 归位到 .swipeRightBlock 内，使左右箭头与计数器合并为右侧的 < 1/n >。
+ */
+function ensureGroupedSwipeControls(mesEl) {
+  if (!(mesEl instanceof HTMLElement)) return;
+  const rightBlock = mesEl.querySelector(':scope > .swipeRightBlock');
+  const swipeLeft = mesEl.querySelector('.swipe_left');
+  if (!rightBlock || !swipeLeft) return;
+  if (swipeLeft.parentElement !== rightBlock) {
+    rightBlock.prepend(swipeLeft);
+    swipeLeft.setAttribute(GROUPED_LEFT_ATTR, '1');
+  }
+}
+
+/**
+ * 卸载时将 .swipe_left 还原回 .mes_block 之前的原生位置。
+ */
+function restoreGroupedSwipeControls(mesEl) {
+  if (!(mesEl instanceof HTMLElement)) return;
+  const swipeLeft = mesEl.querySelector(`.swipe_left[${GROUPED_LEFT_ATTR}="1"]`);
+  if (!swipeLeft) return;
+  const mesBlock = mesEl.querySelector(':scope > .mes_block');
+  if (mesBlock) {
+    mesBlock.before(swipeLeft);
+  }
+  swipeLeft.removeAttribute(GROUPED_LEFT_ATTR);
+}
 
 let rafId = 0;
 
@@ -53,6 +82,7 @@ export function cleanupAllUI() {
   document.body.classList.remove(BODY_ENABLED_CLASS, ...BODY_MODE_CLASSES);
   $('#chat > .mes').each(function () {
     this.classList.remove(...MES_CLASSES);
+    restoreGroupedSwipeControls(this);
     const $mes = $(this);
     $mes.find(`.${P}-gen-dot`).remove();
     $mes.find('.swipe_right').removeAttr(`data-${P}-tip`);
@@ -71,13 +101,18 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
 
   const el = $mes[0];
 
-  // 末层或非历史可滑 AI 楼层：清除模块 class，完全交由 ST 原生与 background-generate 接管
+  // 末层或非历史可滑 AI 楼层：清除模块 class，末层 AI 同样归位为右侧 < 1/n > 保持视觉统一
   if (!isHistoricalSwipeableMessage(stCtx, mesId)) {
     el.classList.remove(...MES_CLASSES);
     $mes.find(`.${P}-gen-dot`).remove();
+    const lastMsg = stCtx.chat?.[mesId];
+    if (el.classList.contains('last_mes') && lastMsg && !lastMsg.is_user && !lastMsg.is_system) {
+      ensureGroupedSwipeControls(el);
+    }
     return;
   }
 
+  ensureGroupedSwipeControls(el);
   const msg = stCtx.chat[mesId];
   st.ensureMessageSwipesInitialized(msg);
 

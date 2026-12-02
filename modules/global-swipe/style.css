@@ -46,39 +46,74 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
   opacity: 0.9 !important;
 }
 
-/* ==================== 超长楼层 Swipe 按钮粘性跟随 ==================== */
-/* 零净宽度占用（不挤压 .mes_block），短消息时与原生贴底一致，超长消息时始终吸在视口底部两侧便于点击 */
-body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipe_left {
-  position: sticky;
-  align-self: flex-end;
-  left: auto;
-  bottom: calc(var(--swipeCounterHeight, 15px) + var(--swipeCounterMargin, 5px) + 6px);
-  flex: 0 0 25px;
-  width: 25px;
-  margin-left: -35px;
-  margin-right: 10px;
-  z-index: 20;
-}
-
-body.stk-gs-enabled.documentstyle #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipe_left {
-  margin-left: 0;
-  margin-right: -25px;
-}
-
+/* ==================== 右侧合并 < 1/n > 控件 + 超长楼层粘性跟随 ==================== */
+/* 零净宽度占用（不挤压 .mes_block），短消息贴底、超长消息始终吸在视口右下角便于连续点击 */
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock {
   position: sticky;
   align-self: flex-end;
   right: 0;
   bottom: 6px;
-  flex: 0 0 40px;
-  width: 40px;
-  margin-left: -40px;
+  flex: 0 0 0;
+  width: 0;
+  min-width: 0;
+  overflow: visible;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding-right: 4px;
   z-index: 20;
+  pointer-events: none;
 }
 
-/* 历史可滑楼层头像区底部留白，防止极短消息下左箭头与头像重叠 */
-body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi .mesAvatarWrapper {
-  padding-bottom: 30px;
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_left {
+  order: 1;
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  display: flex;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
+  border-radius: 6px;
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.35));
+  backdrop-filter: blur(4px);
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipes-counter {
+  order: 2;
+  position: static;
+  flex: 0 0 auto;
+  min-width: auto;
+  height: 22px;
+  margin: 0;
+  padding: 0 6px;
+  align-items: center;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.35));
+  backdrop-filter: blur(4px);
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_right {
+  order: 3;
+  position: static;
+  right: auto;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
+  border-radius: 6px;
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.35));
+  backdrop-filter: blur(4px);
+}
+
+/* 悬停在末层按钮上时同样提亮 */
+body.stk-gs-enabled #chat .mes.last_mes > .swipeRightBlock :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
+  opacity: 0.9 !important;
 }
 
 /* 后台生成点击跳转目标楼层时的短暂高亮反馈 */
