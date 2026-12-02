@@ -92,6 +92,7 @@ export function loadNativeModules() {
         getWorldInfoPrompt: wiMod.getWorldInfoPrompt,
         wi_anchor_position: wiMod.wi_anchor_position,
         getWorldInfoIncludeNames: () => wiMod.world_info_include_names,
+        getSelectedWorldInfo: () => (Array.isArray(wiMod.selected_world_info) ? [...wiMod.selected_world_info] : []),
         // authors-note
         setFloatingPrompt: anMod.setFloatingPrompt,
         anMetadataKeys: anMod.metadata_keys,

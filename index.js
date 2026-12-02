@@ -9,6 +9,7 @@ import fastChatManager from './modules/fast-chat-manager/index.js';
 import cacheUsageLog from './modules/cache-usage-log/index.js';
 import iosKeepAlive from './modules/ios-keep-alive/index.js';
 import quoteFormat from './modules/quote-format/index.js';
+import snapshotManager from './modules/snapshot-manager/index.js';
 
 const MODULES = [
   backgroundGenerate,
@@ -18,6 +19,7 @@ const MODULES = [
   cacheUsageLog,
   iosKeepAlive,
   quoteFormat,
+  snapshotManager,
 ];
 
 jQuery(() => {
