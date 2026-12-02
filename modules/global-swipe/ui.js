@@ -8,9 +8,13 @@
 import { CSS_PREFIX } from '../../core/meta.js';
 import {
   canCreateHistoricalSwipe,
+  deleteMessageSwipe,
   getSwipeBranchCount,
   isDependencyMode,
   isHistoricalSwipeableMessage,
+  isManagedSwipeMessage,
+  isSwipeableMessage,
+  isSwipeableUserMessage,
   switchHistoricalSwipe,
 } from './actions.js';
 
@@ -29,6 +33,26 @@ const MES_CLASSES = [
 
 const PICKER_ENHANCED_ATTR = `data-${P}-enhanced`;
 const GROUPED_LEFT_ATTR = `data-${P}-grouped`;
+export const EDIT_SAVE_SWIPE_CLASS = `${P}-edit-save-swipe`;
+
+/**
+ * 在消息编辑栏的原生确认按钮（.mes_edit_done）右侧注入「保存为新 Swipe」按钮，
+ * 直接复用原生 .menu_button 风格，支持用户消息与 AI 消息。
+ */
+export function ensureEditSaveAsSwipeButton(mesEl) {
+  if (!(mesEl instanceof HTMLElement)) return;
+  const editButtons = mesEl.querySelector('.mes_edit_buttons');
+  const editDone = editButtons?.querySelector('.mes_edit_done');
+  if (!editButtons || !editDone) return;
+  if (editButtons.querySelector(`.${EDIT_SAVE_SWIPE_CLASS}`)) return;
+
+  const btn = document.createElement('div');
+  btn.className = `${EDIT_SAVE_SWIPE_CLASS} menu_button fa-solid fa-code-branch`;
+  btn.setAttribute('role', 'button');
+  btn.tabIndex = 0;
+  btn.title = '保存为新 Swipe（保留原版本）';
+  editDone.insertAdjacentElement('afterend', btn);
+}
 
 /**
  * 将 .swipe_left 归位到 .swipeRightBlock 内，使左右箭头与计数器合并为右侧的 < 1/n >。
@@ -85,12 +109,13 @@ export function cleanupAllUI() {
     restoreGroupedSwipeControls(this);
     const $mes = $(this);
     $mes.find(`.${P}-gen-dot`).remove();
+    $mes.find(`.${EDIT_SAVE_SWIPE_CLASS}`).remove();
     $mes.find('.swipe_right').removeAttr(`data-${P}-tip`);
   });
 }
 
 /**
- * 刷新单个消息节点的历史 Swipe UI 状态。
+ * 刷新单个消息节点的全局 Swipe UI 状态（历史 AI 楼层 + 任意用户楼层）。
  */
 export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
   if (!modCtx) return;
@@ -101,8 +126,15 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
 
   const el = $mes[0];
 
-  // 末层或非历史可滑 AI 楼层：清除模块 class，末层 AI 同样归位为右侧 < 1/n > 保持视觉统一
-  if (!isHistoricalSwipeableMessage(stCtx, mesId)) {
+  // 所有可滑动消息（AI 与用户，含末层）均在编辑栏注入「保存为新 Swipe」按钮
+  if (isSwipeableMessage(stCtx, mesId)) {
+    ensureEditSaveAsSwipeButton(el);
+  } else {
+    $mes.find(`.${EDIT_SAVE_SWIPE_CLASS}`).remove();
+  }
+
+  // 非受管楼层（如末层 AI 或系统消息）：清除模块 class，末层 AI 同样归位为右侧 < 1/n > 保持视觉统一
+  if (!isManagedSwipeMessage(stCtx, mesId)) {
     el.classList.remove(...MES_CLASSES);
     $mes.find(`.${P}-gen-dot`).remove();
     const lastMsg = stCtx.chat?.[mesId];
@@ -114,15 +146,20 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
 
   ensureGroupedSwipeControls(el);
   const msg = stCtx.chat[mesId];
-  st.ensureMessageSwipesInitialized(msg);
+  const isUser = Boolean(msg.is_user);
 
-  const total = msg.swipes.length;
-  const cur = msg.swipe_id;
+  // 历史 AI 保持原有初始化逻辑；用户消息只读不主动污染原始消息对象，仅在真正新增 Swipe 时初始化
+  if (!isUser) {
+    st.ensureMessageSwipesInitialized(msg);
+  }
+
+  const total = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
+  const cur = typeof msg.swipe_id === 'number' && msg.swipe_id >= 0 && msg.swipe_id < total ? msg.swipe_id : 0;
   const isMulti = total > 1;
   const isAtLast = cur >= total - 1;
-  const canCreate = canCreateHistoricalSwipe(modCtx, mesId);
+  const canCreate = isUser ? true : canCreateHistoricalSwipe(modCtx, mesId);
 
-  const bg = modCtx.getService('background-generate');
+  const bg = !isUser ? modCtx.getService('background-generate') : null;
   const activeTasks = bg?.getTasksByMesId?.(mesId, st.computeCurrentChatKey()) || [];
   const isGenerating = activeTasks.length > 0;
 
@@ -152,13 +189,20 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
         .addClass('swipe-picker-enabled interactable')
         .attr('role', 'button')
         .attr('title', '点击选择并切换 Swipe');
+    } else {
+      $counter
+        .removeClass('swipe-picker-enabled interactable')
+        .removeAttr('role')
+        .removeAttr('title');
     }
   }
 
-  // 右箭头提示：区分「新建 Swipe」「下一条」「循环回第 1 条」
+  // 右箭头提示：区分用户编辑、AI 新建、下一条、循环回第 1 条
   const $right = $mes.find('.swipe_right').first();
   if ($right.length) {
-    if (isAtLast && canCreate) {
+    if (isAtLast && isUser) {
+      $right.attr('title', '编辑消息（可保存为新 Swipe）');
+    } else if (isAtLast && canCreate) {
       $right.attr('title', '新建 Swipe（后台生成）');
     } else if (!isAtLast) {
       $right.attr('title', '下一条 Swipe');
@@ -170,8 +214,12 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
   }
 
   const $left = $mes.find('.swipe_left').first();
-  if ($left.length && isMulti) {
-    $left.attr('title', '上一条 Swipe');
+  if ($left.length) {
+    if (isMulti) {
+      $left.attr('title', '上一条 Swipe');
+    } else {
+      $left.removeAttr('title');
+    }
   }
 }
 
@@ -578,4 +626,337 @@ export function observeHistoricalSwipePicker(modCtx) {
 
   observer.observe(document.body, { childList: true, subtree: true });
   return () => observer.disconnect();
+}
+
+/**
+ * 为用户消息打开与 ST 原生风格完全一致的 Swipe Picker 弹窗：
+ * - 复用原生 #past_chat_template 与 Popup（自动触发本模块的搜索栏、分支徽章与上下键增强）
+ * - 支持预览、展开/收起、复制、创建分支、删除 Swipe、编号跳转与双击直接切换
+ */
+export async function openUserSwipePicker(modCtx, mesId) {
+  if (!modCtx) return;
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  if (!isSwipeableUserMessage(stCtx, mesId)) return;
+
+  const message = stCtx.chat?.[mesId];
+  if (!message || !Array.isArray(message.swipes) || message.swipes.length <= 1) {
+    toastr.info('该消息暂无其他 Swipe 版本', '全局 Swipe');
+    return;
+  }
+
+  const { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup, getTokenCountAsync } = stCtx;
+  if (!Popup) return;
+
+  const clampId = (val, maxLen) => Math.max(0, Math.min(Number(val) || 0, Math.max(0, maxLen - 1)));
+  let selectedSwipeId = clampId(message.swipe_id ?? 0, message.swipes.length);
+  const swipeIdInputId = `swipe_picker_id_${mesId}`;
+
+  const wrapper = document.createElement('div');
+  wrapper.classList.add('flex-container', 'flexFlowColumn', 'flexNoGap', 'wide100p', 'flex1', 'overflowHidden');
+
+  const header = document.createElement('div');
+  header.classList.add('swipe_picker_header', 'flex-container', 'alignItemsCenter', 'justifySpaceBetween', 'gap10px');
+
+  const description = document.createElement('h3');
+  description.classList.add('margin0', 'justifyLeft');
+  description.textContent = 'Swipe Selection';
+  header.appendChild(description);
+  wrapper.appendChild(header);
+
+  const listContainer = document.createElement('div');
+  listContainer.classList.add('swipe_picker_div', 'flex1', 'marginTop10');
+  wrapper.appendChild(listContainer);
+
+  let popup;
+  let swipeIdInput;
+  let branchActionSwipeId = null;
+
+  const syncSwipeIdInput = () => {
+    if (swipeIdInput instanceof HTMLInputElement) {
+      swipeIdInput.value = String(selectedSwipeId + 1);
+    }
+  };
+
+  const setSelectedSwipe = nextSwipeId => {
+    selectedSwipeId = clampId(nextSwipeId, message.swipes.length);
+    listContainer.querySelectorAll('.swipe_picker_block').forEach(element => {
+      const isSelected = Number(element.getAttribute('data-swipe-id')) === selectedSwipeId;
+      if (isSelected) {
+        element.setAttribute('highlight', 'true');
+      } else {
+        element.removeAttribute('highlight');
+      }
+    });
+    syncSwipeIdInput();
+  };
+
+  const scrollToSelectedSwipe = () => {
+    const swipeBlock = listContainer.querySelector(`.swipe_picker_block[data-swipe-id="${selectedSwipeId}"]`);
+    if (swipeBlock instanceof HTMLElement) {
+      swipeBlock.scrollIntoView({ block: 'nearest' });
+    }
+  };
+
+  const renderSwipeList = async () => {
+    const curActiveId = clampId(message.swipe_id ?? 0, message.swipes.length);
+    const swipeBlocks = await Promise.all(
+      message.swipes.map(async (swipe, index) => {
+        const swipeText = String(swipe ?? '');
+        const template = $('#past_chat_template .select_chat_block_wrapper').clone();
+        const block = template.find('.select_chat_block');
+        block.removeClass('select_chat_block').addClass('swipe_picker_block');
+        block.find('.select_chat_actions').removeClass('gap10px');
+
+        const branchButton = template.find('.exportRawChatButton');
+        const deleteButton = template.find('.PastChat_cross');
+        const swipeInfo = Array.isArray(message.swipe_info) ? message.swipe_info[index] : null;
+        const sendDate = swipeInfo?.send_date ? String(swipeInfo.send_date) : '';
+        const previewText = swipeText.replace(/\s+/g, ' ').trim();
+        let tokenCount = swipeInfo?.extra?.token_count;
+        if (!tokenCount && typeof getTokenCountAsync === 'function' && swipeText) {
+          try {
+            tokenCount = await getTokenCountAsync(swipeText, 0);
+          } catch (_) {
+            tokenCount = 0;
+          }
+        }
+
+        const canDeleteSwipe = message.swipes.length > 1;
+        const swipeDetails = [];
+        if (previewText) swipeDetails.push(`${previewText.length} chars`);
+        if (tokenCount) swipeDetails.push(`${tokenCount}t`);
+
+        block.attr({
+          file_name: `swipe-${index + 1}`,
+          'data-swipe-id': index,
+        });
+
+        template.find('.renameChatButton, .exportChatButton').remove();
+        branchButton
+          .removeAttr('data-format')
+          .attr('title', '创建分支聊天')
+          .removeClass('exportRawChatButton fa-solid fa-file-export')
+          .addClass('swipe_picker_branch mes_button fa-fw fa-regular fa-code-branch')
+          .on('click', async event => {
+            event.preventDefault();
+            event.stopPropagation();
+            setSelectedSwipe(index);
+            branchActionSwipeId = index;
+            await popup.completeCancelled();
+          });
+
+        deleteButton
+          .removeAttr('file_name')
+          .attr('aria-disabled', String(!canDeleteSwipe))
+          .removeClass('fa-skull')
+          .addClass('swipe_picker_delete fa-fw fa-trash-can')
+          .toggleClass('hoverglow', canDeleteSwipe)
+          .toggleClass('disabled', !canDeleteSwipe)
+          .attr('title', canDeleteSwipe ? '删除此 Swipe' : '')
+          .off('click')
+          .on('click', async event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!canDeleteSwipe) return;
+
+            if (stCtx.powerUserSettings?.confirm_message_delete !== false && typeof callGenericPopup === 'function') {
+              const confirmRes = await callGenericPopup(
+                `确定要删除 Swipe #${index + 1} 吗？`,
+                POPUP_TYPE.CONFIRM,
+                null,
+                { okButton: '删除 Swipe', cancelButton: '取消' },
+              );
+              if (confirmRes !== POPUP_RESULT.AFFIRMATIVE) return;
+            }
+
+            const nextSelected =
+              index < selectedSwipeId
+                ? selectedSwipeId - 1
+                : index > selectedSwipeId
+                  ? selectedSwipeId
+                  : Math.min(selectedSwipeId, message.swipes.length - 2);
+
+            const newActiveId = await deleteMessageSwipe(modCtx, mesId, index, {
+              onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+              onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+            });
+            if (newActiveId === null) return;
+
+            selectedSwipeId = clampId(nextSelected, message.swipes.length);
+            if (swipeIdInput instanceof HTMLInputElement) {
+              swipeIdInput.max = String(message.swipes.length);
+            }
+            await renderSwipeList();
+          });
+
+        const expandCheckboxId = `swipe_picker_expand_${mesId}_${index}`;
+        const expandCheckbox = document.createElement('input');
+        expandCheckbox.type = 'checkbox';
+        expandCheckbox.id = expandCheckboxId;
+        expandCheckbox.classList.add('swipe_picker_expand_toggle');
+        block[0].prepend(expandCheckbox);
+
+        const expandLabel = document.createElement('label');
+        expandLabel.htmlFor = expandCheckboxId;
+        expandLabel.classList.add('swipe_picker_expand_label', 'fa-solid', 'fa-fw', 'fa-chevron-down');
+        expandLabel.title = '展开/收起';
+        expandLabel.addEventListener('click', event => event.stopPropagation());
+
+        const copyButton = document.createElement('div');
+        copyButton.classList.add('swipe_picker_copy', 'fa-solid', 'fa-fw', 'fa-copy');
+        copyButton.title = '复制';
+        copyButton.addEventListener('click', async event => {
+          event.preventDefault();
+          event.stopPropagation();
+          try {
+            await navigator.clipboard.writeText(swipeText);
+            toastr.info('已复制', '', { timeOut: 2000 });
+          } catch (_) {
+            toastr.warning('复制失败');
+          }
+        });
+
+        branchButton.before(expandLabel, copyButton);
+
+        template
+          .find('.select_chat_block_filename')
+          .text(`#${index + 1}${index === curActiveId ? ' [Current]' : ''}`);
+        template.find('.chat_messages_date').text(sendDate);
+        template
+          .find('.chat_file_size')
+          .text(swipeDetails.length ? `(${swipeDetails[0]}${swipeDetails.length > 1 ? ',' : ')'}` : '');
+        template
+          .find('.chat_messages_num')
+          .text(swipeDetails.length > 1 ? `${swipeDetails.slice(1).join(', ')})` : '');
+        template.find('.select_chat_block_mes').text(previewText ? swipeText : '(empty swipe)');
+
+        block.on('click', () => setSelectedSwipe(index));
+        block.on('dblclick', async event => {
+          const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+          if (
+            target?.closest(
+              '.select_chat_actions, .swipe_picker_expand_label, .swipe_picker_copy, .swipe_picker_branch, .swipe_picker_delete',
+            )
+          ) {
+            return;
+          }
+          setSelectedSwipe(index);
+          await popup.completeAffirmative();
+        });
+
+        return template[0];
+      }),
+    );
+
+    listContainer.replaceChildren(...swipeBlocks);
+    setSelectedSwipe(selectedSwipeId);
+  };
+
+  popup = new Popup(wrapper, POPUP_TYPE.CONFIRM, '', {
+    okButton: '切换',
+    cancelButton: false,
+    customInputs: [
+      {
+        id: swipeIdInputId,
+        label: 'Swipe ID',
+        type: 'text',
+        defaultState: String(selectedSwipeId + 1),
+        tooltip: `1-${message.swipes.length}`,
+      },
+    ],
+    large: true,
+    wider: true,
+    allowVerticalScrolling: true,
+    onOpen: function () {
+      scrollToSelectedSwipe();
+      if (swipeIdInput instanceof HTMLInputElement) {
+        swipeIdInput.focus();
+        swipeIdInput.select();
+      }
+    },
+    onClosing: function (p) {
+      if (p.result !== POPUP_RESULT.AFFIRMATIVE) {
+        return true;
+      }
+      const inputEl = p.dlg.querySelector(`#${swipeIdInputId}`);
+      const targetNum = Number.parseInt(String(inputEl instanceof HTMLInputElement ? inputEl.value : '').trim(), 10);
+      if (!Number.isInteger(targetNum) || targetNum < 1 || targetNum > message.swipes.length) {
+        toastr.warning(`请输入 1 到 ${message.swipes.length} 之间的 Swipe 编号`, '全局 Swipe');
+        if (inputEl instanceof HTMLInputElement) {
+          inputEl.focus();
+          inputEl.select();
+        }
+        return false;
+      }
+      setSelectedSwipe(targetNum - 1);
+      return true;
+    },
+  });
+
+  popup.dlg.classList.add('swipe_picker_popup');
+  popup.closeButton.style.display = 'block';
+  popup.closeButton.classList.add('opacity50p', 'hoverglow', 'fontsize120p');
+  popup.closeButton.style.position = 'static';
+  popup.closeButton.style.top = 'auto';
+  popup.closeButton.style.right = 'auto';
+  popup.closeButton.style.width = 'auto';
+  popup.closeButton.style.height = 'auto';
+  popup.closeButton.style.padding = '0';
+  popup.closeButton.style.filter = 'none';
+  header.appendChild(popup.closeButton);
+
+  swipeIdInput = popup.dlg.querySelector(`#${swipeIdInputId}`);
+  const swipeIdLabel = popup.dlg.querySelector(`label[for="${swipeIdInputId}"]`);
+
+  if (swipeIdLabel instanceof HTMLLabelElement) {
+    swipeIdLabel.classList.add('flex-container', 'alignItemsCenter', 'justifyCenter', 'gap10px', 'margin0');
+    popup.buttonControls.insertBefore(swipeIdLabel, popup.okButton || popup.buttonControls.firstChild);
+    popup.inputControls.style.display = 'none';
+  }
+
+  if (swipeIdInput instanceof HTMLInputElement) {
+    swipeIdInput.type = 'number';
+    swipeIdInput.min = '1';
+    swipeIdInput.max = String(message.swipes.length);
+    swipeIdInput.step = '1';
+    swipeIdInput.inputMode = 'numeric';
+    swipeIdInput.classList.add('flex1', 'width100px', 'textAlignCenter');
+    swipeIdInput.addEventListener('input', () => {
+      const val = Number.parseInt(swipeIdInput.value, 10);
+      if (Number.isInteger(val) && val >= 1 && val <= message.swipes.length) {
+        setSelectedSwipe(val - 1);
+      }
+    });
+    swipeIdInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        popup.completeAffirmative();
+      }
+    });
+  }
+
+  await renderSwipeList();
+  const result = await popup.show();
+
+  if (branchActionSwipeId !== null) {
+    try {
+      const { branchChat } = await st.loadNativeModules();
+      if (typeof branchChat === 'function') {
+        await branchChat(mesId, { swipeId: branchActionSwipeId });
+      }
+    } catch (err) {
+      console.warn('[全局 Swipe] 创建分支失败:', err);
+    }
+    return;
+  }
+
+  if (result === POPUP_RESULT.AFFIRMATIVE) {
+    await switchHistoricalSwipe(modCtx, mesId, selectedSwipeId, {
+      allowLast: true,
+      onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+      onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+    });
+  }
 }

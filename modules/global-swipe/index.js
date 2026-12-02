@@ -12,14 +12,20 @@ import {
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
-  isSwipeableAiMessage,
+  isManagedSwipeMessage,
+  isSwipeableMessage,
+  isSwipeableUserMessage,
   revealBranchPath,
+  saveEditedMessageAsNewSwipe,
   scrollToMessage,
   switchHistoricalSwipe,
 } from './actions.js';
 import {
   cleanupAllUI,
+  EDIT_SAVE_SWIPE_CLASS,
+  ensureEditSaveAsSwipeButton,
   observeHistoricalSwipePicker,
+  openUserSwipePicker,
   refreshAllHistoricalSwipes,
   refreshMessageSwipeUI,
   scheduleRefreshAll,
@@ -66,9 +72,8 @@ function isInputElementFocused() {
 
 /**
  * 根据鼠标当前坐标解析键盘左右键的 Swipe 目标楼层：
- * - 鼠标在 AI 消息内 -> 该 AI 楼层
- * - 鼠标在 User 消息内 -> 视作其下方紧邻的那条 AI 楼层
- * - 鼠标不在消息内或下方无 AI 楼层 -> 返回 -1（交由原生处理最新一条）
+ * - 鼠标在可滑消息（AI 或 User）内 -> 该消息楼层本身
+ * - 鼠标不在消息内 -> 返回 -1（交由末层逻辑处理）
  */
 function resolveHoveredSwipeTargetMesId(stCtx, clientX, clientY) {
   if (clientX === null || clientY === null) return -1;
@@ -81,21 +86,8 @@ function resolveHoveredSwipeTargetMesId(stCtx, clientX, clientY) {
   const mesId = Number(mesEl.getAttribute('mesid'));
   if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return -1;
 
-  const msg = stCtx.chat[mesId];
-  if (!msg) return -1;
-
-  if (isSwipeableAiMessage(stCtx, mesId)) {
+  if (isSwipeableMessage(stCtx, mesId)) {
     return mesId;
-  }
-
-  if (msg.is_user) {
-    for (let nextId = mesId + 1; nextId < stCtx.chat.length; nextId++) {
-      const cand = stCtx.chat[nextId];
-      if (!cand || cand.is_user) break;
-      if (isSwipeableAiMessage(stCtx, nextId)) {
-        return nextId;
-      }
-    }
   }
 
   return -1;
@@ -112,8 +104,11 @@ function bindHistoricalSwipeClicks(modCtx) {
       const mesId = Number(mesEl.getAttribute('mesid'));
       if (!Number.isInteger(mesId)) return;
 
-      // 末层切往带有后续分支的 Swipe 时直接接管，避免 ST 原生 swipe 动画与分支恢复重叠产生二次原地刷动效
-      if (mesEl.classList.contains('last_mes')) {
+      const stCtx = modCtx.st.getContext();
+      const isUserMes = isSwipeableUserMessage(stCtx, mesId);
+
+      // 末层 AI 仅在切往带有后续分支的 Swipe 时接管，其余放行给 ST 原生；末层用户消息始终由本模块接管
+      if (mesEl.classList.contains('last_mes') && !isUserMes) {
         const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, mesId, direction);
         if (branchTargetId === -1) return;
 
@@ -139,6 +134,51 @@ function bindHistoricalSwipeClicks(modCtx) {
 
   $doc.on(`click${EVENT_NS}`, '#chat .mes .swipe_left', onSwipeClick('left'));
   $doc.on(`click${EVENT_NS}`, '#chat .mes .swipe_right', onSwipeClick('right'));
+
+  // 用户消息点击 1/n 计数器时打开同款 Swipe Picker（ST 原生屏蔽了 is_user）
+  $doc.on(`click${EVENT_NS}`, '#chat .mes[is_user="true"] .swipes-counter.swipe-picker-enabled', function (e) {
+    const mesEl = this.closest('.mes');
+    if (!mesEl) return;
+    const mesId = Number(mesEl.getAttribute('mesid'));
+    if (!Number.isInteger(mesId)) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    openUserSwipePicker(modCtx, mesId);
+  });
+
+  // 编辑栏「保存为新 Swipe」按钮点击（支持用户消息与 AI 消息）
+  const onSaveAsSwipe = function (e) {
+    const mesEl = this.closest('.mes');
+    if (!mesEl) return;
+    const mesId = Number(mesEl.getAttribute('mesid'));
+    if (!Number.isInteger(mesId)) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    saveEditedMessageAsNewSwipe(modCtx, mesId, {
+      onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+      onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+    });
+  };
+  $doc.on(`click${EVENT_NS}`, `#chat .mes .${EDIT_SAVE_SWIPE_CLASS}`, onSaveAsSwipe);
+  $doc.on(`keydown${EVENT_NS}`, `#chat .mes .${EDIT_SAVE_SWIPE_CLASS}`, function (e) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      onSaveAsSwipe.call(this, e);
+    }
+  });
+
+  // 点击原生编辑按钮时兜底确保「保存为新 Swipe」按钮已挂载
+  $doc.on(`click${EVENT_NS}`, '#chat .mes .mes_edit', function () {
+    const mesEl = this.closest('.mes');
+    if (!mesEl) return;
+    const mesId = Number(mesEl.getAttribute('mesid'));
+    if (Number.isInteger(mesId) && isSwipeableMessage(modCtx.st.getContext(), mesId)) {
+      ensureEditSaveAsSwipeButton(mesEl);
+    }
+  });
+
   promoteSwipeHandlers();
 
   return () => {
@@ -181,8 +221,8 @@ function bindHoverKeyboardSwipe(modCtx) {
     const lastMesId = stCtx.chat.length - 1;
     const hoveredMesId = resolveHoveredSwipeTargetMesId(stCtx, lastPointerX, lastPointerY);
 
-    // 1. 鼠标悬浮在历史 AI 楼层（或其上方紧邻 user 消息）上 -> 接管切换该历史楼层
-    if (hoveredMesId >= 0 && hoveredMesId < lastMesId) {
+    // 1. 鼠标悬浮在受管楼层（历史 AI 楼层 + 任意用户楼层，含末层用户消息）上 -> 接管切换该楼层
+    if (hoveredMesId >= 0 && isManagedSwipeMessage(stCtx, hoveredMesId)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       handleHistoricalSwipeClick(modCtx, hoveredMesId, direction, {
@@ -192,7 +232,18 @@ function bindHoverKeyboardSwipe(modCtx) {
       return;
     }
 
-    // 2. 鼠标在末层或不在消息内 -> 若目标为末层且将切往含后续分支的 Swipe，无动画接管；否则放行原生/后台生成
+    // 2. 鼠标不在消息内且末层是用户消息 -> 接管末层用户消息
+    if (hoveredMesId === -1 && isSwipeableUserMessage(stCtx, lastMesId)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleHistoricalSwipeClick(modCtx, lastMesId, direction, {
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
+      return;
+    }
+
+    // 3. 鼠标在末层 AI 或不在消息内 -> 若目标为末层 AI 且将切往含后续分支的 Swipe，无动画接管；否则放行原生/后台生成
     const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, lastMesId, direction);
     if (branchTargetId !== -1) {
       e.preventDefault();
@@ -231,7 +282,7 @@ const service = {
 export default {
   id: 'global-swipe',
   name: '全局 Swipe',
-  description: '允许在所有历史 AI 楼层查看与切换 Swipe，并在开启后台生成时直接为历史楼层新建 Swipe。',
+  description: '支持所有历史 AI 楼层与用户消息的 Swipe 切换、编辑另存为新 Swipe，以及在开启后台生成时直接为历史 AI 楼层新建 Swipe。',
   service,
   defaultSettings: {
     enabled: true,
@@ -321,11 +372,13 @@ export default {
     const stCtx = ctx.st.getContext();
     const ev = stCtx.eventTypes || {};
 
-    // 监听 ST 聊天与消息生命周期事件，自动同步历史楼层 Swipe 状态
+    // 监听 ST 聊天与消息生命周期事件，自动同步楼层 Swipe 状态
     const stRefreshEvents = [
       ev.CHAT_CHANGED,
       ev.MORE_MESSAGES_LOADED,
       ev.CHARACTER_MESSAGE_RENDERED,
+      ev.USER_MESSAGE_RENDERED,
+      ev.MESSAGE_EDITED,
       ev.MESSAGE_UPDATED,
       ev.MESSAGE_DELETED,
       ev.MESSAGE_SENT,

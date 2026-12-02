@@ -1,7 +1,22 @@
 /* ==================== 全局 Swipe 历史楼层显隐控制 ==================== */
 /* 仅作用于 .mes:not(.last_mes).stk-gs-eligible，完全不干扰末层原生逻辑 */
 
-/* 1. 模式 multi（默认）：仅多 Swipe 或正在生成的历史 AI 楼层显示计数与左右箭头 */
+/* 0. 末层受管楼层（末层用户消息）：与原生末层 AI 保持一致，始终显示计数与右箭头，多条时显示左箭头 */
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible .swipes-counter,
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible.stk-gs-multi .swipe_left,
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible:is(.stk-gs-multi, .stk-gs-can-create) .swipe_right {
+  opacity: 0.35 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible.stk-gs-at-last.stk-gs-can-create .swipe_right {
+  opacity: 0.72 !important;
+}
+
+/* 1. 模式 multi（默认）：仅多 Swipe 或正在生成的历史 AI/用户楼层显示计数与左右箭头 */
 body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-generating) .swipes-counter,
 body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi .swipe_left,
 body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-generating) .swipe_right {
@@ -42,7 +57,7 @@ body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible.
 }
 
 /* 悬停在按钮或计数上时高亮 */
-body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
+body.stk-gs-enabled #chat .mes.stk-gs-eligible :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
   opacity: 0.9 !important;
 }
 

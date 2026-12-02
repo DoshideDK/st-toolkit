@@ -49,6 +49,39 @@ export function isSwipeableAiMessage(stCtx, mesId) {
 }
 
 /**
+ * 判断某楼层是否为可切换 Swipe 的用户楼层（包含末层，排除系统与不可滑消息）。
+ */
+export function isSwipeableUserMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
+  const msg = stCtx.chat[mesId];
+  if (!msg) return false;
+  if (!msg.is_user || msg.is_system) return false;
+  if (msg.extra?.isSmallSys) return false;
+  if (msg.extra?.swipeable === false) return false;
+  return true;
+}
+
+/**
+ * 判断某楼层是否为可切换 Swipe 的消息（AI 或用户，包含末层）。
+ */
+export function isSwipeableMessage(stCtx, mesId) {
+  return isSwipeableAiMessage(stCtx, mesId) || isSwipeableUserMessage(stCtx, mesId);
+}
+
+/**
+ * 判断某楼层是否应由全局 Swipe 接管 UI 与点击：
+ * - 历史 AI 楼层（末层 AI 仍走原生逻辑）
+ * - 任意用户楼层（含末层，因 ST 原生完全屏蔽用户消息的 Swipe 控件与交互）
+ */
+export function isManagedSwipeMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
+  if (isSwipeableUserMessage(stCtx, mesId)) return true;
+  return mesId < stCtx.chat.length - 1 && isSwipeableAiMessage(stCtx, mesId);
+}
+
+/**
  * 判断某楼层是否为可操作的历史 AI 楼层（严格排除末层、用户消息、系统消息等）。
  * 开场白（mesId === 0）视作普通楼层一并纳入。
  */
@@ -56,6 +89,22 @@ export function isHistoricalSwipeableMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
   if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length - 1) return false;
   return isSwipeableAiMessage(stCtx, mesId);
+}
+
+/**
+ * 打开指定楼层的原生编辑界面（用于用户消息末条点右箭头/按右键时进入编辑）。
+ */
+export function openMessageEditor(mesId) {
+  const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
+  if (!$mes.length) return false;
+  if ($mes.find('.mes_edit_done:visible').length > 0) {
+    $mes.find('.edit_textarea').trigger('focus');
+    return true;
+  }
+  const $editBtn = $mes.find('.mes_edit').first();
+  if (!$editBtn.length) return false;
+  $editBtn.trigger('click');
+  return true;
 }
 
 /**
@@ -306,7 +355,7 @@ export async function switchHistoricalSwipe(
 
   const { st } = modCtx;
   const stCtx = st.getContext();
-  const eligible = allowLast ? isSwipeableAiMessage(stCtx, mesId) : isHistoricalSwipeableMessage(stCtx, mesId);
+  const eligible = allowLast ? isSwipeableMessage(stCtx, mesId) : isManagedSwipeMessage(stCtx, mesId);
   if (!eligible) return false;
 
   // 若该楼层正在被用户手动编辑，不打断编辑
@@ -475,7 +524,7 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
 }
 
 /**
- * 响应历史 AI 楼层的左/右箭头点击。
+ * 响应受管楼层（历史 AI 楼层 + 任意用户楼层）的左/右箭头或方向键操作。
  * @param {object} modCtx 模块上下文
  * @param {number} mesId 楼层 ID
  * @param {'left'|'right'} direction 方向
@@ -492,7 +541,7 @@ export async function handleHistoricalSwipeClick(
 
   const { st } = modCtx;
   const stCtx = st.getContext();
-  if (!isHistoricalSwipeableMessage(stCtx, mesId)) return;
+  if (!isManagedSwipeMessage(stCtx, mesId)) return;
 
   if ($(`#chat > .mes[mesid="${mesId}"] .mes_edit_done:visible`).length > 0) {
     toastr.info('请先完成该楼层的消息编辑后再操作 Swipe', '全局 Swipe');
@@ -500,10 +549,9 @@ export async function handleHistoricalSwipeClick(
   }
 
   const msg = stCtx.chat[mesId];
-  st.ensureMessageSwipesInitialized(msg);
-
-  const total = msg.swipes.length;
-  const cur = msg.swipe_id;
+  const isUser = Boolean(msg.is_user);
+  const total = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
+  const cur = typeof msg.swipe_id === 'number' && msg.swipe_id >= 0 && msg.swipe_id < total ? msg.swipe_id : 0;
 
   if (direction === 'left') {
     if (total <= 1) return;
@@ -518,7 +566,14 @@ export async function handleHistoricalSwipeClick(
     return;
   }
 
-  // 已在最后一条 Swipe：若后台生成可用且允许新建，直接发起后台新建 Swipe
+  // 用户消息已在最后一条 Swipe 时：点右箭头 / 按右键直接打开编辑态（确认即原地修改，点保存为 Swipe 即新增槽位）
+  if (isUser) {
+    openMessageEditor(mesId);
+    return;
+  }
+
+  // AI 历史楼层已在最后一条 Swipe：若后台生成可用且允许新建，直接发起后台新建 Swipe
+  st.ensureMessageSwipesInitialized(msg);
   if (canCreateHistoricalSwipe(modCtx, mesId)) {
     const bg = modCtx.getService('background-generate');
     // 新建前先把当前槽位的潜在修改同步回 swipe_info
@@ -599,7 +654,7 @@ export async function revealBranchPath(
       }
 
       const msg = stCtx.chat[mesId];
-      if (!msg || msg.is_user || msg.is_system) return false;
+      if (!isSwipeableMessage(stCtx, mesId)) return false;
       st.ensureMessageSwipesInitialized(msg);
 
       if (!Number.isInteger(swipeIndex) || swipeIndex < 0 || swipeIndex >= msg.swipes.length) {
@@ -698,4 +753,216 @@ export async function revealBranchPath(
   } finally {
     isSwitching = false;
   }
+}
+
+/**
+ * 将当前处于编辑态的消息保存为一条新的 Swipe（同时支持用户消息与 AI 消息）：
+ * - 原版本与元数据保留在原 Swipe 槽位；
+ * - 依赖分支模式下自动将当前后续楼层收进原 Swipe 槽位，新 Swipe 成为干净分支；
+ * - 原地替换模式下保留下方楼层；
+ * - 复用原生 .mes_edit_done 完成正则、宏、Bias 渲染与内部编辑状态清理。
+ */
+export async function saveEditedMessageAsNewSwipe(
+  modCtx,
+  mesId,
+  { onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx || isSwitching) return false;
+  if (!(await waitIfBgPrepping(modCtx))) return false;
+
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  if (!isSwipeableMessage(stCtx, mesId)) return false;
+
+  const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
+  const $editDone = $mes.find('.mes_edit_done:visible').first();
+  if (!$editDone.length) return false;
+
+  const dependencyMode = isDependencyMode(modCtx);
+  if (dependencyMode && hasNativeBusyConflict(modCtx)) {
+    return false;
+  }
+
+  const msg = stCtx.chat[mesId];
+  st.ensureMessageSwipesInitialized(msg);
+
+  const scrollAnchor = captureMessageScrollAnchor(mesId);
+
+  isSwitching = true;
+  try {
+    const prevSwipeId = msg.swipe_id;
+
+    // 1. 回写编辑前的原版本与元数据到原槽位
+    syncCurrentToSwipe(stCtx, msg);
+
+    // 2. 依赖分支模式下，将原后续楼层收进原槽位
+    let branchChanged = false;
+    if (dependencyMode) {
+      const currentTail = stCtx.chat.splice(mesId + 1);
+      const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
+      if (currentTail.length > 0) {
+        prevInfo[BRANCH_TAIL_KEY] = structuredClone(currentTail);
+        branchChanged = true;
+      } else {
+        delete prevInfo[BRANCH_TAIL_KEY];
+      }
+    }
+
+    // 3. 在末尾创建新 Swipe 槽位并指向它，交由原生 .mes_edit_done 写入编辑后文本
+    const newSwipeId = msg.swipes.length;
+    const nowDate = stCtx.humanizedDateTime?.() || msg.send_date;
+    msg.swipes.push(msg.mes ?? '');
+    msg.swipe_info.push({
+      send_date: nowDate,
+      gen_started: undefined,
+      gen_finished: undefined,
+      extra: structuredClone(msg.extra || {}),
+    });
+    msg.swipe_id = newSwipeId;
+    msg.send_date = nowDate;
+
+    // 4. 触发原生确认按钮，等待 MESSAGE_UPDATED 完成正则、渲染及内部 this_edit_mes_id 清理
+    const updatedEvent = stCtx.eventTypes?.MESSAGE_UPDATED;
+    await new Promise(resolve => {
+      let settled = false;
+      let unsub = () => {};
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsub();
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 400);
+      if (updatedEvent) {
+        unsub = st.on(updatedEvent, updatedId => {
+          if (Number(updatedId) === mesId) {
+            finish();
+          }
+        });
+      }
+      $editDone.trigger('click');
+    });
+
+    // 5. 将编辑完成后的最新文本与元数据同步回新槽位
+    syncCurrentToSwipe(stCtx, msg);
+    syncAuxiliaryMessageDOM(mesId, msg);
+
+    // 6. 依赖分支模式下同步清理下方 DOM
+    if (branchChanged) {
+      try {
+        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+      } catch (err) {
+        console.warn(LOG, `保存新 Swipe 后重渲染楼层 #${mesId} 后续分支失败:`, err);
+      }
+    } else if (mesId === stCtx.chat.length - 1 && !msg.is_user) {
+      st.refreshSwipeUI(stCtx, mesId);
+    }
+
+    restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: branchChanged });
+
+    if (branchChanged && onAfterBranchChange) {
+      onAfterBranchChange();
+    } else {
+      onAfterSwitch?.(mesId);
+    }
+
+    if (branchChanged) {
+      modCtx.bus.emit('gs:branch:changed', { mesId });
+    }
+
+    internalSwipeEmitDepth++;
+    try {
+      await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPED, mesId);
+    } catch (err) {
+      console.warn(LOG, '派发 MESSAGE_SWIPED 事件异常:', err);
+    } finally {
+      internalSwipeEmitDepth--;
+    }
+
+    try {
+      await stCtx.saveChat();
+    } catch (err) {
+      console.warn(LOG, '保存新 Swipe 后持久化聊天失败:', err);
+    }
+
+    return true;
+  } finally {
+    isSwitching = false;
+  }
+}
+
+/**
+ * 删除指定消息的一条 Swipe（主要用于用户消息的 Swipe Picker，兼容依赖分支模式）。
+ * @returns {Promise<number|null>} 删除后的当前 swipe_id，失败返回 null
+ */
+export async function deleteMessageSwipe(
+  modCtx,
+  mesId,
+  swipeId,
+  { onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx) return null;
+  if (!(await waitIfBgPrepping(modCtx))) return null;
+
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  const msg = stCtx.chat?.[mesId];
+  if (!msg || !Array.isArray(msg.swipes) || msg.swipes.length <= 1) {
+    toastr.warning('无法删除最后一条 Swipe', '全局 Swipe');
+    return null;
+  }
+
+  const targetIdx = Number(swipeId);
+  if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= msg.swipes.length) {
+    return null;
+  }
+
+  const curSwipeId = Number(msg.swipe_id ?? 0);
+
+  // 若删除的是当前正在展示的 Swipe，先通过统一分支引擎切到相邻 Swipe，再移除旧槽位
+  if (targetIdx === curSwipeId) {
+    const neighborId = targetIdx > 0 ? targetIdx - 1 : 1;
+    const switched = await switchHistoricalSwipe(modCtx, mesId, neighborId, {
+      allowLast: true,
+      onAfterSwitch,
+      onAfterBranchChange,
+    });
+    if (!switched) return null;
+  }
+
+  // 此时 targetIdx 一定不再是当前激活的 swipe_id，安全移除
+  msg.swipes.splice(targetIdx, 1);
+  if (Array.isArray(msg.swipe_info) && targetIdx < msg.swipe_info.length) {
+    msg.swipe_info.splice(targetIdx, 1);
+  }
+  if (targetIdx < msg.swipe_id) {
+    msg.swipe_id -= 1;
+  }
+  msg.swipe_id = Math.max(0, Math.min(msg.swipe_id, msg.swipes.length - 1));
+
+  if (stCtx.chatMetadata) {
+    stCtx.chatMetadata.tainted = true;
+  }
+
+  syncAuxiliaryMessageDOM(mesId, msg);
+  onAfterSwitch?.(mesId);
+
+  try {
+    await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPE_DELETED, {
+      messageId: mesId,
+      swipeId: targetIdx,
+      newSwipeId: msg.swipe_id,
+    });
+  } catch (err) {
+    console.warn(LOG, '派发 MESSAGE_SWIPE_DELETED 事件异常:', err);
+  }
+
+  try {
+    await stCtx.saveChat();
+  } catch (err) {
+    console.warn(LOG, '删除 Swipe 后保存聊天失败:', err);
+  }
+
+  return msg.swipe_id;
 }
