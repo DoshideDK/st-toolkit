@@ -3,10 +3,12 @@ import { registry } from './core/registry.js';
 import { mountSettingsUI } from './core/ui.js';
 import { initGenerationTracker } from './shared/generation.js';
 import backgroundGenerate from './modules/background-generate/index.js';
+import messageQueue from './modules/message-queue/index.js';
 import quoteFormat from './modules/quote-format/index.js';
 
 const MODULES = [
   backgroundGenerate,
+  messageQueue,
   quoteFormat,
 ];
 
