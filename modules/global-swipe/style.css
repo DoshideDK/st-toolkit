@@ -47,12 +47,12 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
 }
 
 /* ==================== 右侧合并 < 1/n > 控件 + 超长楼层粘性跟随 ==================== */
-/* 零净宽度占用（不挤压 .mes_block），短消息贴底、超长消息始终吸在视口右下角便于连续点击 */
+/* 保持 ST 原生按钮样式不变，仅合并到右侧横排并支持超长楼层粘性贴底 */
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock {
   position: sticky;
   align-self: flex-end;
   right: 0;
-  bottom: 6px;
+  bottom: 4px;
   flex: 0 0 0;
   width: 0;
   min-width: 0;
@@ -61,7 +61,6 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   flex-direction: row;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
   padding-right: 4px;
   z-index: 20;
   pointer-events: none;
@@ -75,12 +74,6 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   bottom: auto;
   display: flex;
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  font-size: 14px;
-  border-radius: 6px;
-  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.35));
-  backdrop-filter: blur(4px);
 }
 
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipes-counter {
@@ -88,14 +81,9 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   position: static;
   flex: 0 0 auto;
   min-width: auto;
-  height: 22px;
-  margin: 0;
-  padding: 0 6px;
+  margin-bottom: 0;
   align-items: center;
   white-space: nowrap;
-  border-radius: 6px;
-  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.35));
-  backdrop-filter: blur(4px);
 }
 
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_right {
@@ -103,17 +91,6 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   position: static;
   right: auto;
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  font-size: 14px;
-  border-radius: 6px;
-  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.35));
-  backdrop-filter: blur(4px);
-}
-
-/* 悬停在末层按钮上时同样提亮 */
-body.stk-gs-enabled #chat .mes.last_mes > .swipeRightBlock :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
-  opacity: 0.9 !important;
 }
 
 /* 后台生成点击跳转目标楼层时的短暂高亮反馈 */
