@@ -9,10 +9,13 @@
 
 import { CSS_PREFIX } from '../../core/meta.js';
 import {
+  getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
+  isSwipeableAiMessage,
   revealBranchPath,
   scrollToMessage,
+  switchHistoricalSwipe,
 } from './actions.js';
 import {
   cleanupAllUI,
@@ -53,6 +56,51 @@ function promoteSwipeHandlers() {
   }
 }
 
+function isInputElementFocused() {
+  const active = document.activeElement;
+  if (!active) return false;
+  const tag = active.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(active.isContentEditable);
+}
+
+/**
+ * 根据鼠标当前坐标解析键盘左右键的 Swipe 目标楼层：
+ * - 鼠标在 AI 消息内 -> 该 AI 楼层
+ * - 鼠标在 User 消息内 -> 视作其下方紧邻的那条 AI 楼层
+ * - 鼠标不在消息内或下方无 AI 楼层 -> 返回 -1（交由原生处理最新一条）
+ */
+function resolveHoveredSwipeTargetMesId(stCtx, clientX, clientY) {
+  if (clientX === null || clientY === null) return -1;
+  if (!Array.isArray(stCtx?.chat) || stCtx.chat.length === 0) return -1;
+
+  const el = document.elementFromPoint(clientX, clientY);
+  const mesEl = el?.closest?.('#chat > .mes[mesid]');
+  if (!mesEl) return -1;
+
+  const mesId = Number(mesEl.getAttribute('mesid'));
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return -1;
+
+  const msg = stCtx.chat[mesId];
+  if (!msg) return -1;
+
+  if (isSwipeableAiMessage(stCtx, mesId)) {
+    return mesId;
+  }
+
+  if (msg.is_user) {
+    for (let nextId = mesId + 1; nextId < stCtx.chat.length; nextId++) {
+      const cand = stCtx.chat[nextId];
+      if (!cand || cand.is_user) break;
+      if (isSwipeableAiMessage(stCtx, nextId)) {
+        return nextId;
+      }
+    }
+  }
+
+  return -1;
+}
+
 function bindHistoricalSwipeClicks(modCtx) {
   const $doc = $(document);
   $doc.off(EVENT_NS);
@@ -60,9 +108,25 @@ function bindHistoricalSwipeClicks(modCtx) {
   const onSwipeClick = direction =>
     function (e) {
       const mesEl = this.closest('.mes');
-      if (!mesEl || mesEl.classList.contains('last_mes')) return;
+      if (!mesEl) return;
       const mesId = Number(mesEl.getAttribute('mesid'));
       if (!Number.isInteger(mesId)) return;
+
+      // 末层切往带有后续分支的 Swipe 时直接接管，避免 ST 原生 swipe 动画与分支恢复重叠产生二次原地刷动效
+      if (mesEl.classList.contains('last_mes')) {
+        const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, mesId, direction);
+        if (branchTargetId === -1) return;
+
+        e.preventDefault();
+        e.stopImmediatePropagation();
+
+        switchHistoricalSwipe(modCtx, mesId, branchTargetId, {
+          allowLast: true,
+          onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+          onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+        });
+        return;
+      }
 
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -73,12 +137,82 @@ function bindHistoricalSwipeClicks(modCtx) {
       });
     };
 
-  $doc.on(`click${EVENT_NS}`, '#chat .mes:not(.last_mes) .swipe_left', onSwipeClick('left'));
-  $doc.on(`click${EVENT_NS}`, '#chat .mes:not(.last_mes) .swipe_right', onSwipeClick('right'));
+  $doc.on(`click${EVENT_NS}`, '#chat .mes .swipe_left', onSwipeClick('left'));
+  $doc.on(`click${EVENT_NS}`, '#chat .mes .swipe_right', onSwipeClick('right'));
   promoteSwipeHandlers();
 
   return () => {
     $(document).off(EVENT_NS);
+  };
+}
+
+/**
+ * 监听鼠标位置与键盘左右方向键：
+ * 鼠标悬浮在消息上时按左右键自动切换对应 AI 楼层（user 消息自动映射到其下方紧邻 AI 楼层）；
+ * 鼠标不在消息内时保持原生最新一条行为（但目标含后续分支时同样无动画接管）。
+ */
+function bindHoverKeyboardSwipe(modCtx) {
+  let lastPointerX = null;
+  let lastPointerY = null;
+
+  const onPointerMove = e => {
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+  };
+  const onPointerLeave = () => {
+    lastPointerX = null;
+    lastPointerY = null;
+  };
+
+  const onKeyDown = e => {
+    if (e.isComposing || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (isInputElementFocused()) return;
+    if (String($('#send_textarea').val() ?? '') !== '') return;
+    if (modCtx.st.isPopupOpen()) return;
+    if ($('#character_popup').is(':visible')) return;
+    if ($('#shadow_select_chat_popup').is(':visible')) return;
+    if (document.body.classList.contains('nGY2_body_scrollbar')) return;
+
+    const stCtx = modCtx.st.getContext();
+    if (!Array.isArray(stCtx?.chat) || stCtx.chat.length === 0) return;
+
+    const direction = e.key === 'ArrowLeft' ? 'left' : 'right';
+    const lastMesId = stCtx.chat.length - 1;
+    const hoveredMesId = resolveHoveredSwipeTargetMesId(stCtx, lastPointerX, lastPointerY);
+
+    // 1. 鼠标悬浮在历史 AI 楼层（或其上方紧邻 user 消息）上 -> 接管切换该历史楼层
+    if (hoveredMesId >= 0 && hoveredMesId < lastMesId) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleHistoricalSwipeClick(modCtx, hoveredMesId, direction, {
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
+      return;
+    }
+
+    // 2. 鼠标在末层或不在消息内 -> 若目标为末层且将切往含后续分支的 Swipe，无动画接管；否则放行原生/后台生成
+    const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, lastMesId, direction);
+    if (branchTargetId !== -1) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      switchHistoricalSwipe(modCtx, lastMesId, branchTargetId, {
+        allowLast: true,
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
+    }
+  };
+
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  document.addEventListener('mouseleave', onPointerLeave, { passive: true });
+  window.addEventListener('keydown', onKeyDown, true);
+
+  return () => {
+    window.removeEventListener('pointermove', onPointerMove);
+    document.removeEventListener('mouseleave', onPointerLeave);
+    window.removeEventListener('keydown', onKeyDown, true);
   };
 }
 
@@ -177,6 +311,7 @@ export default {
     syncBodyClasses(ctx.settings);
 
     ctx.onCleanup(bindHistoricalSwipeClicks(ctx));
+    ctx.onCleanup(bindHoverKeyboardSwipe(ctx));
     ctx.onCleanup(observeHistoricalSwipePicker(ctx));
     ctx.onCleanup(() => {
       cleanupAllUI();

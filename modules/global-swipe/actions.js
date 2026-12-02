@@ -35,18 +35,57 @@ export function getSwipeBranchCount(msg, swipeId) {
 }
 
 /**
- * 判断某楼层是否为可操作的历史 AI 楼层（严格排除末层、用户消息、系统消息等）。
- * 开场白（mesId === 0）视作普通楼层一并纳入。
+ * 判断某楼层是否为可切换 Swipe 的 AI 楼层（包含末层，排除用户、系统与不可滑消息）。
  */
-export function isHistoricalSwipeableMessage(stCtx, mesId) {
+export function isSwipeableAiMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
-  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length - 1) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
   const msg = stCtx.chat[mesId];
   if (!msg) return false;
   if (msg.is_user || msg.is_system) return false;
   if (msg.extra?.isSmallSys) return false;
   if (msg.extra?.swipeable === false) return false;
   return true;
+}
+
+/**
+ * 判断某楼层是否为可操作的历史 AI 楼层（严格排除末层、用户消息、系统消息等）。
+ * 开场白（mesId === 0）视作普通楼层一并纳入。
+ */
+export function isHistoricalSwipeableMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length - 1) return false;
+  return isSwipeableAiMessage(stCtx, mesId);
+}
+
+/**
+ * 计算末层点击/按键切换 Swipe 时，目标 Swipe 是否带有隐藏后续分支。
+ * 若带有后续分支，返回目标 swipeId（>= 0），供上层直接无动画接管，避免 ST 原生 swipe 动画重复刷新。
+ */
+export function getLastMessageBranchTargetSwipeId(modCtx, mesId, direction) {
+  if (!modCtx || !isDependencyMode(modCtx)) return -1;
+  const stCtx = modCtx.st.getContext();
+  if (!Array.isArray(stCtx?.chat) || mesId !== stCtx.chat.length - 1) return -1;
+  if (!isSwipeableAiMessage(stCtx, mesId)) return -1;
+
+  const msg = stCtx.chat[mesId];
+  if (!Array.isArray(msg.swipes) || msg.swipes.length <= 1) return -1;
+
+  const total = msg.swipes.length;
+  const cur = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+  let targetId = -1;
+
+  if (direction === 'left') {
+    if (cur <= 0) return -1;
+    targetId = cur - 1;
+  } else if (direction === 'right') {
+    // 末层已在最后一条时按右会触发新建 Swipe，不接管
+    if (cur >= total - 1) return -1;
+    targetId = cur + 1;
+  }
+
+  if (targetId < 0 || targetId >= total) return -1;
+  return getSwipeBranchCount(msg, targetId) > 0 ? targetId : -1;
 }
 
 /**
@@ -260,14 +299,15 @@ export async function switchHistoricalSwipe(
   modCtx,
   mesId,
   targetSwipeId,
-  { onAfterSwitch, onAfterBranchChange } = {},
+  { onAfterSwitch, onAfterBranchChange, allowLast = false } = {},
 ) {
   if (!modCtx || isSwitching) return false;
   if (!(await waitIfBgPrepping(modCtx))) return false;
 
   const { st } = modCtx;
   const stCtx = st.getContext();
-  if (!isHistoricalSwipeableMessage(stCtx, mesId)) return false;
+  const eligible = allowLast ? isSwipeableAiMessage(stCtx, mesId) : isHistoricalSwipeableMessage(stCtx, mesId);
+  if (!eligible) return false;
 
   // 若该楼层正在被用户手动编辑，不打断编辑
   if ($(`#chat > .mes[mesid="${mesId}"] .mes_edit_done:visible`).length > 0) {
