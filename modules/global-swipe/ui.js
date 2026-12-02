@@ -179,7 +179,7 @@ function attachSwipePickerSearch(dlg, modCtx, mesId) {
     <i class="fa-solid fa-magnifying-glass ${P}-search-icon" aria-hidden="true"></i>
     <input
       type="text"
-      class="${P}-search-input text_pole"
+      class="${P}-search-input"
       placeholder="搜索 Swipe 内容、思考过程或编号（如 #3）…"
       autocomplete="off"
       spellcheck="false"
@@ -239,6 +239,7 @@ function attachSwipePickerSearch(dlg, modCtx, mesId) {
       }
 
       wrapper.hidden = !isMatch;
+      wrapper.classList.toggle(`${P}-search-hidden`, !isMatch);
       if (isMatch) matched++;
     }
 
@@ -314,7 +315,14 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
   dlg.addEventListener(
     'keydown',
     e => {
-      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) {
+      if (
+        (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') ||
+        e.isComposing ||
+        e.shiftKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey
+      ) {
         return;
       }
       const listContainer = dlg.querySelector('.swipe_picker_div');
@@ -325,7 +333,7 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
 
       const visibleBlocks = Array.from(listContainer.querySelectorAll('.swipe_picker_block')).filter(block => {
         const wrapper = block.closest('.select_chat_block_wrapper');
-        return !wrapper || !wrapper.hidden;
+        return !wrapper || (!wrapper.hidden && !wrapper.classList.contains(`${P}-search-hidden`));
       });
       if (visibleBlocks.length === 0) return;
 

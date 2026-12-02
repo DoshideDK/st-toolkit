@@ -78,15 +78,24 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
 
 /* Swipe Selection 搜索过滤栏 */
 .stk-gs-search-bar {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
+  height: 34px;
+  min-height: 34px;
+  max-height: 34px;
+  margin: 8px 0 0 0;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
   background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
-  flex-shrink: 0;
+  flex: 0 0 34px;
+  overflow: hidden;
+}
+
+.stk-gs-search-bar:focus-within {
+  border-color: var(--interactable-outline-color-faint, rgba(255, 255, 255, 0.45));
 }
 
 .stk-gs-search-icon {
@@ -95,15 +104,33 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
   flex-shrink: 0;
 }
 
-.stk-gs-search-input.text_pole {
-  flex: 1;
-  min-width: 0;
+.stk-gs-search-input,
+.stk-gs-search-input:focus,
+.stk-gs-search-input:focus-visible {
+  box-sizing: border-box !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
   border: none !important;
+  outline: none !important;
   background: transparent !important;
   box-shadow: none !important;
   margin: 0 !important;
-  padding: 7px 0 !important;
-  font-size: 13px;
+  padding: 0 !important;
+  font-size: 13px !important;
+  line-height: 32px !important;
+  color: var(--SmartThemeBodyColor, inherit) !important;
+  font-family: var(--mainFontFamily, inherit) !important;
+  transform: none !important;
+  transition: none !important;
+}
+
+.stk-gs-search-input::placeholder {
+  color: var(--SmartThemeEmColor, inherit);
+  opacity: 0.65;
 }
 
 .stk-gs-search-count {
@@ -139,6 +166,13 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
   opacity: 0.55;
   padding: 20px 10px;
   font-size: 13px;
+}
+
+.stk-gs-search-hidden,
+.stk-gs-search-clear[hidden],
+.stk-gs-search-count[hidden],
+.stk-gs-search-empty[hidden] {
+  display: none !important;
 }
 
 /* ==================== 设置面板内部样式 ==================== */
