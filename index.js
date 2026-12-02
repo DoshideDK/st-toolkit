@@ -5,6 +5,7 @@ import { initGenerationTracker } from './shared/generation.js';
 import backgroundGenerate from './modules/background-generate/index.js';
 import messageQueue from './modules/message-queue/index.js';
 import fastChatManager from './modules/fast-chat-manager/index.js';
+import cacheUsageLog from './modules/cache-usage-log/index.js';
 import iosKeepAlive from './modules/ios-keep-alive/index.js';
 import quoteFormat from './modules/quote-format/index.js';
 
@@ -12,6 +13,7 @@ const MODULES = [
   backgroundGenerate,
   messageQueue,
   fastChatManager,
+  cacheUsageLog,
   iosKeepAlive,
   quoteFormat,
 ];

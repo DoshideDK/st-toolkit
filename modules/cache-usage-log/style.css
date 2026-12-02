@@ -1,0 +1,52 @@
+.cul-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.cul-settings .checkbox_label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.cul-settings .cul-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* 消息上的用量条（常驻显示，放在悬停按钮栏外） */
+.mes .cul-badge {
+  display: inline-flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  align-items: center;
+  align-self: center;
+  flex-shrink: 0;
+  gap: 0.7em;
+  margin: 0 6px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.1);
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.72em;
+  line-height: 1.6;
+  white-space: nowrap;
+  color: var(--SmartThemeBodyColor, #ccc);
+  user-select: none;
+}
+
+.mes .cul-badge > span { opacity: 0.9; }
+.mes .cul-badge .cul-total { color: var(--SmartThemeBodyColor, #ccc); font-weight: 600; }
+.mes .cul-badge .cul-in   { color: #8ab4f8; }
+.mes .cul-badge .cul-out  { color: #c3a6ff; }
+.mes .cul-badge .cul-r    { color: #7fd1ae; }
+.mes .cul-badge .cul-w    { color: #e6c07b; }
+.mes .cul-badge .cul-ch.good { color: #7fd1ae; }
+.mes .cul-badge .cul-ch.mid  { color: #e6c07b; }
+.mes .cul-badge .cul-ch.bad  { color: #ef8a8a; }
+.mes .cul-badge .cul-cost { color: var(--SmartThemeBodyColor, #ccc); opacity: 0.65; }
