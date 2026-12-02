@@ -164,16 +164,139 @@ export function scheduleRefreshAll(modCtx) {
 }
 
 /**
- * 增强原生历史楼层 Swipe Picker 弹窗：
- * 原生 ST 对历史楼层打开 Swipe Picker 时仅作只读预览（不渲染 Go 按钮且双击无效）。
- * 这里检测无原生 .popup-button-ok 的 .swipe_picker_popup，按 #swipe_picker_id_<mesId> 识别历史楼层，
- * 注入「切换」按钮并支持双击/回车直接原地切换，同时完整保留原生预览、复制、删除与建分支功能。
+ * 为 Swipe Picker 弹窗注入搜索过滤栏（同时适用于末层与历史楼层）。
+ * 支持多关键词空格分词（AND，大小写不敏感），匹配正文、思考过程与编号（如 #3）。
  */
-function enhanceHistoricalSwipePickerDialog(dlg, modCtx) {
+function attachSwipePickerSearch(dlg, modCtx, mesId) {
+  const header = dlg.querySelector('.swipe_picker_header');
+  const listContainer = dlg.querySelector('.swipe_picker_div');
+  if (!header || !listContainer) return;
+  if (dlg.querySelector(`.${P}-search-bar`)) return;
+
+  const searchBar = document.createElement('div');
+  searchBar.className = `${P}-search-bar`;
+  searchBar.innerHTML = `
+    <i class="fa-solid fa-magnifying-glass ${P}-search-icon" aria-hidden="true"></i>
+    <input
+      type="text"
+      class="${P}-search-input text_pole"
+      placeholder="搜索 Swipe 内容、思考过程或编号（如 #3）…"
+      autocomplete="off"
+      spellcheck="false"
+    />
+    <span class="${P}-search-count" hidden></span>
+    <button type="button" class="${P}-search-clear" title="清空搜索" hidden>
+      <i class="fa-solid fa-xmark"></i>
+    </button>
+  `;
+
+  header.insertAdjacentElement('afterend', searchBar);
+
+  const input = searchBar.querySelector(`.${P}-search-input`);
+  const countEl = searchBar.querySelector(`.${P}-search-count`);
+  const clearBtn = searchBar.querySelector(`.${P}-search-clear`);
+
+  const emptyHint = document.createElement('div');
+  emptyHint.className = `${P}-search-empty`;
+  emptyHint.textContent = '没有匹配的 Swipe';
+  emptyHint.hidden = true;
+
+  const applyFilter = () => {
+    const rawQuery = String(input.value ?? '').trim();
+    const tokens = rawQuery
+      ? rawQuery
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean)
+      : [];
+
+    const msg = modCtx.st.getContext().chat?.[mesId];
+    const wrappers = Array.from(listContainer.children).filter(
+      el => el instanceof HTMLElement && el !== emptyHint && el.querySelector('.swipe_picker_block'),
+    );
+
+    let matched = 0;
+    const total = wrappers.length;
+
+    for (const wrapper of wrappers) {
+      const block = wrapper.querySelector('.swipe_picker_block');
+      const idx = Number(block?.getAttribute('data-swipe-id'));
+      let isMatch = true;
+
+      if (tokens.length > 0) {
+        const swipeText =
+          Number.isInteger(idx) && Array.isArray(msg?.swipes)
+            ? String(msg.swipes[idx] ?? '')
+            : String(block?.querySelector('.select_chat_block_mes')?.textContent ?? '');
+        const reasoningText =
+          Number.isInteger(idx) && Array.isArray(msg?.swipe_info)
+            ? String(msg.swipe_info[idx]?.extra?.reasoning ?? '')
+            : '';
+        const idTag = Number.isInteger(idx) ? `#${idx + 1} ${idx + 1}` : '';
+        const haystack = `${idTag}\n${swipeText}\n${reasoningText}`.toLowerCase();
+
+        isMatch = tokens.every(tok => haystack.includes(tok));
+      }
+
+      wrapper.hidden = !isMatch;
+      if (isMatch) matched++;
+    }
+
+    clearBtn.hidden = tokens.length === 0;
+    if (tokens.length > 0) {
+      countEl.textContent = `${matched}/${total}`;
+      countEl.hidden = false;
+    } else {
+      countEl.hidden = true;
+    }
+
+    if (tokens.length > 0 && matched === 0 && total > 0) {
+      if (!emptyHint.isConnected) {
+        listContainer.appendChild(emptyHint);
+      }
+      emptyHint.hidden = false;
+    } else {
+      emptyHint.hidden = true;
+    }
+  };
+
+  input.addEventListener('input', applyFilter);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && input.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.value = '';
+      applyFilter();
+    }
+  });
+
+  clearBtn.addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    input.value = '';
+    applyFilter();
+    input.focus();
+  });
+
+  // 当弹窗内删除 Swipe 触发原生重新渲染列表时，自动保持当前搜索过滤状态
+  const listObserver = new MutationObserver(() => {
+    if (input.value.trim()) {
+      applyFilter();
+    }
+  });
+  listObserver.observe(listContainer, { childList: true });
+  dlg.addEventListener('close', () => listObserver.disconnect(), { once: true });
+}
+
+/**
+ * 增强原生 Swipe Picker 弹窗：
+ * 1. 为所有楼层的 Swipe Selection 注入搜索过滤栏。
+ * 2. 原生 ST 对历史楼层打开 Swipe Picker 时仅作只读预览（.popup-button-ok 被 display:none 且双击无效）。
+ *    这里识别历史楼层后注入「切换」按钮，并支持双击/回车直接原地切换，同时完整保留原生预览、复制、删除与建分支功能。
+ */
+function enhanceSwipePickerDialog(dlg, modCtx) {
   if (!(dlg instanceof HTMLElement)) return;
   if (dlg.hasAttribute(PICKER_ENHANCED_ATTR)) return;
-  // 已有原生 Go 按钮（即末层）时不做改动
-  if (dlg.querySelector('.popup-button-ok')) return;
 
   const idInput = dlg.querySelector('input[id^="swipe_picker_id_"]');
   if (!(idInput instanceof HTMLInputElement)) return;
@@ -182,10 +305,57 @@ function enhanceHistoricalSwipePickerDialog(dlg, modCtx) {
   if (!match) return;
   const mesId = Number(match[1]);
 
+  dlg.setAttribute(PICKER_ENHANCED_ATTR, '1');
+
+  // 1. 所有楼层（最新层 + 历史层）统一加上搜索过滤框
+  attachSwipePickerSearch(dlg, modCtx, mesId);
+
+  // 1.5 修正上下方向键导航：下选下一个、上选上一个（覆盖原生 input[type="number"] 反向增减），且跳过被搜索隐藏的项
+  dlg.addEventListener(
+    'keydown',
+    e => {
+      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) {
+        return;
+      }
+      const listContainer = dlg.querySelector('.swipe_picker_div');
+      if (!listContainer) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const visibleBlocks = Array.from(listContainer.querySelectorAll('.swipe_picker_block')).filter(block => {
+        const wrapper = block.closest('.select_chat_block_wrapper');
+        return !wrapper || !wrapper.hidden;
+      });
+      if (visibleBlocks.length === 0) return;
+
+      const currentIdx = visibleBlocks.findIndex(b => b.getAttribute('highlight') === 'true');
+      let nextIdx;
+      if (e.key === 'ArrowDown') {
+        nextIdx = currentIdx === -1 ? 0 : Math.min(currentIdx + 1, visibleBlocks.length - 1);
+      } else {
+        nextIdx = currentIdx === -1 ? visibleBlocks.length - 1 : Math.max(currentIdx - 1, 0);
+      }
+
+      const targetBlock = visibleBlocks[nextIdx];
+      if (targetBlock instanceof HTMLElement) {
+        targetBlock.click();
+        targetBlock.scrollIntoView({ block: 'nearest' });
+      }
+    },
+    true,
+  );
+
+  // 2. 仅对历史可操作 AI 楼层且原生 Go 按钮被隐藏时，补齐原地切换能力
   const stCtx = modCtx.st.getContext();
   if (!isHistoricalSwipeableMessage(stCtx, mesId)) return;
 
-  dlg.setAttribute(PICKER_ENHANCED_ATTR, '1');
+  const nativeOkBtn = dlg.querySelector('.popup-button-ok');
+  const isNativeOkVisible =
+    nativeOkBtn instanceof HTMLElement &&
+    nativeOkBtn.style.display !== 'none' &&
+    window.getComputedStyle(nativeOkBtn).display !== 'none';
+  if (isNativeOkVisible) return;
 
   const controls = dlg.querySelector('.popup-controls');
   if (!controls) return;
@@ -283,22 +453,25 @@ function enhanceHistoricalSwipePickerDialog(dlg, modCtx) {
 }
 
 /**
- * 监听原生 Swipe Picker 弹窗打开并自动增强历史楼层跳转能力，返回清理函数。
+ * 监听原生 Swipe Picker 弹窗打开并自动增强（搜索过滤 + 历史楼层跳转），返回清理函数。
  */
 export function observeHistoricalSwipePicker(modCtx) {
   const scan = root => {
     if (!(root instanceof Element)) return;
     if (root.classList.contains('swipe_picker_popup')) {
-      enhanceHistoricalSwipePickerDialog(root, modCtx);
+      enhanceSwipePickerDialog(root, modCtx);
       return;
     }
     const found = root.querySelectorAll?.('.swipe_picker_popup');
     if (found?.length) {
       for (const dlg of found) {
-        enhanceHistoricalSwipePickerDialog(dlg, modCtx);
+        enhanceSwipePickerDialog(dlg, modCtx);
       }
     }
   };
+
+  // 若开启模块时弹窗已打开，立即增强
+  scan(document.body);
 
   const observer = new MutationObserver(mutations => {
     for (const m of mutations) {

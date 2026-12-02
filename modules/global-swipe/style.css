@@ -76,6 +76,71 @@ body.stk-gs-enabled #chat .mes:not(.last_mes).stk-gs-eligible :is(.swipe_left, .
   text-align: center;
 }
 
+/* Swipe Selection 搜索过滤栏 */
+.stk-gs-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+  flex-shrink: 0;
+}
+
+.stk-gs-search-icon {
+  opacity: 0.6;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.stk-gs-search-input.text_pole {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  padding: 7px 0 !important;
+  font-size: 13px;
+}
+
+.stk-gs-search-count {
+  font-size: 12px;
+  opacity: 0.65;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stk-gs-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.stk-gs-search-clear:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stk-gs-search-empty {
+  text-align: center;
+  opacity: 0.55;
+  padding: 20px 10px;
+  font-size: 13px;
+}
+
 /* ==================== 设置面板内部样式 ==================== */
 .stk-gs-settings {
   display: flex;
