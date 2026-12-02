@@ -40,7 +40,7 @@ export function buildAiPlaceholder(ctx, ch, startedIso, taskId = null) {
 export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = false, finishedIso = null } = {}) {
   st.ensureMessageSwipesInitialized(msg);
   const displayText = task.text || (isFinal ? '' : '...');
-  const finalTimeIso = isFinal ? finishedIso || new Date().toISOString() : null;
+  const finalTimeIso = isFinal ? finishedIso || task.finishedIso || new Date().toISOString() : null;
   const reasoningDuration =
     task.reasoning && task.reasoningStartedAt
       ? (task.reasoningFinishedAt || Date.now()) - task.reasoningStartedAt
@@ -113,7 +113,10 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
   }
 
   const { msg, swipeIndex, isLive, mesId } = hit;
-  const displayText = writeTaskResultToMessage(msg, swipeIndex, task, { isFinal });
+  const displayText = writeTaskResultToMessage(msg, swipeIndex, task, {
+    isFinal,
+    finishedIso: task.finishedIso,
+  });
 
   // 目标当前位于隐藏分支中：仅更新内存树数据，不触碰当前视图 DOM
   if (!isLive) {

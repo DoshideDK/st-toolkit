@@ -133,8 +133,13 @@ export function findTaskPath(chatArray, { taskId = '', startedIso = '', finished
     if (byId) return byId;
   }
   if (startedIso) {
-    const byTime = trySearch({ startedIso, finishedIso });
-    if (byTime) return byTime;
+    const byExactTime = trySearch({ startedIso, finishedIso });
+    if (byExactTime) return byExactTime;
+    // 兜底：若第三方插件修改了 gen_finished 或存在微小时间差，仅凭 gen_started 精准匹配
+    if (finishedIso) {
+      const byStartOnly = trySearch({ startedIso, finishedIso: '' });
+      if (byStartOnly) return byStartOnly;
+    }
   }
   return null;
 }
