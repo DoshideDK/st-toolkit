@@ -7,12 +7,14 @@
  * - 浮动可拖动/缩放窗口，支持拖拽排序、双击重命名与 JSON 备份导入导出（兼容旧版酒馆助手脚本备份）。
  */
 import { createSnapshotManagerUI } from './ui.js';
+import { createQrButtonController } from './qr-button.js';
 
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
 const LEGACY_LOCAL_KEY = 'wbm.settings.v1';
 const MENU_ITEM_ID = 'wbm_menu_item';
 
 let uiController = null;
+let qrController = null;
 let settingsSummaryEl = null;
 let currentCtx = null;
 
@@ -87,6 +89,7 @@ export default {
   description: '全局世界书预设与 API 连接预设快照管理（支持条目开关/触发灯记录、一键切换、导入导出）。',
   defaultSettings: {
     enabled: true,
+    showQrButton: true,
     worldbookPresets: [],
     connectionSnapshots: [],
     activeTab: 'worldbooks',
@@ -100,6 +103,7 @@ export default {
 
   renderSettings(container, ctx) {
     currentCtx = ctx;
+    const showQr = ctx.settings.showQrButton !== false;
     container.innerHTML = `
       <div class="wbm-settings-box">
         <div class="wbm-settings-row">
@@ -109,6 +113,10 @@ export default {
           </button>
           <span class="wbm-settings-summary" id="wbm_settings_summary"></span>
         </div>
+        <label class="wbm-settings-check">
+          <input type="checkbox" id="wbm_settings_qr" ${showQr ? 'checked' : ''} />
+          <span>在快捷回复栏 (QR) 显示入口按钮</span>
+        </label>
       </div>
     `;
     settingsSummaryEl = container.querySelector('#wbm_settings_summary');
@@ -121,6 +129,13 @@ export default {
       }
       uiController.toggle();
     });
+
+    container.querySelector('#wbm_settings_qr')?.addEventListener('change', event => {
+      const checked = Boolean(event.target.checked);
+      ctx.settings.showQrButton = checked;
+      ctx.saveSettings();
+      qrController?.setVisible(checked);
+    });
   },
 
   enable(ctx) {
@@ -132,6 +147,15 @@ export default {
       onDataChanged: updateSettingsSummary,
     });
     updateSettingsSummary();
+
+    qrController = createQrButtonController(ctx, () => uiController?.toggle());
+    if (ctx.settings.showQrButton !== false) {
+      qrController.mount();
+    }
+    ctx.onCleanup(() => {
+      qrController?.unmount();
+      qrController = null;
+    });
 
     mountExtensionsMenuEntry(() => uiController?.toggle());
     ctx.onCleanup(unmountExtensionsMenuEntry);

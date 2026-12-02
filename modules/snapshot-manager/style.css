@@ -57,6 +57,19 @@
   opacity: 0.72;
 }
 
+.wbm-settings-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.wbm-settings-check input[type="checkbox"] {
+  cursor: pointer;
+}
+
 /* 浮动窗口，不锁定背景滚动 */
 #wbm_overlay,
 #wbm_overlay * {
