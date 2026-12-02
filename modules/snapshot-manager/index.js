@@ -24,7 +24,10 @@ function updateSettingsSummary() {
   const cpCount = Array.isArray(currentCtx.settings.connectionSnapshots)
     ? currentCtx.settings.connectionSnapshots.length
     : 0;
-  settingsSummaryEl.textContent = `已保存：全局世界书 ${wbCount} 个 · 连接预设 ${cpCount} 个`;
+  const chCount = Array.isArray(currentCtx.settings.characterSnapshots)
+    ? currentCtx.settings.characterSnapshots.length
+    : 0;
+  settingsSummaryEl.textContent = `已保存：全局世界书 ${wbCount} 个 · 连接预设 ${cpCount} 个 · 角色快照 ${chCount} 个`;
 }
 
 /**
@@ -86,12 +89,13 @@ function unmountExtensionsMenuEntry() {
 export default {
   id: 'snapshot-manager',
   name: '快照管理器',
-  description: '全局世界书预设与 API 连接预设快照管理（支持条目开关/触发灯记录、一键切换、导入导出）。',
+  description: '全局世界书预设、API 连接预设与角色快照管理（支持条目开关/触发灯记录、切角色聊天、导入导出）。',
   defaultSettings: {
     enabled: true,
     showQrButton: true,
     worldbookPresets: [],
     connectionSnapshots: [],
+    characterSnapshots: [],
     activeTab: 'worldbooks',
   },
 
@@ -177,6 +181,16 @@ export default {
     ]) {
       if (evName) {
         ctx.onCleanup(ctx.st.on(evName, () => uiController?.syncConnectionProfiles()));
+      }
+    }
+    for (const evName of [
+      ev.CHAT_CHANGED,
+      ev.CHARACTER_EDITED,
+      ev.CHARACTER_DELETED,
+      ev.CHARACTER_RENAMED,
+    ]) {
+      if (evName) {
+        ctx.onCleanup(ctx.st.on(evName, () => uiController?.syncCharacters()));
       }
     }
 

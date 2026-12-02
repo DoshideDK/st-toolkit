@@ -208,3 +208,57 @@ export async function switchConnectionProfile(name) {
   }
   await commands.profile.callback({ await: 'true', timeout: '2000' }, name);
 }
+
+// ==================== 角色卡 (Character) ====================
+
+/** 获取当前选中的单人角色卡信息；未选中或处于群聊时返回 null。 */
+export function getCurrentCharacterInfo() {
+  const ctx = st.getContext();
+  if (ctx.groupId) return null;
+  const chid = ctx.characterId;
+  if (chid === undefined || chid === null) return null;
+  const ch = Array.isArray(ctx.characters) ? ctx.characters[chid] : null;
+  if (!ch || !ch.name) return null;
+  return {
+    index: Number(chid),
+    name: String(ch.name),
+    avatar: ch.avatar ? String(ch.avatar) : '',
+  };
+}
+
+/** 按 avatar 优先、name 兜底查找角色卡在 characters 中的索引；找不到返回 -1。 */
+export function findCharacterIndex(name, avatar = '') {
+  const ctx = st.getContext();
+  const list = Array.isArray(ctx.characters) ? ctx.characters : [];
+  if (avatar) {
+    const byAvatar = list.findIndex(ch => ch && ch.avatar === avatar);
+    if (byAvatar !== -1) return byAvatar;
+  }
+  if (name) {
+    return list.findIndex(ch => ch && ch.name === name);
+  }
+  return -1;
+}
+
+export function hasCharacter(name, avatar = '') {
+  return findCharacterIndex(name, avatar) !== -1;
+}
+
+/**
+ * 切换到指定角色卡（自动打开该角色当前/最近聊天，不强行切开右侧角色编辑面板）。
+ * 返回 'switched' | 'already' | 'missing' | 'busy'。
+ */
+export async function switchCharacter(name, avatar = '') {
+  const idx = findCharacterIndex(name, avatar);
+  if (idx === -1) return 'missing';
+
+  const ctx = st.getContext();
+  if (!ctx.groupId && String(ctx.characterId) === String(idx)) {
+    return 'already';
+  }
+  if (st.isNativeBusy()) {
+    return 'busy';
+  }
+  await ctx.selectCharacterById(String(idx), { switchMenu: false });
+  return 'switched';
+}

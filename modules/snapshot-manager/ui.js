@@ -19,10 +19,13 @@ import {
   applyWorldbookSnapshot,
   collectWorldbookEntryStates,
   getAllWorldbookNames,
+  getCurrentCharacterInfo,
   getCurrentConnectionProfileName,
   getGlobalWorldbookNames,
+  hasCharacter,
   hasConnectionProfileName,
   isConnectionManagerAvailable,
+  switchCharacter,
   switchConnectionProfile,
 } from './worldbook.js';
 
@@ -115,7 +118,10 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const s = ctx.settings;
     if (!Array.isArray(s.worldbookPresets)) s.worldbookPresets = [];
     if (!Array.isArray(s.connectionSnapshots)) s.connectionSnapshots = [];
-    if (s.activeTab !== 'connections' && s.activeTab !== 'worldbooks') s.activeTab = 'worldbooks';
+    if (!Array.isArray(s.characterSnapshots)) s.characterSnapshots = [];
+    if (s.activeTab !== 'connections' && s.activeTab !== 'worldbooks' && s.activeTab !== 'characters') {
+      s.activeTab = 'worldbooks';
+    }
     return s;
   }
 
@@ -168,6 +174,47 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
       ? `<span class="wbm-badge">含条目状态 · ${stateBooks} 本</span>`
       : `<span class="wbm-badge">不含条目状态</span>`;
     return `${connBadge}${globalBadge}${entryBadge}`;
+  }
+
+  function describeCharacterSnapshotBadges(snapshot) {
+    const charName = text(snapshot.characterName).trim();
+    const charAvatar = text(snapshot.characterAvatar).trim();
+    const exists = hasCharacter(charName, charAvatar);
+    const charBadge = charName
+      ? exists
+        ? `<span class="wbm-badge is-char" title="角色卡：${escapeHtml(charName)}"><i class="fa-solid fa-user"></i> ${escapeHtml(charName)}</span>`
+        : `<span class="wbm-badge is-faint" title="酒馆中未找到此角色卡"><i class="fa-solid fa-user-slash"></i> ${escapeHtml(charName)}（不存在）</span>`
+      : `<span class="wbm-badge is-faint">未记录角色</span>`;
+
+    const parts = [charBadge];
+
+    if (snapshot.recordConnection && text(snapshot.connectionProfileName).trim()) {
+      const connName = text(snapshot.connectionProfileName).trim();
+      const connExists = hasConnectionProfileName(connName);
+      parts.push(
+        connExists
+          ? `<span class="wbm-badge is-conn" title="API 连接配置：${escapeHtml(connName)}"><i class="fa-solid fa-plug"></i> ${escapeHtml(connName)}</span>`
+          : `<span class="wbm-badge is-faint" title="酒馆中未找到此连接配置"><i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(connName)}（不存在）</span>`,
+      );
+    }
+
+    if (snapshot.recordWorldbooks) {
+      const globalCount = safeArray(snapshot.global).length;
+      const stateBooks =
+        snapshot.entryStates && typeof snapshot.entryStates === 'object' ? Object.keys(snapshot.entryStates).length : 0;
+      parts.push(`<span class="wbm-badge is-gold">全局 ${globalCount} 本</span>`);
+      parts.push(
+        snapshot.recordEntries
+          ? `<span class="wbm-badge">含条目状态 · ${stateBooks} 本</span>`
+          : `<span class="wbm-badge">不含条目状态</span>`,
+      );
+    }
+
+    if (parts.length === 1) {
+      parts.push('<span class="wbm-badge">仅切换角色</span>');
+    }
+
+    return parts.join('');
   }
 
   // ==================== 全局世界书预设操作 ====================
@@ -530,6 +577,253 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     notify('连接预设已删除', 'success');
   }
 
+  // ==================== 角色快照操作 ====================
+
+  async function openCharacterSnapshotDialog(existing = null) {
+    const isUpdate = Boolean(existing);
+    const currentChar = getCurrentCharacterInfo();
+    const targetCharName = currentChar ? currentChar.name : isUpdate ? text(existing.characterName).trim() : '';
+    const targetCharAvatar = currentChar
+      ? currentChar.avatar
+      : isUpdate
+        ? text(existing.characterAvatar).trim()
+        : '';
+
+    if (!targetCharName) {
+      notify('当前未选中角色卡（或处于群聊中），请先打开一个角色聊天后再保存。', 'warning');
+      return null;
+    }
+
+    try {
+      await refreshWorldbookState();
+    } catch (error) {
+      console.warn('[快照管理器] 刷新世界书列表失败', error);
+    }
+
+    const currentGlobal = Array.from(state.globalNames).filter(name => state.names.includes(name));
+    const connAvailable = isConnectionManagerAvailable();
+    const currentConnName = connAvailable ? getCurrentConnectionProfileName() : '';
+    const targetConnName = currentConnName || (isUpdate ? text(existing.connectionProfileName).trim() : '');
+    const canRecordConn = Boolean(connAvailable && targetConnName);
+
+    const nameKey = uniqueId('chs_name');
+    const recordConnKey = uniqueId('chs_record_conn');
+    const recordWbKey = uniqueId('chs_record_wb');
+    const recordEntryKey = uniqueId('chs_record_entry');
+
+    const defaultName = isUpdate ? existing.name : targetCharName;
+    const defaultRecordConn = canRecordConn && (isUpdate ? Boolean(existing.recordConnection) : false);
+    const defaultRecordWb = isUpdate ? Boolean(existing.recordWorldbooks) : false;
+    const defaultRecordEntry = isUpdate ? existing.recordEntries !== false : true;
+
+    const charHint = currentChar
+      ? `角色卡「${escapeHtml(targetCharName)}」（不含角色卡绑定的世界书）`
+      : `原记录的角色卡「${escapeHtml(targetCharName)}」（当前未在单人角色聊天中，保持不变）`;
+    const connLabelHint = canRecordConn
+      ? `同时记录当前 API 连接配置（${escapeHtml(targetConnName)}）`
+      : connAvailable
+        ? '同时记录当前 API 连接配置（当前未选中连接预设）'
+        : '同时记录当前 API 连接配置（未启用 API 连接配置扩展）';
+
+    return new Promise(resolve => {
+      let settled = false;
+      const done = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+
+      const dialog = createDialog({
+        title: isUpdate ? `更新角色快照：${existing.name}` : '保存角色快照',
+        body: `
+          <div class="wbm-field">
+            <label for="${nameKey}">快照名称</label>
+            <input type="text" class="wbm-input" id="${nameKey}" value="${escapeHtml(defaultName)}" placeholder="例如：角色日常、角色主线配置" />
+          </div>
+          <div class="wbm-help" style="margin-top:8px">
+            将记录 ${charHint}，应用时自动切到该角色聊天。
+          </div>
+          <label class="wbm-check" style="margin-top:11px;${canRecordConn ? '' : 'opacity:0.55;'}">
+            <input type="checkbox" id="${recordConnKey}" ${defaultRecordConn ? 'checked' : ''} ${canRecordConn ? '' : 'disabled'} />
+            ${connLabelHint}
+          </label>
+          <label class="wbm-check" style="margin-top:10px">
+            <input type="checkbox" id="${recordWbKey}" ${defaultRecordWb ? 'checked' : ''} />
+            同时记录当前全局启用的世界书（${currentGlobal.length} 本）
+          </label>
+          <div class="wbm-help" style="margin-left:23px;margin-top:3px">
+            ${currentGlobal.length ? escapeHtml(currentGlobal.join('、')) : '当前没有全局启用的世界书；不勾选则应用时不改动全局世界书。'}
+          </div>
+          <div id="${recordEntryKey}_wrap" style="margin-top:9px;margin-left:23px">
+            <label class="wbm-check">
+              <input type="checkbox" id="${recordEntryKey}" ${defaultRecordEntry ? 'checked' : ''} />
+              记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
+            </label>
+          </div>`,
+        buttons: [
+          { text: '取消', className: 'wbm-btn-ghost', onClick: () => done(null) },
+          {
+            text: isUpdate ? '保存更新' : '保存快照',
+            className: 'wbm-btn is-primary',
+            onClick: async () => {
+              const name = text($(`#${nameKey}`).val()).trim() || defaultName;
+              const recordConnection = canRecordConn && Boolean($(`#${recordConnKey}`).prop('checked'));
+              const recordWorldbooks = Boolean($(`#${recordWbKey}`).prop('checked'));
+              const recordEntries = recordWorldbooks && Boolean($(`#${recordEntryKey}`).prop('checked'));
+              const entryStates = recordEntries ? await collectWorldbookEntryStates(currentGlobal, state.names) : {};
+              const snapshot = {
+                id: isUpdate ? existing.id : uniqueId('chs'),
+                name,
+                characterName: targetCharName,
+                characterAvatar: targetCharAvatar,
+                recordConnection,
+                connectionProfileName: recordConnection ? targetConnName : '',
+                recordWorldbooks,
+                global: recordWorldbooks ? currentGlobal.slice() : [],
+                entryStates,
+                recordEntries,
+                createdAt: isUpdate ? existing.createdAt : Date.now(),
+                updatedAt: Date.now(),
+              };
+              const prefs = getPrefs();
+              if (isUpdate) {
+                const index = prefs.characterSnapshots.findIndex(item => item.id === existing.id);
+                if (index !== -1) prefs.characterSnapshots[index] = snapshot;
+              } else {
+                prefs.characterSnapshots.push(snapshot);
+              }
+              savePrefs();
+              renderAll();
+              notify(`${isUpdate ? '已更新' : '已保存'}角色快照：${name}`, 'success');
+              done(snapshot);
+            },
+          },
+        ],
+        onOpen(api) {
+          const syncRecordWrap = () => {
+            const checked = api.$body.find(`#${recordWbKey}`).prop('checked');
+            api.$body.find(`#${recordEntryKey}_wrap`).toggleClass('wbm-hidden', !checked);
+          };
+          api.$body.find(`#${recordWbKey}`).on('change', syncRecordWrap);
+          syncRecordWrap();
+          setTimeout(() => {
+            const $input = api.$body.find(`#${nameKey}`);
+            $input.trigger('focus').trigger('select');
+          }, 30);
+        },
+      });
+      dialog.onClose = () => done(null);
+    });
+  }
+
+  async function applyCharacterSnapshot(snapshotId) {
+    const snapshot = getPrefs().characterSnapshots.find(item => item.id === snapshotId);
+    if (!snapshot) return;
+
+    state.busy = true;
+    state.busyText = `正在应用角色快照：${snapshot.name}…`;
+    updateFooterStatus();
+    try {
+      const notes = [];
+      let hasWarn = false;
+
+      const charName = text(snapshot.characterName).trim();
+      const charAvatar = text(snapshot.characterAvatar).trim();
+      if (charName) {
+        state.busyText = `正在切换角色卡：${charName}…`;
+        updateFooterStatus();
+        const charResult = await switchCharacter(charName, charAvatar);
+        if (charResult === 'missing') {
+          notes.push(`角色卡「${charName}」已不存在`);
+          hasWarn = true;
+        } else if (charResult === 'busy') {
+          notes.push('当前正在生成中，未能切换角色卡');
+          hasWarn = true;
+        }
+      }
+
+      if (snapshot.recordConnection && text(snapshot.connectionProfileName).trim()) {
+        const connName = text(snapshot.connectionProfileName).trim();
+        if (!isConnectionManagerAvailable()) {
+          notes.push('未启用 API 连接配置扩展');
+          hasWarn = true;
+        } else if (!hasConnectionProfileName(connName)) {
+          notes.push(`连接配置「${connName}」已不存在`);
+          hasWarn = true;
+        } else {
+          state.busyText = `正在切换连接配置：${connName}…`;
+          updateFooterStatus();
+          await switchConnectionProfile(connName);
+        }
+      }
+
+      let entrySuffix = '';
+      if (snapshot.recordWorldbooks) {
+        state.busyText = '正在应用全局世界书…';
+        updateFooterStatus();
+        try {
+          await refreshWorldbookState();
+        } catch (error) {
+          console.warn('[快照管理器] 刷新世界书列表失败', error);
+        }
+        const { changedEntries, missing } = await applyWorldbookSnapshot(snapshot, state.names);
+        await refreshWorldbookState();
+        if (snapshot.recordEntries) entrySuffix = `（更新 ${changedEntries} 条目状态）`;
+        if (missing.length) notes.push(`${missing.length} 本世界书已不存在`);
+      }
+
+      renderAll();
+      const extra = notes.length ? `；${notes.join('；')}` : '';
+      notify(`已应用角色快照：${snapshot.name}${entrySuffix}${extra}`, hasWarn ? 'warning' : 'success');
+    } catch (error) {
+      notify(`应用失败：${formatError(error)}`, 'error');
+    } finally {
+      state.busy = false;
+      state.busyText = '';
+      updateFooterStatus();
+    }
+  }
+
+  async function updateCharacterSnapshot(snapshotId) {
+    const snapshot = getPrefs().characterSnapshots.find(item => item.id === snapshotId);
+    if (!snapshot) return;
+    await openCharacterSnapshotDialog(snapshot);
+  }
+
+  async function duplicateCharacterSnapshot(snapshotId) {
+    const prefs = getPrefs();
+    const snapshot = prefs.characterSnapshots.find(item => item.id === snapshotId);
+    if (!snapshot) return;
+    const name = await inputDialog('复制角色快照', '新快照名称', `${snapshot.name} 副本`, { okText: '复制' });
+    if (!name) return;
+    prefs.characterSnapshots.push({
+      ...structuredClone(snapshot),
+      id: uniqueId('chs'),
+      name,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    savePrefs();
+    renderAll();
+    notify(`已复制角色快照：${name}`, 'success');
+  }
+
+  async function deleteCharacterSnapshot(snapshotId) {
+    const prefs = getPrefs();
+    const snapshot = prefs.characterSnapshots.find(item => item.id === snapshotId);
+    if (!snapshot) return;
+    const ok = await confirmDialog(
+      '删除角色快照',
+      `确定删除角色快照「${snapshot.name}」吗？（不会影响角色卡本身与聊天记录）`,
+      { okText: '删除', danger: true },
+    );
+    if (!ok) return;
+    prefs.characterSnapshots = prefs.characterSnapshots.filter(item => item.id !== snapshotId);
+    savePrefs();
+    renderAll();
+    notify('角色快照已删除', 'success');
+  }
+
   // ==================== 备份：导出 / 导入 ====================
 
   function exportPresets() {
@@ -537,15 +831,16 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
       const prefs = getPrefs();
       const backup = {
         type: PRESET_BACKUP_TYPE,
-        version: 2,
+        version: 3,
         script: MODULE_TITLE,
         exportedAt: new Date().toISOString(),
         worldbookPresets: structuredClone(prefs.worldbookPresets),
         connectionSnapshots: structuredClone(prefs.connectionSnapshots),
+        characterSnapshots: structuredClone(prefs.characterSnapshots),
       };
       downloadFile(`快照备份-${makeTimestamp()}.json`, JSON.stringify(backup, null, 2));
       notify(
-        `已导出：全局世界书 ${backup.worldbookPresets.length} 个、连接预设 ${backup.connectionSnapshots.length} 个`,
+        `已导出：全局世界书 ${backup.worldbookPresets.length} 个、连接预设 ${backup.connectionSnapshots.length} 个、角色快照 ${backup.characterSnapshots.length} 个`,
         'success',
       );
     } catch (error) {
@@ -562,10 +857,13 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const connectionSnapshots = (Array.isArray(raw.connectionSnapshots) ? raw.connectionSnapshots : [])
       .map(ensureId)
       .filter(Boolean);
-    if (!worldbookPresets.length && !connectionSnapshots.length) {
+    const characterSnapshots = (Array.isArray(raw.characterSnapshots) ? raw.characterSnapshots : [])
+      .map(ensureId)
+      .filter(Boolean);
+    if (!worldbookPresets.length && !connectionSnapshots.length && !characterSnapshots.length) {
       throw new Error('文件里没有可导入的预设');
     }
-    return { worldbookPresets, connectionSnapshots };
+    return { worldbookPresets, connectionSnapshots, characterSnapshots };
   }
 
   function mergePresets(current, incoming) {
@@ -599,13 +897,16 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const prefs = getPrefs();
     const currentWb = prefs.worldbookPresets;
     const currentConn = prefs.connectionSnapshots;
+    const currentChar = prefs.characterSnapshots;
     const wbNew = backup.worldbookPresets.filter(item => !currentWb.some(existing => existing.id === item.id)).length;
     const connNew = backup.connectionSnapshots.filter(item => !currentConn.some(existing => existing.id === item.id)).length;
+    const charNew = backup.characterSnapshots.filter(item => !currentChar.some(existing => existing.id === item.id)).length;
     const summary =
       `文件包含：全局世界书 ${backup.worldbookPresets.length} 个` +
       (backup.connectionSnapshots.length ? `，连接预设 ${backup.connectionSnapshots.length} 个` : '') +
+      (backup.characterSnapshots.length ? `，角色快照 ${backup.characterSnapshots.length} 个` : '') +
       `。\n\n` +
-      `合并导入：保留现有项，按 id 覆盖同名项（新增全局世界书 ${wbNew} 个、连接预设 ${connNew} 个）。\n` +
+      `合并导入：保留现有项，按 id 覆盖同名项（新增全局世界书 ${wbNew} 个、连接预设 ${connNew} 个、角色快照 ${charNew} 个）。\n` +
       `覆盖导入：清空当前预设库，只保留文件内容。`;
     const mode = await askImportMode(summary);
     if (mode === 'cancel') return;
@@ -613,14 +914,16 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     if (mode === 'replace') {
       prefs.worldbookPresets = backup.worldbookPresets;
       prefs.connectionSnapshots = backup.connectionSnapshots;
+      prefs.characterSnapshots = backup.characterSnapshots;
     } else {
       prefs.worldbookPresets = mergePresets(currentWb, backup.worldbookPresets);
       prefs.connectionSnapshots = mergePresets(currentConn, backup.connectionSnapshots);
+      prefs.characterSnapshots = mergePresets(currentChar, backup.characterSnapshots);
     }
     savePrefs();
     renderAll();
     notify(
-      `导入完成：全局世界书 ${prefs.worldbookPresets.length} 个、连接预设 ${prefs.connectionSnapshots.length} 个`,
+      `导入完成：全局世界书 ${prefs.worldbookPresets.length} 个、连接预设 ${prefs.connectionSnapshots.length} 个、角色快照 ${prefs.characterSnapshots.length} 个`,
       'success',
     );
   }
@@ -800,6 +1103,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
         savePrefs();
         notify(`已重命名为：${next}`, 'success');
         if (collectionKey === 'connectionSnapshots') renderConnectionSnapshots();
+        else if (collectionKey === 'characterSnapshots') renderCharacterSnapshots();
         else renderPresets();
       }
     };
@@ -977,6 +1281,11 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
           <span>连接预设</span>
           <span class="wbm-tab-count" id="wbm_tab_count_connections">0</span>
         </button>
+        <button type="button" class="wbm-tab" data-wbm-tab="characters" role="tab">
+          <i class="fa-solid fa-user"></i>
+          <span>角色快照</span>
+          <span class="wbm-tab-count" id="wbm_tab_count_characters">0</span>
+        </button>
       </div>
 
       <div class="wbm-right-panels">
@@ -1005,6 +1314,19 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
           </div>
           <div class="wbm-preset-list" id="wbm_connection_preset_list"></div>
         </section>
+
+        <section id="wbm_panel_characters" class="wbm-hidden">
+          <div class="wbm-section-head">
+            <div>
+              <h3 class="wbm-section-title">角色快照</h3>
+              <div class="wbm-section-hint">
+                记录当前角色卡名称（不记录角色自身绑定的世界书），可选附带连接预设与全局世界书，应用时自动切换至该角色聊天。
+              </div>
+            </div>
+            <button type="button" class="wbm-btn is-primary" id="wbm_char_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
+          </div>
+          <div class="wbm-preset-list" id="wbm_character_preset_list"></div>
+        </section>
       </div>
 
       <footer class="wbm-footer">
@@ -1026,11 +1348,12 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
 
     setupPresetListInteractions($overlay.find('#wbm_worldbook_preset_list'), 'worldbookPresets');
     setupPresetListInteractions($overlay.find('#wbm_connection_preset_list'), 'connectionSnapshots');
+    setupPresetListInteractions($overlay.find('#wbm_character_preset_list'), 'characterSnapshots');
 
     $overlay.find('.wbm-header-actions').on('pointerdown', event => event.stopPropagation());
     $overlay.find('[data-wbm-tab]').on('click', function () {
       const tab = $(this).attr('data-wbm-tab');
-      if (tab !== 'connections' && tab !== 'worldbooks') return;
+      if (tab !== 'connections' && tab !== 'worldbooks' && tab !== 'characters') return;
       getPrefs().activeTab = tab;
       savePrefs();
       renderTabs();
@@ -1038,6 +1361,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     $overlay.find('#wbm_close').on('click', close);
     $overlay.find('#wbm_wbp_save').on('click', () => openWorldbookPresetDialog(null));
     $overlay.find('#wbm_cp_save').on('click', () => openConnectionSnapshotDialog(null));
+    $overlay.find('#wbm_char_save').on('click', () => openCharacterSnapshotDialog(null));
     $overlay.find('#wbm_export_presets').on('click', exportPresets);
     $overlay.find('#wbm_import_presets').on('click', () => $overlay.find('#wbm_import_file').trigger('click'));
     $overlay.find('#wbm_import_file').on('change', async function () {
@@ -1050,15 +1374,18 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
   function renderTabs() {
     if (!state.$overlay) return;
     const prefs = getPrefs();
-    const activeTab = prefs.activeTab === 'connections' ? 'connections' : 'worldbooks';
+    const activeTab =
+      prefs.activeTab === 'connections' || prefs.activeTab === 'characters' ? prefs.activeTab : 'worldbooks';
     state.$overlay.find('#wbm_tab_count_worldbooks').text(String(prefs.worldbookPresets.length));
     state.$overlay.find('#wbm_tab_count_connections').text(String(prefs.connectionSnapshots.length));
+    state.$overlay.find('#wbm_tab_count_characters').text(String(prefs.characterSnapshots.length));
     state.$overlay.find('[data-wbm-tab]').each(function () {
       const isCurrent = $(this).attr('data-wbm-tab') === activeTab;
       $(this).toggleClass('is-active', isCurrent).attr('aria-selected', isCurrent ? 'true' : 'false');
     });
     state.$overlay.find('#wbm_panel_presets').toggleClass('wbm-hidden', activeTab !== 'worldbooks');
     state.$overlay.find('#wbm_panel_connections').toggleClass('wbm-hidden', activeTab !== 'connections');
+    state.$overlay.find('#wbm_panel_characters').toggleClass('wbm-hidden', activeTab !== 'characters');
   }
 
   function renderStats() {
@@ -1066,8 +1393,10 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const wbCount = state.names.length;
     const globalCount = state.globalNames.size;
     const currentConn = getCurrentConnectionProfileName();
+    const currentChar = getCurrentCharacterInfo();
     const connPart = currentConn ? ` · 当前连接：${currentConn}` : '';
-    state.$overlay.find('#wbm_stats').text(`${wbCount} 本世界书 · 全局启用 ${globalCount} 本${connPart}`);
+    const charPart = currentChar ? ` · 当前角色：${currentChar.name}` : '';
+    state.$overlay.find('#wbm_stats').text(`${wbCount} 本世界书 · 全局启用 ${globalCount} 本${connPart}${charPart}`);
   }
 
   function renderPresets() {
@@ -1164,6 +1493,48 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
       });
   }
 
+  function renderCharacterSnapshots() {
+    if (!state.$overlay) return;
+    const $list = state.$overlay.find('#wbm_character_preset_list');
+    const snapshots = getPrefs().characterSnapshots;
+    state.$overlay.find('#wbm_tab_count_characters').text(String(snapshots.length));
+
+    const html = snapshots.length
+      ? snapshots
+          .map(
+            snapshot => `
+              <div class="wbm-preset-item" data-character-snapshot="${escapeHtml(snapshot.id)}" data-preset-id="${escapeHtml(snapshot.id)}">
+                <span class="wbm-preset-handle" title="按住拖动排序"><i class="fa-solid fa-grip-vertical"></i></span>
+                <div class="wbm-preset-main">
+                  <div class="wbm-preset-name" data-preset-name title="双击重命名">${escapeHtml(snapshot.name)}</div>
+                  <div class="wbm-preset-meta">${describeCharacterSnapshotBadges(snapshot)}</div>
+                </div>
+                <div class="wbm-preset-actions">
+                  <button type="button" class="wbm-icon-btn" data-char-action="apply" data-preset-id="${escapeHtml(snapshot.id)}" title="一键应用并切到该角色聊天"><i class="fa-solid fa-play"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-char-action="update" data-preset-id="${escapeHtml(snapshot.id)}" title="用当前状态更新此角色快照"><i class="fa-solid fa-rotate"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-char-action="copy" data-preset-id="${escapeHtml(snapshot.id)}" title="复制快照"><i class="fa-solid fa-clone"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-char-action="delete" data-preset-id="${escapeHtml(snapshot.id)}" title="删除快照"><i class="fa-solid fa-trash-can"></i></button>
+                </div>
+              </div>`,
+          )
+          .join('')
+      : `<div class="wbm-empty"><i class="fa-solid fa-user"></i><span>暂无角色快照，打开任意角色聊天后点击右上角「保存当前」</span></div>`;
+
+    $list.html(html);
+    $list
+      .find('[data-char-action]')
+      .off('click')
+      .on('click', function () {
+        if (state.busy) return;
+        const action = $(this).data('char-action');
+        const id = $(this).data('preset-id');
+        if (action === 'apply') applyCharacterSnapshot(id);
+        else if (action === 'update') updateCharacterSnapshot(id);
+        else if (action === 'copy') duplicateCharacterSnapshot(id);
+        else if (action === 'delete') deleteCharacterSnapshot(id);
+      });
+  }
+
   function updateFooterStatus() {
     if (!state.$overlay) return;
     state.$overlay.find('#wbm_status').text(state.busy ? state.busyText || '操作中…' : '就绪');
@@ -1176,6 +1547,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     renderTabs();
     renderPresets();
     renderConnectionSnapshots();
+    renderCharacterSnapshots();
     updateFooterStatus();
   }
 
@@ -1217,12 +1589,20 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     if (!state.opened || !state.domReady) return;
     renderStats();
     renderConnectionSnapshots();
+    renderCharacterSnapshots();
+  }, 100);
+
+  const syncCharacters = debounce(() => {
+    if (!state.opened || !state.domReady) return;
+    renderStats();
+    renderCharacterSnapshots();
   }, 100);
 
   function destroy() {
     onWindowResize.cancel();
     syncWorldbookSummary.cancel();
     syncConnectionProfiles.cancel();
+    syncCharacters.cancel();
     $(window).off('.wbm_window');
     closeAllDialogs();
     if (state.$overlay) {
@@ -1241,5 +1621,6 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     destroy,
     syncWorldbookSummary,
     syncConnectionProfiles,
+    syncCharacters,
   };
 }

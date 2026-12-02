@@ -508,6 +508,16 @@
   white-space: nowrap;
 }
 
+.wbm-badge.is-char {
+  background: rgba(120, 196, 158, 0.10);
+  border-color: rgba(120, 196, 158, 0.26);
+  color: #a9dfc2;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .wbm-badge.is-faint {
   color: var(--wbm-faint);
   border-style: dashed;
@@ -539,21 +549,24 @@
 }
 
 .wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="apply"],
-.wbm-preset-actions .wbm-icon-btn[data-cp-action="apply"] {
+.wbm-preset-actions .wbm-icon-btn[data-cp-action="apply"],
+.wbm-preset-actions .wbm-icon-btn[data-char-action="apply"] {
   color: var(--wbm-gold-bright);
   background: var(--wbm-gold-dim);
   border-color: rgba(201, 162, 94, 0.28);
 }
 
 .wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="apply"]:hover,
-.wbm-preset-actions .wbm-icon-btn[data-cp-action="apply"]:hover {
+.wbm-preset-actions .wbm-icon-btn[data-cp-action="apply"]:hover,
+.wbm-preset-actions .wbm-icon-btn[data-char-action="apply"]:hover {
   background: rgba(201, 162, 94, 0.24);
   border-color: var(--wbm-gold);
   color: #fff4df;
 }
 
 .wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="delete"]:hover,
-.wbm-preset-actions .wbm-icon-btn[data-cp-action="delete"]:hover {
+.wbm-preset-actions .wbm-icon-btn[data-cp-action="delete"]:hover,
+.wbm-preset-actions .wbm-icon-btn[data-char-action="delete"]:hover {
   color: var(--wbm-danger);
   border-color: rgba(212, 106, 106, 0.38);
   background: rgba(212, 106, 106, 0.1);
@@ -732,10 +745,11 @@
   cursor: pointer;
 }
 
-/* ===== 分段标签页（全局世界书 / 连接预设） ===== */
+/* ===== 分段标签页（全局世界书 / 连接预设 / 角色快照） ===== */
 .wbm-tabs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--wbm-line);
