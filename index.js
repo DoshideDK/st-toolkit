@@ -1,13 +1,17 @@
 import { LOG_PREFIX, VERSION } from './core/meta.js';
 import { registry } from './core/registry.js';
 import { mountSettingsUI } from './core/ui.js';
+import { initGenerationTracker } from './shared/generation.js';
+import backgroundGenerate from './modules/background-generate/index.js';
 import quoteFormat from './modules/quote-format/index.js';
 
 const MODULES = [
+  backgroundGenerate,
   quoteFormat,
 ];
 
 jQuery(() => {
+  initGenerationTracker();
   for (const mod of MODULES) {
     registry.register(mod);
   }

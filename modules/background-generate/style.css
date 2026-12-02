@@ -1,0 +1,309 @@
+/* 当前聊天有后台任务时，隐藏原生发送按钮并显示本模块的独立停止按钮（不碰原生 data-generating） */
+body[data-bg-generating="true"] #send_but {
+  display: none !important;
+}
+
+#rightSendForm > #bg_stop_btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--bottomFormBlockSize);
+  height: var(--bottomFormBlockSize);
+  margin: 0;
+  padding-right: 2px;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0.7;
+  transition: opacity var(--animation-duration-2x);
+  order: 2;
+}
+
+#rightSendForm > #bg_stop_btn:hover {
+  opacity: 1;
+  filter: brightness(1.2);
+}
+
+body[data-bg-generating="true"] #rightSendForm > #bg_stop_btn {
+  display: flex;
+}
+
+body[data-generating="true"] #rightSendForm > #bg_stop_btn {
+  display: none !important;
+}
+
+/* 后台任务悬浮胶囊（常驻可见；空闲时低存在感，有任务或未读完成时高亮） */
+#bg_gen_capsule {
+  position: fixed;
+  right: 14px;
+  bottom: 72px;
+  z-index: 9990;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  font-family: inherit;
+  pointer-events: none;
+}
+
+#bg_gen_capsule .bg-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+  background: var(--SmartThemeBlurTintColor, rgba(22, 22, 28, 0.88));
+  color: var(--SmartThemeBodyColor, #eee);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  user-select: none;
+  opacity: 0.68;
+  transition: opacity 0.18s ease, filter 0.18s ease, border-color 0.18s ease;
+}
+
+#bg_gen_capsule.bg-active .bg-pill,
+#bg_gen_capsule.bg-has-unread .bg-pill,
+#bg_gen_capsule .bg-pill:hover {
+  opacity: 1;
+}
+
+#bg_gen_capsule .bg-pill:hover {
+  filter: brightness(1.12);
+}
+
+#bg_gen_capsule .bg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.42);
+  flex-shrink: 0;
+}
+
+#bg_gen_capsule.bg-active .bg-dot {
+  background: #4cd964;
+  animation: bgGenPulse 1.4s infinite ease-in-out;
+}
+
+#bg_gen_capsule.bg-has-unread:not(.bg-active) .bg-dot {
+  background: #4a90e2;
+}
+
+@keyframes bgGenPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+#bg_gen_panel {
+  pointer-events: auto;
+  width: 292px;
+  max-height: 320px;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+  background: var(--SmartThemeBlurTintColor, rgba(20, 20, 26, 0.94));
+  color: var(--SmartThemeBodyColor, #eee);
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  box-sizing: border-box;
+}
+
+#bg_gen_panel.bg-open {
+  display: flex;
+}
+
+#bg_gen_panel .bg-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+}
+
+#bg_gen_panel .bg-panel-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+#bg_gen_panel .bg-ver-tag {
+  font-size: 10px;
+  font-weight: 400;
+  opacity: 0.55;
+  font-family: monospace;
+}
+
+#bg_gen_panel .bg-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#bg_gen_panel .bg-stop-all,
+#bg_gen_panel .bg-clear-recent {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#bg_gen_panel .bg-stop-all {
+  border: 1px solid rgba(226, 85, 85, 0.45);
+  color: #ff7b7b;
+}
+
+#bg_gen_panel .bg-stop-all:hover {
+  background: rgba(226, 85, 85, 0.16);
+}
+
+#bg_gen_panel .bg-clear-recent {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: inherit;
+  opacity: 0.78;
+}
+
+#bg_gen_panel .bg-clear-recent:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+#bg_gen_panel .bg-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  opacity: 0.72;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+#bg_gen_panel .bg-section-toggle {
+  cursor: pointer;
+  padding: 3px 4px;
+  border-radius: 4px;
+  user-select: none;
+}
+
+#bg_gen_panel .bg-section-toggle:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+#bg_gen_panel .bg-empty-tip {
+  padding: 8px 4px;
+  font-size: 11px;
+  opacity: 0.68;
+  line-height: 1.45;
+}
+
+#bg_gen_panel .bg-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+#bg_gen_panel .bg-active-list {
+  flex-shrink: 0;
+  max-height: 180px;
+}
+
+#bg_gen_panel .bg-recent-list {
+  flex: 1 1 auto;
+  max-height: 150px;
+}
+
+#bg_gen_panel .bg-task-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+}
+
+#bg_gen_panel .bg-task-item.bg-recent-unread {
+  border-left: 2px solid #4a90e2;
+}
+
+#bg_gen_panel .bg-task-item:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+#bg_gen_panel .bg-task-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#bg_gen_panel .bg-task-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#bg_gen_panel .bg-task-sub {
+  font-size: 11px;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#bg_gen_panel .bg-task-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+#bg_gen_panel .bg-task-badge.bg-done {
+  background: rgba(76, 217, 100, 0.16);
+  color: #6ee787;
+}
+
+#bg_gen_panel .bg-task-badge.bg-stopped {
+  background: rgba(240, 173, 78, 0.18);
+  color: #f0ad4e;
+}
+
+#bg_gen_panel .bg-task-badge.bg-error {
+  background: rgba(226, 85, 85, 0.18);
+  color: #ff7b7b;
+}
+
+#bg_gen_panel .bg-task-stop {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: #ff7b7b;
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+#bg_gen_panel .bg-task-stop:hover {
+  opacity: 1;
+  background: rgba(226, 85, 85, 0.18);
+}

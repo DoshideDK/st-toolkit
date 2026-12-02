@@ -1,0 +1,452 @@
+import { bus } from '../../core/bus.js';
+import { st } from '../../core/st-bridge.js';
+import {
+  LOG,
+  enqueueWrite,
+  getActiveTasks,
+  getActiveTasksForChat,
+  isChatBusy,
+  isPreppingPrompt,
+  notifyState,
+  recordRecentTask,
+  runtime,
+  serializePrep,
+  tasks,
+  whenPrepIdle,
+} from './state.js';
+import { buildNativePrompt } from './prompt.js';
+import {
+  buildAiPlaceholder,
+  clearTaskRenderTimer,
+  rerenderMessageInPlace,
+  scheduleStreamRender,
+} from './render.js';
+import { persistTaskResult } from './persist.js';
+
+function taskSummary(task, extra = {}) {
+  return {
+    id: task.id,
+    mode: task.mode,
+    chatKey: task.chatKey,
+    chName: task.chName,
+    fileName: task.fileName,
+    targetMesId: task.targetMesId,
+    swipeIndex: task.swipeIndex,
+    status: task.status,
+    ...extra,
+  };
+}
+
+export function stopTaskById(generationId) {
+  const task = tasks.get(generationId);
+  if (!task) return;
+  task.status = 'stopped';
+  clearTaskRenderTimer(task);
+  try {
+    task.abortController?.abort('用户中止后台生成');
+  } catch (err) {
+    console.warn(LOG, '中止任务失败:', err);
+  }
+  notifyState(task.chatKey);
+}
+
+export function stopTasksForChat(chatKey) {
+  for (const task of getActiveTasksForChat(chatKey)) {
+    stopTaskById(task.id);
+  }
+}
+
+export function stopAllTasks() {
+  for (const task of getActiveTasks()) {
+    stopTaskById(task.id);
+  }
+}
+
+export function getInterceptableLastSwipeMesId() {
+  if (!st.isSingleCharChatReady() || st.isPopupOpen() || st.isNativeBusy()) return -1;
+  const ctx = st.getContext();
+  if (!Array.isArray(ctx.chat) || ctx.chat.length === 0) return -1;
+  const mesId = ctx.chat.length - 1;
+  const msg = ctx.chat[mesId];
+  if (!msg || msg.is_user || msg.is_system) return -1;
+  if (mesId === 0 && !ctx.chatMetadata?.tainted) return -1;
+
+  const swipesLen = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
+  const curSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+  if (curSwipeId < swipesLen - 1) return -1;
+  return mesId;
+}
+
+/**
+ * 统一后台生成引擎：
+ * - mode: 'send' | 'regenerate' | 'swipe'
+ * - swipe 模式支持传入指定 mesId（供未来 global-swipe 对任意历史 AI 楼层发起后台新 Swipe，
+ *   非末层楼层在组装 prompt 时会自动临时截断其后的楼层并在 finally 中原样还原）。
+ */
+export async function startBackgroundTask({ mode, userText = '', mesId = -1, allowNonLastSwipe = false }) {
+  if (isPreppingPrompt()) {
+    await whenPrepIdle();
+  }
+  if (!st.isSingleCharChatReady()) return null;
+
+  let native;
+  try {
+    native = await st.loadNativeModules();
+  } catch (err) {
+    console.error(LOG, '加载 SillyTavern 原生模块失败:', err);
+    toastr.error(`后台生成初始化失败：${err?.message || err}`, '后台生成');
+    return null;
+  }
+
+  const ctx = st.getContext();
+  const ch = ctx.characters[ctx.characterId];
+  const fileName = st.getCurrentChatFileName(ctx);
+  if (!fileName) {
+    if (mode === 'send') {
+      toastr.warning('当前聊天尚未初始化文件，无法后台发送', '后台生成');
+    }
+    return null;
+  }
+
+  const chatKey = st.makeChatKey(ch.avatar, fileName);
+  const chatArr = ctx.chat;
+  if (!Array.isArray(chatArr)) return null;
+
+  if (mode === 'regenerate') {
+    if (isChatBusy(chatKey) || st.isNativeBusy() || runtime.isSendStarting) return null;
+    const lastIdx = chatArr.length - 1;
+    const lastMsg = lastIdx >= 0 ? chatArr[lastIdx] : null;
+    if (lastMsg && !lastMsg.is_user && $(`.mes[mesid="${lastIdx}"] .mes_edit_done:visible`).length > 0) {
+      toastr.warning('请先完成消息编辑再重新生成。', '后台生成');
+      return null;
+    }
+    if (!lastMsg || lastMsg.is_user) {
+      mode = 'send';
+      userText = '';
+    } else {
+      mesId = lastIdx;
+    }
+  } else if (mode === 'swipe') {
+    if (allowNonLastSwipe && Number.isInteger(mesId) && mesId >= 0 && mesId < chatArr.length) {
+      const targetMsg = chatArr[mesId];
+      if (!targetMsg || targetMsg.is_user || targetMsg.is_system) return null;
+      if (mesId === 0 && !ctx.chatMetadata?.tainted) return null;
+    } else {
+      const latestMesId = getInterceptableLastSwipeMesId();
+      if (latestMesId === -1) return null;
+      mesId = latestMesId;
+    }
+  }
+
+  const genType = mode === 'swipe' ? 'swipe' : mode === 'regenerate' ? 'regenerate' : 'normal';
+  const rawUserText = mode === 'send' ? String(userText ?? '') : '';
+  const hasUserText = mode === 'send' && Boolean(rawUserText.trim());
+  const startedAt = Date.now();
+  const generationId = `bg_${mode}_${ctx.uuidv4()}`;
+  const $ta = $('#send_textarea');
+
+  let targetMesId = -1;
+  let swipeIndex = 0;
+
+  // 阶段 1：写入用户消息与 AI 占位楼层 / 新 Swipe 槽位
+  if (mode === 'send') {
+    if (runtime.isSendStarting) return null;
+    runtime.isSendStarting = true;
+
+    try {
+      const sendIfEmpty = String(ctx.chatCompletionSettings?.send_if_empty ?? '').trim();
+      const { messageBias } = native.getBiasStrings(rawUserText, 'normal');
+
+      if (hasUserText) {
+        $ta.val('');
+        $ta[0]?.dispatchEvent(new Event('input', { bubbles: true }));
+        await native.sendMessageAsUser(rawUserText, messageBias);
+      } else if (sendIfEmpty) {
+        await native.sendMessageAsUser(sendIfEmpty, messageBias);
+      }
+
+      if (st.computeCurrentChatKey() !== chatKey) {
+        return null;
+      }
+
+      const aiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+      chatArr.push(aiMsg);
+      targetMesId = chatArr.length - 1;
+      swipeIndex = 0;
+      ctx.addOneMessage(aiMsg, { forceId: targetMesId, scroll: true });
+      st.refreshSwipeUI(ctx, targetMesId);
+      ctx.scrollChatToBottom?.();
+    } catch (err) {
+      console.error(LOG, '发送用户消息失败:', err);
+      toastr.error(`发送失败：${err?.message || err}`, '后台生成');
+      return null;
+    } finally {
+      runtime.isSendStarting = false;
+    }
+  } else if (mode === 'regenerate') {
+    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+    chatArr[mesId] = freshAiMsg;
+    targetMesId = mesId;
+    swipeIndex = 0;
+    rerenderMessageInPlace(ctx, targetMesId, freshAiMsg, { scroll: true });
+  } else if (mode === 'swipe') {
+    const msg = chatArr[mesId];
+    if (!msg || msg.is_user || msg.is_system) return null;
+    st.ensureMessageSwipesInitialized(msg);
+
+    const newSwipeIndex = msg.swipes.length;
+    const sendDate = ctx.humanizedDateTime();
+    const genStarted = new Date(startedAt).toISOString();
+    msg.swipes.push('...');
+    msg.swipe_info.push({
+      send_date: sendDate,
+      gen_started: genStarted,
+      gen_finished: null,
+      extra: {
+        api: ctx.mainApi,
+        model: ctx.getChatCompletionModel?.() || '',
+      },
+    });
+    msg.swipe_id = newSwipeIndex;
+    msg.mes = '...';
+    msg.gen_started = genStarted;
+    msg.gen_finished = null;
+    msg.extra = {
+      api: ctx.mainApi,
+      model: ctx.getChatCompletionModel?.() || '',
+    };
+
+    targetMesId = mesId;
+    swipeIndex = newSwipeIndex;
+    rerenderMessageInPlace(ctx, targetMesId, msg, { scroll: false });
+  }
+
+  // 阶段 2：同步注册任务并通知状态
+  const task = {
+    id: generationId,
+    mode,
+    genType,
+    chatKey,
+    avatarUrl: ch.avatar,
+    chName: ch.name,
+    fileName,
+    targetMesId,
+    swipeIndex,
+    startedAt,
+    text: '',
+    reasoning: '',
+    reasoningSignature: null,
+    reasoningStartedAt: null,
+    reasoningFinishedAt: null,
+    abortController: new AbortController(),
+    status: 'preparing',
+    lastRenderAt: 0,
+    renderTimer: null,
+    userText: hasUserText ? rawUserText : '',
+  };
+
+  tasks.set(generationId, task);
+  notifyState(chatKey);
+  bus.emit('bg:task:start', taskSummary(task));
+
+  // 阶段 3：串行组装原生 Prompt（临时截取 targetMesId 及之后的楼层，组装完毕原样恢复）
+  let promptMessages = null;
+  try {
+    await serializePrep(async () => {
+      const nowCtx = st.getContext();
+      const liveChat = nowCtx.chat;
+
+      if (
+        st.computeCurrentChatKey() !== chatKey ||
+        !Array.isArray(liveChat) ||
+        targetMesId < 0 ||
+        targetMesId >= liveChat.length
+      ) {
+        throw new Error('聊天已切换或楼层变化，取消本次生成');
+      }
+
+      // 末层时 splice(targetMesId) 等价于 pop()；非末层时同步临时截断目标层及后续层，保证历史层重刷上下文纯净
+      const splicedTail = liveChat.splice(targetMesId);
+      try {
+        promptMessages = await buildNativePrompt(nowCtx, native, genType, rawUserText);
+      } finally {
+        if (st.computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat && splicedTail.length > 0) {
+          liveChat.push(...splicedTail);
+        }
+      }
+
+      if (task.status === 'preparing') {
+        task.status = 'streaming';
+      }
+    });
+  } catch (err) {
+    console.error(LOG, `后台 ${mode} 启动失败:`, err);
+    tasks.delete(generationId);
+    if (mode === 'swipe' && st.computeCurrentChatKey() === chatKey) {
+      const curMsg = st.getContext().chat?.[targetMesId];
+      if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length > 1 && curMsg.swipes[swipeIndex] === '...') {
+        curMsg.swipes.splice(swipeIndex, 1);
+        if (Array.isArray(curMsg.swipe_info)) curMsg.swipe_info.splice(swipeIndex, 1);
+        curMsg.swipe_id = Math.min(curMsg.swipe_id, curMsg.swipes.length - 1);
+        curMsg.mes = curMsg.swipes[curMsg.swipe_id] ?? '';
+        rerenderMessageInPlace(st.getContext(), targetMesId, curMsg, { scroll: false });
+      }
+    }
+    notifyState(chatKey);
+    bus.emit('bg:task:error', taskSummary(task, { error: String(err?.message || err) }));
+    toastr.error(`后台生成启动失败：${err?.message || err}`, '后台生成');
+    return null;
+  }
+
+  notifyState(chatKey);
+
+  // 阶段 4：异步落盘占位，并发起原生 OpenAI 后台请求
+  enqueueWrite(chatKey, async () => {
+    if (isPreppingPrompt()) {
+      await whenPrepIdle();
+    }
+    if (st.computeCurrentChatKey() === chatKey) {
+      await st.getContext().saveChat();
+    }
+  });
+
+  runNativeBackgroundRequest(task, native, genType, promptMessages);
+  return generationId;
+}
+
+function runNativeBackgroundRequest(task, native, genType, promptMessages) {
+  (async () => {
+    if (task.status === 'stopped') {
+      recordRecentTask(task, 'stopped');
+      bus.emit('bg:task:stopped', taskSummary(task));
+      return;
+    }
+
+    const response = await native.sendOpenAIRequest(genType, promptMessages, task.abortController.signal);
+
+    if (typeof response === 'function') {
+      for await (const chunk of response()) {
+        if (task.status === 'stopped') break;
+        let rawText = typeof chunk?.text === 'string' ? chunk.text : '';
+        let rawReasoning = typeof chunk?.state?.reasoning === 'string' ? chunk.state.reasoning : '';
+
+        if (chunk?.state?.signature) {
+          task.reasoningSignature = chunk.state.signature;
+        }
+
+        if (!rawReasoning && rawText) {
+          try {
+            const parsed = native.parseReasoningFromString(rawText, { strict: false });
+            if (parsed && parsed.reasoning) {
+              rawReasoning = parsed.reasoning;
+              rawText = parsed.content ?? '';
+            }
+          } catch (_) {
+            // 忽略
+          }
+        }
+
+        if (rawReasoning) {
+          if (!task.reasoningStartedAt) {
+            task.reasoningStartedAt = Date.now();
+          }
+          task.reasoning = rawReasoning;
+        }
+        if (task.reasoningStartedAt && !task.reasoningFinishedAt && rawText) {
+          task.reasoningFinishedAt = Date.now();
+        }
+
+        task.text = rawText;
+        scheduleStreamRender(task);
+      }
+    } else {
+      const ctx = st.getContext();
+      let rawText = ctx.extractMessageFromData(response) || '';
+      let rawReasoning = native.extractReasoningFromData(response, { mainApi: 'openai' }) || '';
+      const sig = native.extractReasoningSignatureFromData(response, { mainApi: 'openai' });
+      if (sig) {
+        task.reasoningSignature = sig;
+      }
+      if (!rawReasoning && rawText) {
+        try {
+          const parsed = native.parseReasoningFromString(rawText, { strict: true });
+          if (parsed && parsed.reasoning) {
+            rawReasoning = parsed.reasoning;
+            rawText = parsed.content ?? '';
+          }
+        } catch (_) {
+          // 忽略
+        }
+      }
+      if (rawReasoning) {
+        task.reasoningStartedAt = task.startedAt;
+        task.reasoningFinishedAt = Date.now();
+        task.reasoning = rawReasoning;
+      }
+      task.text = rawText;
+    }
+
+    clearTaskRenderTimer(task);
+    const wasStopped = task.status === 'stopped';
+
+    const finalText = task.text
+      ? native.cleanUpMessage({
+          getMessage: task.text,
+          isImpersonate: false,
+          isContinue: false,
+          displayIncompleteSentences: false,
+        })
+      : '';
+    const finalReasoning = task.reasoning
+      ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
+      : '';
+
+    await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
+    task.status = wasStopped ? 'stopped' : 'done';
+    recordRecentTask(task, task.status);
+    bus.emit(wasStopped ? 'bg:task:stopped' : 'bg:task:done', taskSummary(task, { chars: finalText.length }));
+  })()
+    .catch(async err => {
+      clearTaskRenderTimer(task);
+      const wasStopped = task.status === 'stopped' || err?.name === 'AbortError';
+      if (wasStopped) {
+        task.status = 'stopped';
+        if (task.text) {
+          const cleanedPartial = native.cleanUpMessage({
+            getMessage: task.text,
+            isImpersonate: false,
+            isContinue: false,
+            displayIncompleteSentences: false,
+          });
+          const cleanedReasoning = task.reasoning
+            ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
+            : '';
+          await persistTaskResult(task, cleanedPartial, cleanedReasoning, { wasStopped: true });
+        }
+        recordRecentTask(task, 'stopped');
+        bus.emit('bg:task:stopped', taskSummary(task));
+        return;
+      }
+      task.status = 'error';
+      recordRecentTask(task, 'error', String(err?.message || err));
+      bus.emit('bg:task:error', taskSummary(task, { error: String(err?.message || err) }));
+      console.error(LOG, `任务 ${task.id} 失败:`, err);
+      toastr.error(`「${task.chName}」后台生成出错：${err?.message || err}`, '后台生成');
+    })
+    .finally(() => {
+      tasks.delete(task.id);
+      notifyState(task.chatKey);
+    });
+}
+
+export function launchBackgroundSend(userText) {
+  return startBackgroundTask({ mode: 'send', userText });
+}
+
+export function launchBackgroundSwipe(mesId, { allowNonLastSwipe = false } = {}) {
+  return startBackgroundTask({ mode: 'swipe', mesId, allowNonLastSwipe });
+}
+
+export function launchBackgroundRegenerate() {
+  return startBackgroundTask({ mode: 'regenerate' });
+}

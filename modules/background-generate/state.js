@@ -1,0 +1,171 @@
+import { bus } from '../../core/bus.js';
+import { st } from '../../core/st-bridge.js';
+
+export const LOG = '[后台生成]';
+export const MOD_VERSION = '0.4.0';
+export const MAX_RECENT_TASKS = 8;
+
+/** 活跃后台任务表: Map<generationId, Task> */
+export const tasks = new Map();
+
+/** 最近结束的后台任务记录 */
+export const recentTasks = [];
+
+/** 按 chatKey 串行化后台落盘，避免同文件并发写覆盖 */
+const writeQueues = new Map();
+
+/** 串行化 prompt 组装阶段（几十毫秒），防止连点并发 Swipe 时临时修改 chat[] 冲突 */
+let prepChain = Promise.resolve();
+let prepActiveCount = 0;
+
+/** 模块内部运行时标志 */
+export const runtime = {
+  isSendStarting: false,
+  destroyed: false,
+  ignoreSyntheticSwipeRightUntil: 0,
+};
+
+export function isPreppingPrompt() {
+  return prepActiveCount > 0;
+}
+
+export function whenPrepIdle() {
+  return prepChain;
+}
+
+export function serializePrep(fn) {
+  prepActiveCount += 1;
+  const next = prepChain.then(fn, fn);
+  const done = next.finally(() => {
+    prepActiveCount = Math.max(0, prepActiveCount - 1);
+  });
+  prepChain = done.catch(() => {});
+  return done;
+}
+
+export function enqueueWrite(chatKey, fn) {
+  const prev = writeQueues.get(chatKey) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  writeQueues.set(
+    chatKey,
+    next.finally(() => {
+      if (writeQueues.get(chatKey) === next) {
+        writeQueues.delete(chatKey);
+      }
+    }),
+  );
+  return next;
+}
+
+export function getActiveTasks() {
+  const list = [];
+  for (const task of tasks.values()) {
+    if (task.status === 'preparing' || task.status === 'streaming' || task.status === 'saving') {
+      list.push(task);
+    }
+  }
+  return list;
+}
+
+export function getActiveTasksForChat(chatKey) {
+  if (!chatKey) return [];
+  const list = [];
+  for (const task of tasks.values()) {
+    if (
+      task.chatKey === chatKey &&
+      (task.status === 'preparing' || task.status === 'streaming' || task.status === 'saving')
+    ) {
+      list.push(task);
+    }
+  }
+  return list;
+}
+
+export function getActiveTasksByMesId(mesId, chatKey = st.computeCurrentChatKey()) {
+  const targetId = Number(mesId);
+  return getActiveTasksForChat(chatKey).filter(t => t.targetMesId === targetId);
+}
+
+export function isChatBusy(chatKey) {
+  return getActiveTasksForChat(chatKey).length > 0;
+}
+
+export function recordRecentTask(task, finalStatus, errorMessage = '') {
+  const isUnread = finalStatus === 'done' && st.computeCurrentChatKey() !== task.chatKey;
+  recentTasks.unshift({
+    id: task.id,
+    mode: task.mode,
+    chatKey: task.chatKey,
+    avatarUrl: task.avatarUrl,
+    chName: task.chName,
+    fileName: task.fileName,
+    targetMesId: task.targetMesId,
+    swipeIndex: task.swipeIndex,
+    chars: task.text.length,
+    finishedAt: Date.now(),
+    status: finalStatus,
+    errorMessage,
+    unread: isUnread,
+  });
+  if (recentTasks.length > MAX_RECENT_TASKS) {
+    recentTasks.length = MAX_RECENT_TASKS;
+  }
+}
+
+export function markRecentReadForChat(chatKey) {
+  if (!chatKey) return;
+  for (const item of recentTasks) {
+    if (item.chatKey === chatKey) {
+      item.unread = false;
+    }
+  }
+}
+
+/**
+ * 同步内部事件总线 + 兼容尚未迁移的旧版 message-queue 桥接事件与 body data 属性。
+ */
+export function notifyState(chatKey) {
+  const currentKey = st.computeCurrentChatKey();
+  const targetKey = chatKey || currentKey;
+  const chatActiveCount = getActiveTasksForChat(targetKey).length;
+  const currentBusy = isChatBusy(currentKey);
+  const totalActive = getActiveTasks().length;
+
+  if (currentBusy) {
+    document.body.dataset.bgGenerating = 'true';
+  } else {
+    delete document.body.dataset.bgGenerating;
+  }
+
+  bus.emit('bg:state', {
+    chatKey: targetKey,
+    busy: chatActiveCount > 0,
+    chatActiveCount,
+    currentChatKey: currentKey,
+    currentBusy,
+    totalActive,
+  });
+
+  // 兼容旧版酒馆助手脚本（如尚未迁移的 message-queue）
+  try {
+    window.dispatchEvent(
+      new CustomEvent('st-bg-gen-state', {
+        detail: {
+          chatKey: targetKey,
+          busy: chatActiveCount > 0,
+          currentChatKey: currentKey,
+          currentBusy,
+        },
+      }),
+    );
+  } catch (_) {
+    // 忽略
+  }
+}
+
+export function clearGlobalBridge() {
+  delete document.body.dataset.bgGenerating;
+  if (window.__stBgGen) {
+    delete window.__stBgGen;
+  }
+}
