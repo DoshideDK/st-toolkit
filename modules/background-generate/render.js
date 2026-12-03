@@ -64,6 +64,10 @@ export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = fals
     if (reasoningDuration !== null) {
       swipeInfo.extra.reasoning_duration = reasoningDuration;
     }
+  } else if (isFinal && !displayText) {
+    delete swipeInfo.extra.reasoning;
+    delete swipeInfo.extra.reasoning_duration;
+    delete swipeInfo.extra.reasoning_signature;
   }
   if (task.reasoningSignature) {
     swipeInfo.extra.reasoning_signature = task.reasoningSignature;
@@ -81,6 +85,10 @@ export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = fals
       if (reasoningDuration !== null) {
         msg.extra.reasoning_duration = reasoningDuration;
       }
+    } else if (isFinal && !displayText) {
+      delete msg.extra.reasoning;
+      delete msg.extra.reasoning_duration;
+      delete msg.extra.reasoning_signature;
     }
     if (task.reasoningSignature) {
       msg.extra.reasoning_signature = task.reasoningSignature;
@@ -149,6 +157,12 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
     if (task.reasoning) {
       try {
         ctx.updateReasoningUI(mesId);
+      } catch (_) {
+        // 忽略
+      }
+    } else if (!displayText) {
+      try {
+        ctx.updateReasoningUI?.(mesId, { reset: true });
       } catch (_) {
         // 忽略
       }

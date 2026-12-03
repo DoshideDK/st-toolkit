@@ -367,6 +367,14 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
           rerenderMessageInPlace(st.getContext(), targetMesId, curMsg, { scroll: false });
         }
       }
+    } else if (mode === 'send' && st.computeCurrentChatKey() === chatKey) {
+      const curMsg = st.getContext().chat?.[targetMesId];
+      if (curMsg && curMsg.swipe_info?.[swipeIndex]?.[TASK_TRACK_KEY] === generationId) {
+        curMsg.mes = '';
+        if (Array.isArray(curMsg.swipes)) curMsg.swipes[swipeIndex] = '';
+        clearTaskTrack(curMsg, swipeIndex, generationId);
+        rerenderMessageInPlace(st.getContext(), targetMesId, curMsg, { scroll: false });
+      }
     }
     notifyState(chatKey);
     bus.emit('bg:task:error', taskSummary(task, { error: String(err?.message || err) }));
@@ -393,6 +401,14 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
 function runNativeBackgroundRequest(task, native, genType, promptMessages) {
   (async () => {
     if (task.status === 'stopped') {
+      task.reasoning = '';
+      task.reasoningSignature = null;
+      try {
+        await persistTaskResult(task, '', '', { wasStopped: true });
+      } catch (_) {
+        // 忽略落盘异常
+      }
+      task.status = 'stopped';
       recordRecentTask(task, 'stopped');
       bus.emit('bg:task:stopped', taskSummary(task));
       return;
@@ -490,30 +506,44 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
       clearTaskRenderTimer(task);
       const wasStopped = task.status === 'stopped' || err?.name === 'AbortError';
       if (wasStopped) {
-        task.status = 'stopped';
-        if (task.text) {
-          const cleanedPartial = native.cleanUpMessage({
-            getMessage: task.text,
-            isImpersonate: false,
-            isContinue: false,
-            displayIncompleteSentences: false,
-          });
-          const cleanedReasoning = task.reasoning
-            ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
-            : '';
-          await persistTaskResult(task, cleanedPartial, cleanedReasoning, { wasStopped: true });
+        const cleanedPartial = task.text
+          ? native.cleanUpMessage({
+              getMessage: task.text,
+              isImpersonate: false,
+              isContinue: false,
+              displayIncompleteSentences: false,
+            })
+          : '';
+        const cleanedReasoning = task.reasoning
+          ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
+          : '';
+        if (!cleanedPartial) {
+          task.reasoning = '';
+          task.reasoningSignature = null;
         }
+        try {
+          await persistTaskResult(task, cleanedPartial, cleanedPartial ? cleanedReasoning : '', { wasStopped: true });
+        } catch (_) {
+          // 忽略落盘异常
+        }
+        task.status = 'stopped';
         recordRecentTask(task, 'stopped');
         bus.emit('bg:task:stopped', taskSummary(task));
         return;
       }
-      task.status = 'error';
-      if (st.computeCurrentChatKey() === task.chatKey) {
-        const hit = findMessageByTaskId(st.getContext().chat, task.id);
-        if (hit) {
-          clearTaskTrack(hit.msg, hit.swipeIndex, task.id);
+      task.reasoning = '';
+      task.reasoningSignature = null;
+      try {
+        await persistTaskResult(task, '', '', { wasStopped: true });
+      } catch (_) {
+        if (st.computeCurrentChatKey() === task.chatKey) {
+          const hit = findMessageByTaskId(st.getContext().chat, task.id);
+          if (hit) {
+            clearTaskTrack(hit.msg, hit.swipeIndex, task.id);
+          }
         }
       }
+      task.status = 'error';
       recordRecentTask(task, 'error', String(err?.message || err));
       bus.emit('bg:task:error', taskSummary(task, { error: String(err?.message || err) }));
       console.error(LOG, `任务 ${task.id} 失败:`, err);
