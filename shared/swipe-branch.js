@@ -8,6 +8,9 @@ import { CSS_PREFIX } from '../core/meta.js';
 /** 存于 msg.swipe_info[swipeId] 上，保存该 swipe 对应的后续楼层数组 */
 export const BRANCH_TAIL_KEY = `${CSS_PREFIX}_branch_tail`;
 
+/** 存于 msg.swipe_info[swipeId] 上，记录该分支下 0..mesId 中被隐藏（is_system=true）的楼层索引数组 */
+export const PREFIX_HIDDEN_KEY = `${CSS_PREFIX}_prefix_hidden`;
+
 /** 存于 msg.swipe_info[swipeId] 上，标记正在执行的后台生成任务 ID（落盘完成后清除） */
 export const TASK_TRACK_KEY = `${CSS_PREFIX}_bg_task_id`;
 

@@ -10,11 +10,11 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
-import { BRANCH_TAIL_KEY } from '../../shared/swipe-branch.js';
+import { BRANCH_TAIL_KEY, PREFIX_HIDDEN_KEY } from '../../shared/swipe-branch.js';
 
 const LOG = '[全局 Swipe]';
 const JUMP_FLASH_CLASS = `${CSS_PREFIX}-gs-jump-flash`;
-export { BRANCH_TAIL_KEY };
+export { BRANCH_TAIL_KEY, PREFIX_HIDDEN_KEY };
 
 let isSwitching = false;
 let internalSwipeEmitDepth = 0;
@@ -35,28 +35,28 @@ export function getSwipeBranchCount(msg, swipeId) {
 }
 
 /**
- * 判断某楼层是否为可切换 Swipe 的 AI 楼层（包含末层，排除用户、系统与不可滑消息）。
+ * 判断某楼层是否为可切换 Swipe 的 AI 楼层（包含末层及被 /hide 隐藏的普通 AI 楼层，排除小系统提示与不可滑消息）。
  */
 export function isSwipeableAiMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
   if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
   const msg = stCtx.chat[mesId];
   if (!msg) return false;
-  if (msg.is_user || msg.is_system) return false;
+  if (msg.is_user) return false;
   if (msg.extra?.isSmallSys) return false;
   if (msg.extra?.swipeable === false) return false;
   return true;
 }
 
 /**
- * 判断某楼层是否为可切换 Swipe 的用户楼层（包含末层，排除系统与不可滑消息）。
+ * 判断某楼层是否为可切换 Swipe 的用户楼层（包含末层及被 /hide 隐藏的普通用户楼层，排除小系统提示与不可滑消息）。
  */
 export function isSwipeableUserMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
   if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
   const msg = stCtx.chat[mesId];
   if (!msg) return false;
-  if (!msg.is_user || msg.is_system) return false;
+  if (!msg.is_user) return false;
   if (msg.extra?.isSmallSys) return false;
   if (msg.extra?.swipeable === false) return false;
   return true;
@@ -71,24 +71,82 @@ export function isSwipeableMessage(stCtx, mesId) {
 
 /**
  * 判断某楼层是否应由全局 Swipe 接管 UI 与点击：
- * - 历史 AI 楼层（末层 AI 仍走原生逻辑）
+ * - 历史 AI 楼层（未隐藏的末层 AI 仍走原生逻辑；被 /hide 隐藏的末层 AI 由全局 Swipe 接管）
  * - 任意用户楼层（含末层，因 ST 原生完全屏蔽用户消息的 Swipe 控件与交互）
  */
 export function isManagedSwipeMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
   if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
   if (isSwipeableUserMessage(stCtx, mesId)) return true;
-  return mesId < stCtx.chat.length - 1 && isSwipeableAiMessage(stCtx, mesId);
+  if (!isSwipeableAiMessage(stCtx, mesId)) return false;
+  if (mesId < stCtx.chat.length - 1) return true;
+  return Boolean(stCtx.chat[mesId]?.is_system);
 }
 
 /**
- * 判断某楼层是否为可操作的历史 AI 楼层（严格排除末层、用户消息、系统消息等）。
+ * 判断某楼层是否为可操作的历史 AI 楼层（严格排除末层、用户消息、系统小提示等）。
  * 开场白（mesId === 0）视作普通楼层一并纳入。
  */
 export function isHistoricalSwipeableMessage(stCtx, mesId) {
   if (!stCtx || !Array.isArray(stCtx.chat)) return false;
   if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length - 1) return false;
   return isSwipeableAiMessage(stCtx, mesId);
+}
+
+/**
+ * 收集 0..mesId 中被 /hide 隐藏（is_system === true 且非 isSmallSys）的楼层索引。
+ */
+function collectPrefixHidden(chat, mesId) {
+  const hidden = [];
+  const limit = Math.min(mesId, (chat?.length || 0) - 1);
+  for (let i = 0; i <= limit; i++) {
+    const m = chat[i];
+    if (m && m.is_system === true && !m.extra?.isSmallSys) {
+      hidden.push(i);
+    }
+  }
+  return hidden;
+}
+
+/**
+ * 离开原槽位时，将 0..mesId 的隐藏状态存入 prevInfo[PREFIX_HIDDEN_KEY]。
+ * 仅在当前前缀存在隐藏、或目标槽位带有 PREFIX_HIDDEN_KEY 时写入（含 []），避免污染无压缩的普通聊天。
+ */
+function stashPrefixHidden(chat, mesId, prevInfo, targetInfo = null) {
+  if (!prevInfo) return;
+  const hidden = collectPrefixHidden(chat, mesId);
+  const targetHasKey = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
+  if (hidden.length > 0 || targetHasKey) {
+    prevInfo[PREFIX_HIDDEN_KEY] = hidden;
+  } else {
+    delete prevInfo[PREFIX_HIDDEN_KEY];
+  }
+}
+
+/**
+ * 切入目标槽位时，若目标槽位记录了 PREFIX_HIDDEN_KEY，则恢复 0..mesId 的 is_system 状态并同步 DOM。
+ */
+function restorePrefixHidden(chat, mesId, targetInfo) {
+  if (!targetInfo || !Array.isArray(targetInfo[PREFIX_HIDDEN_KEY])) return false;
+  const hiddenSet = new Set(targetInfo[PREFIX_HIDDEN_KEY]);
+  delete targetInfo[PREFIX_HIDDEN_KEY];
+
+  let changed = false;
+  const limit = Math.min(mesId, (chat?.length || 0) - 1);
+  for (let i = 0; i <= limit; i++) {
+    const m = chat[i];
+    if (!m || m.extra?.isSmallSys) continue;
+    const wantHidden = hiddenSet.has(i);
+    if (Boolean(m.is_system) !== wantHidden) {
+      m.is_system = wantHidden;
+      const $m = $(`#chat > .mes[mesid="${i}"]`);
+      if ($m.length) {
+        $m.attr('is_system', String(wantHidden));
+      }
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /**
@@ -134,7 +192,10 @@ export function getLastMessageBranchTargetSwipeId(modCtx, mesId, direction) {
   }
 
   if (targetId < 0 || targetId >= total) return -1;
-  return getSwipeBranchCount(msg, targetId) > 0 ? targetId : -1;
+  const targetInfo = msg.swipe_info?.[targetId];
+  const hasBranch = getSwipeBranchCount(msg, targetId) > 0;
+  const hasPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
+  return hasBranch || hasPrefixHidden ? targetId : -1;
 }
 
 /**
@@ -391,9 +452,10 @@ export async function switchHistoricalSwipe(
       return false;
     }
 
-    // 1. 回写当前槽位，依赖模式下同时收起当前后续楼层到原槽位
+    // 1. 回写当前槽位，依赖模式下同时收起当前后续楼层与前缀隐藏状态到原槽位
     syncCurrentToSwipe(stCtx, msg);
     let branchChanged = false;
+    const targetInfo = msg.swipe_info[clampedTarget];
     if (dependencyMode) {
       const currentTail = stCtx.chat.splice(mesId + 1);
       const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
@@ -403,13 +465,14 @@ export async function switchHistoricalSwipe(
       } else {
         delete prevInfo[BRANCH_TAIL_KEY];
       }
+      stashPrefixHidden(stCtx.chat, mesId, prevInfo, targetInfo);
     }
 
-    // 2. 切到目标槽位，依赖模式下恢复目标槽位保存的后续楼层
+    // 2. 切到目标槽位，依赖模式下恢复目标槽位保存的后续楼层与前缀隐藏状态
     syncSwipeToMessage(msg, clampedTarget);
 
     if (dependencyMode) {
-      const targetInfo = msg.swipe_info[clampedTarget];
+      restorePrefixHidden(stCtx.chat, mesId, targetInfo);
       const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
       if (Array.isArray(savedTail) && savedTail.length > 0) {
         stCtx.chat.push(...structuredClone(savedTail));
@@ -494,20 +557,29 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
 
   const targetInfo = msg.swipe_info[curSwipeId];
   const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
-  if (!Array.isArray(savedTail) || savedTail.length === 0) return false;
+  const hasTail = Array.isArray(savedTail) && savedTail.length > 0;
+  const hasPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
+  if (!hasTail && !hasPrefixHidden) return false;
 
   const scrollAnchor = captureMessageScrollAnchor(mesId);
 
   isSwitching = true;
   try {
-    stCtx.chat.push(...structuredClone(savedTail));
-    delete targetInfo[BRANCH_TAIL_KEY];
+    if (hasPrefixHidden) {
+      restorePrefixHidden(stCtx.chat, mesId, targetInfo);
+    }
+    if (hasTail) {
+      stCtx.chat.push(...structuredClone(savedTail));
+      delete targetInfo[BRANCH_TAIL_KEY];
 
-    await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
-    // 末层原生 swipe 切回有后续楼层的分支时，强力锁定在当前楼层，防止原生动画或新楼层把视口带到底部
-    restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: true });
+      await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+      // 末层原生 swipe 切回有后续楼层的分支时，强力锁定在当前楼层，防止原生动画或新楼层把视口带到底部
+      restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: true });
+    }
     onAfterRestore?.();
-    modCtx.bus.emit('gs:branch:changed', { mesId });
+    if (hasTail) {
+      modCtx.bus.emit('gs:branch:changed', { mesId });
+    }
 
     try {
       await stCtx.saveChat();
@@ -585,6 +657,7 @@ export async function handleHistoricalSwipeClick(
       if (hasNativeBusyConflict(modCtx)) return;
       stashedTail = stCtx.chat.splice(mesId + 1);
       const curInfo = msg.swipe_info[cur] || (msg.swipe_info[cur] = {});
+      stashPrefixHidden(stCtx.chat, mesId, curInfo, null);
       if (stashedTail.length > 0) {
         curInfo[BRANCH_TAIL_KEY] = structuredClone(stashedTail);
         await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
@@ -606,6 +679,7 @@ export async function handleHistoricalSwipeClick(
       const curInfo = msg.swipe_info[cur];
       if (curInfo) {
         delete curInfo[BRANCH_TAIL_KEY];
+        delete curInfo[PREFIX_HIDDEN_KEY];
       }
       stCtx.chat.push(...stashedTail);
       await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
@@ -670,6 +744,7 @@ export async function revealBranchPath(
 
       // 中间祖先节点强制走依赖分支展开；最后一个目标节点遵循当前模式
       const shouldManageBranch = i < steps.length - 1 || dependencyMode;
+      const targetInfo = msg.swipe_info[swipeIndex];
       if (shouldManageBranch) {
         const currentTail = stCtx.chat.splice(mesId + 1);
         const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
@@ -679,12 +754,13 @@ export async function revealBranchPath(
         } else {
           delete prevInfo[BRANCH_TAIL_KEY];
         }
+        stashPrefixHidden(stCtx.chat, mesId, prevInfo, targetInfo);
       }
 
       syncSwipeToMessage(msg, swipeIndex);
 
       if (shouldManageBranch) {
-        const targetInfo = msg.swipe_info[swipeIndex];
+        restorePrefixHidden(stCtx.chat, mesId, targetInfo);
         const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
         if (Array.isArray(savedTail) && savedTail.length > 0) {
           stCtx.chat.push(...structuredClone(savedTail));
@@ -795,7 +871,7 @@ export async function saveEditedMessageAsNewSwipe(
     // 1. 回写编辑前的原版本与元数据到原槽位
     syncCurrentToSwipe(stCtx, msg);
 
-    // 2. 依赖分支模式下，将原后续楼层收进原槽位
+    // 2. 依赖分支模式下，将原后续楼层与前缀隐藏状态收进原槽位
     let branchChanged = false;
     if (dependencyMode) {
       const currentTail = stCtx.chat.splice(mesId + 1);
@@ -806,6 +882,7 @@ export async function saveEditedMessageAsNewSwipe(
       } else {
         delete prevInfo[BRANCH_TAIL_KEY];
       }
+      stashPrefixHidden(stCtx.chat, mesId, prevInfo, null);
     }
 
     // 3. 在末尾创建新 Swipe 槽位并指向它，交由原生 .mes_edit_done 写入编辑后文本
