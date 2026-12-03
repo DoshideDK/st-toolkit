@@ -28,7 +28,7 @@ function scrollMesIntoViewFallback(mesId) {
  */
 async function fallbackSwitchVisibleSwipe(ctx, mesId, swipeIndex) {
   const msg = ctx.chat?.[mesId];
-  if (!msg || msg.is_user || msg.is_system) return false;
+  if (!msg || msg.is_user || msg.extra?.isSmallSys) return false;
   st.ensureMessageSwipesInitialized(msg);
   if (swipeIndex < 0 || swipeIndex >= msg.swipes.length) return false;
 

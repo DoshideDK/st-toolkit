@@ -651,8 +651,9 @@ export async function handleHistoricalSwipeClick(
     // 新建前先把当前槽位的潜在修改同步回 swipe_info
     syncCurrentToSwipe(stCtx, msg);
 
-    // 依赖分支模式下：先将当前后续楼层收进当前 Swipe，再在干净的新 Swipe 分支上后台生成
+    // 依赖分支模式下：先将当前后续楼层与前缀隐藏状态收进当前 Swipe，再在干净的新 Swipe 分支上后台生成
     let stashedTail = null;
+    const wasSelfHidden = Boolean(msg.is_system && !msg.extra?.isSmallSys);
     if (isDependencyMode(modCtx)) {
       if (hasNativeBusyConflict(modCtx)) return;
       stashedTail = stCtx.chat.splice(mesId + 1);
@@ -664,6 +665,10 @@ export async function handleHistoricalSwipeClick(
       } else {
         delete curInfo[BRANCH_TAIL_KEY];
       }
+      if (wasSelfHidden) {
+        msg.is_system = false;
+        $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'false');
+      }
     }
 
     const taskId = await bg.submitSwipe(mesId, { allowNonLastSwipe: true });
@@ -674,16 +679,24 @@ export async function handleHistoricalSwipeClick(
       } else {
         onAfterSwitch?.(mesId);
       }
-    } else if (stashedTail && stashedTail.length > 0) {
-      // 启动失败时还原刚刚收起的后续楼层
+    } else {
+      // 启动失败时还原隐藏状态与刚刚收起的后续楼层
       const curInfo = msg.swipe_info[cur];
+      if (wasSelfHidden) {
+        msg.is_system = true;
+        $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'true');
+      }
       if (curInfo) {
-        delete curInfo[BRANCH_TAIL_KEY];
         delete curInfo[PREFIX_HIDDEN_KEY];
       }
-      stCtx.chat.push(...stashedTail);
-      await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
-      onAfterBranchChange?.();
+      if (stashedTail && stashedTail.length > 0) {
+        if (curInfo) {
+          delete curInfo[BRANCH_TAIL_KEY];
+        }
+        stCtx.chat.push(...stashedTail);
+        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+        onAfterBranchChange?.();
+      }
     }
     return;
   }

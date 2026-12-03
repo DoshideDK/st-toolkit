@@ -14,7 +14,6 @@ import {
   handleNativeSwipeRestore,
   isManagedSwipeMessage,
   isSwipeableMessage,
-  isSwipeableUserMessage,
   revealBranchPath,
   saveEditedMessageAsNewSwipe,
   scrollToMessage,
@@ -140,10 +139,10 @@ function bindHistoricalSwipeClicks(modCtx) {
       if (!Number.isInteger(mesId)) return;
 
       const stCtx = modCtx.st.getContext();
-      const isUserMes = isSwipeableUserMessage(stCtx, mesId);
 
-      // 末层 AI 仅在切往带有后续分支的 Swipe 时接管，其余放行给 ST 原生；末层用户消息始终由本模块接管
-      if (mesEl.classList.contains('last_mes') && !isUserMes) {
+      // 未被全局 Swipe 接管的末层 AI 仅在切往带有后续分支/隐藏状态的 Swipe 时接管，其余放行给 ST 原生；
+      // 其余受管楼层（历史 AI、被隐藏末层 AI、任意用户消息）始终由本模块接管
+      if (mesEl.classList.contains('last_mes') && !isManagedSwipeMessage(stCtx, mesId)) {
         const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, mesId, direction);
         if (branchTargetId === -1) return;
 
@@ -285,8 +284,8 @@ function bindHoverKeyboardSwipe(modCtx) {
       return;
     }
 
-    // 2. 鼠标不在消息内且末层是用户消息 -> 接管末层用户消息
-    if (hoveredMesId === -1 && isSwipeableUserMessage(stCtx, lastMesId)) {
+    // 2. 鼠标不在消息内且末层为受管楼层（用户消息或被隐藏的末层 AI）-> 接管末层
+    if (hoveredMesId === -1 && isManagedSwipeMessage(stCtx, lastMesId)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       handleHistoricalSwipeClick(modCtx, lastMesId, direction, {
@@ -400,9 +399,9 @@ function bindTouchSwipe(modCtx) {
       }
     }
 
-    // 3. 末层 AI 或 #sheld 空白处 -> 若末层为带分支的目标 Swipe，无动画接管；否则交由 ST 原生处理
+    // 3. 末层 AI 或 #sheld 空白处 -> 若末层为受管楼层（用户消息或被隐藏 AI）直接接管；否则仅在目标含分支时接管
     const lastMesId = stCtx.chat.length - 1;
-    if (!mesEl && isSwipeableUserMessage(stCtx, lastMesId)) {
+    if (!mesEl && isManagedSwipeMessage(stCtx, lastMesId)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       handleHistoricalSwipeClick(modCtx, lastMesId, direction, {
@@ -537,6 +536,28 @@ export default {
     ctx.onCleanup(bindHoverKeyboardSwipe(ctx));
     ctx.onCleanup(bindTouchSwipe(ctx));
     ctx.onCleanup(observeHistoricalSwipePicker(ctx));
+
+    // 监听楼层 is_system 属性变化（如点小眼睛隐藏/取消隐藏、/hide、/unhide），即时刷新 Swipe 控件
+    const chatEl = document.getElementById('chat');
+    if (chatEl) {
+      const hiddenObserver = new MutationObserver(mutations => {
+        for (const m of mutations) {
+          if (m.type === 'attributes' && m.attributeName === 'is_system' && m.target instanceof Element) {
+            const mesId = Number(m.target.getAttribute('mesid'));
+            if (Number.isInteger(mesId)) {
+              refreshMessageSwipeUI(ctx, mesId, $(m.target));
+            }
+          }
+        }
+      });
+      hiddenObserver.observe(chatEl, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['is_system'],
+      });
+      ctx.onCleanup(() => hiddenObserver.disconnect());
+    }
+
     ctx.onCleanup(() => {
       cleanupAllUI();
       activeCtx = null;

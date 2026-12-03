@@ -138,7 +138,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
   } else if (mode === 'swipe') {
     if (allowNonLastSwipe && Number.isInteger(mesId) && mesId >= 0 && mesId < chatArr.length) {
       const targetMsg = chatArr[mesId];
-      if (!targetMsg || targetMsg.is_user || targetMsg.is_system) return null;
+      if (!targetMsg || targetMsg.is_user || targetMsg.extra?.isSmallSys) return null;
       if (mesId === 0 && !ctx.chatMetadata?.tainted) return null;
     } else {
       const latestMesId = getInterceptableLastSwipeMesId();
@@ -243,7 +243,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
     rerenderMessageInPlace(ctx, targetMesId, msg, { scroll: true });
   } else if (mode === 'swipe') {
     const msg = chatArr[mesId];
-    if (!msg || msg.is_user || msg.is_system) return null;
+    if (!msg || msg.is_user || msg.extra?.isSmallSys) return null;
     st.ensureMessageSwipesInitialized(msg);
 
     const newSwipeIndex = msg.swipes.length;
