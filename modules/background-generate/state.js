@@ -1,24 +1,20 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { DEFAULT_CAPSULE_CONFIG, ensureCapsuleConfig } from '../../shared/floating-capsule.js';
 import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
 export const MAX_RECENT_TASKS = 50;
 
+export const CAPSULE_EXTRA_DEFAULTS = Object.freeze({
+  activeLimit: 5,
+  recentLimit: 5,
+});
+
 export const CAPSULE_DEFAULT_SETTINGS = Object.freeze({
-  desktop: Object.freeze({
-    defaultState: 'collapsed', // 'disabled' | 'collapsed' | 'expanded'
-    activeLimit: 5,
-    recentLimit: 5,
-    onBlur: 'expanded', // 'collapsed' | 'expanded'
-  }),
-  mobile: Object.freeze({
-    defaultState: 'collapsed',
-    activeLimit: 5,
-    recentLimit: 5,
-    onBlur: 'collapsed',
-  }),
+  desktop: Object.freeze({ ...DEFAULT_CAPSULE_CONFIG.desktop, ...CAPSULE_EXTRA_DEFAULTS }),
+  mobile: Object.freeze({ ...DEFAULT_CAPSULE_CONFIG.mobile, ...CAPSULE_EXTRA_DEFAULTS }),
 });
 
 function normalizeLimit(val, fallback = 5) {
@@ -27,30 +23,19 @@ function normalizeLimit(val, fallback = 5) {
   return Math.min(50, Math.max(1, n));
 }
 
-function normalizeProfile(raw, fallback) {
+export function normalizeCapsuleExtra(raw, fallback = CAPSULE_EXTRA_DEFAULTS) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const defaultState =
-    src.defaultState === 'disabled' || src.defaultState === 'collapsed' || src.defaultState === 'expanded'
-      ? src.defaultState
-      : fallback.defaultState;
-  const onBlur =
-    src.onBlur === 'collapsed' || src.onBlur === 'expanded' ? src.onBlur : fallback.onBlur;
   return {
-    defaultState,
-    activeLimit: normalizeLimit(src.activeLimit, fallback.activeLimit),
-    recentLimit: normalizeLimit(src.recentLimit, fallback.recentLimit),
-    onBlur,
+    activeLimit: normalizeLimit(src.activeLimit, fallback.activeLimit ?? 5),
+    recentLimit: normalizeLimit(src.recentLimit, fallback.recentLimit ?? 5),
   };
 }
 
 export function ensureCapsuleSettings(settings) {
-  const root = settings && typeof settings === 'object' ? settings : {};
-  if (!root.capsule || typeof root.capsule !== 'object') {
-    root.capsule = {};
-  }
-  root.capsule.desktop = normalizeProfile(root.capsule.desktop, CAPSULE_DEFAULT_SETTINGS.desktop);
-  root.capsule.mobile = normalizeProfile(root.capsule.mobile, CAPSULE_DEFAULT_SETTINGS.mobile);
-  return root.capsule;
+  return ensureCapsuleConfig(settings, {
+    extraDefaults: CAPSULE_EXTRA_DEFAULTS,
+    normalizeExtra: normalizeCapsuleExtra,
+  });
 }
 
 /** 活跃后台任务表: Map<generationId, Task> */

@@ -1,0 +1,208 @@
+/* ==================== 跨模块共享悬浮胶囊与浮层面板 ==================== */
+
+/* 桌面端右下角胶囊槽位（多模块共存时自动竖向堆叠） */
+#stk_capsule_dock_desktop {
+  position: fixed;
+  right: 14px;
+  bottom: 72px;
+  z-index: 9990;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  gap: 6px;
+  font-family: inherit;
+  pointer-events: none;
+}
+
+/* 移动端嵌入式胶囊槽位（位于 #send_form 顶部最右侧，独立于 #qr--bar） */
+#stk_capsule_dock_mobile {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  order: 2;
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 4px 2px 2px;
+  font-family: inherit;
+}
+
+.stk-cap-pill.is-hidden {
+  display: none !important;
+}
+
+.stk-cap-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+  background: var(--SmartThemeBlurTintColor, rgba(22, 22, 28, 0.88));
+  color: var(--SmartThemeBodyColor, #eee);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  user-select: none;
+  opacity: 0.68;
+  transition: opacity 0.18s ease, filter 0.18s ease, border-color 0.18s ease;
+}
+
+.stk-cap-pill.is-active,
+.stk-cap-pill.is-unread,
+.stk-cap-pill:hover {
+  opacity: 1;
+}
+
+.stk-cap-pill:hover {
+  filter: brightness(1.12);
+}
+
+.stk-cap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.42);
+  flex-shrink: 0;
+}
+
+.stk-cap-pill.is-active .stk-cap-dot {
+  background: #4cd964;
+  animation: stkCapPulse 1.4s infinite ease-in-out;
+}
+
+.stk-cap-pill.is-unread:not(.is-active) .stk-cap-dot {
+  background: #4a90e2;
+}
+
+@keyframes stkCapPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+/* 独立顶层浮层面板（直接挂在 document.body，移动端由 JS 计算显式 left/top/width） */
+.stk-cap-panel {
+  position: fixed;
+  z-index: 2147482000;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
+  background: var(--SmartThemeBlurTintColor, #1a1a22);
+  color: var(--SmartThemeBodyColor, #eee);
+  font-family: inherit;
+  font-size: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.stk-cap-panel.is-open {
+  display: flex;
+}
+
+.stk-cap-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.stk-cap-panel-title-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stk-cap-panel-ver {
+  font-size: 10px;
+  font-weight: 400;
+  opacity: 0.55;
+  font-family: monospace;
+}
+
+.stk-cap-panel-actions,
+.stk-cap-panel-extra-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.stk-cap-panel-close {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.stk-cap-panel-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stk-cap-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* 移动端适配（与 SillyTavern 1000px 断点一致） */
+@media screen and (max-width: 1000px) {
+  #stk_capsule_dock_desktop {
+    display: none;
+  }
+
+  #stk_capsule_dock_mobile:has(> .stk-cap-pill:not(.is-hidden)) {
+    display: inline-flex;
+  }
+
+  #stk_capsule_dock_mobile .stk-cap-pill {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    gap: 5px;
+    box-shadow: none;
+  }
+
+  #stk_capsule_dock_mobile .stk-cap-dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  #send_form:has(> #stk_capsule_dock_mobile > .stk-cap-pill:not(.is-hidden)) > #qr--bar {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  #send_form:has(> #stk_capsule_dock_mobile > .stk-cap-pill:not(.is-hidden)) > #qr--bar.popoutVisible {
+    padding-right: 0;
+  }
+}
