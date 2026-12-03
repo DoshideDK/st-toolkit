@@ -441,6 +441,22 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
   attachSwipePickerSearch(dlg, modCtx, mesId);
   attachSwipePickerBranchBadges(dlg, modCtx, mesId);
 
+  // 关闭弹窗后清理浏览器自动还原到 1/n 计数或箭头上的焦点，避免视觉残留（白框 / 高亮 / hover 常驻）
+  dlg.addEventListener(
+    'close',
+    () => {
+      const blurSwipeControl = () => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.closest('#chat .mes :is(.swipes-counter, .swipe_left, .swipe_right)')) {
+          active.blur();
+        }
+      };
+      blurSwipeControl();
+      window.requestAnimationFrame(blurSwipeControl);
+    },
+    { once: true },
+  );
+
   // 1.5 修正上下方向键导航：下选下一个、上选上一个（覆盖原生 input[type="number"] 反向增减），且跳过被搜索隐藏的项
   dlg.addEventListener(
     'keydown',

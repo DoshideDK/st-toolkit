@@ -61,6 +61,14 @@ body.stk-gs-enabled #chat .mes.stk-gs-eligible :is(.swipe_left, .swipe_right, .s
   opacity: 0.9 !important;
 }
 
+/* 消除点击/关闭弹窗后焦点的白框与移动端点击高亮残留 */
+body.stk-gs-enabled #chat .mes :is(.swipe_left, .swipe_right, .swipes-counter),
+body.stk-gs-enabled #chat .mes :is(.swipe_left, .swipe_right, .swipes-counter):is(:focus, :focus-visible, :active) {
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* ==================== 右侧合并 < 1/n > 控件 + 超长楼层粘性跟随 ==================== */
 /* 保持 ST 原生按钮样式不变，仅合并到右侧横排并支持超长楼层粘性贴底 */
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock {
