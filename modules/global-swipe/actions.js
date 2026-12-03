@@ -470,13 +470,16 @@ export async function switchHistoricalSwipe(
     }
     syncAuxiliaryMessageDOM(mesId, msg);
 
-    // 4. 若后续楼层发生变化，增量重渲染 mesId 之后的 DOM
+    // 4. 若后续楼层发生变化，增量重渲染 mesId 之后的 DOM；
+    //    若仍是未隐藏末层 AI 且无后续楼层变动，同步调用原生 refreshSwipeUI 刷新末层计数与左右箭头状态
     if (branchChanged) {
       try {
         await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
       } catch (err) {
         console.warn(LOG, `重渲染楼层 #${mesId} 后续分支失败:`, err);
       }
+    } else if (mesId === stCtx.chat.length - 1 && !msg.is_user && !msg.is_system) {
+      st.refreshSwipeUI(stCtx, mesId);
     }
 
     // 4.5 锁定视口停留在当前切换的楼层，不因下方恢复新楼层而跳到底部
