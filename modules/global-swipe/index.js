@@ -182,6 +182,21 @@ function bindHistoricalSwipeClicks(modCtx) {
     openUserSwipePicker(modCtx, mesId);
   });
 
+  // 移动端（含 iOS）适配：ST 原生在 isMobile() 下对 AI 消息的 1/n 计数仅绑定长按，这里补充单击直开 Swipe Picker
+  $doc.on(`click${EVENT_NS}`, '#chat .mes:not([is_user="true"]) .swipes-counter.swipe-picker-enabled', function (e) {
+    const stCtx = modCtx.st.getContext();
+    if (!stCtx?.isMobile?.()) return;
+
+    const mesEl = this.closest('.mes');
+    if (!mesEl) return;
+    const pickerBtn = mesEl.querySelector('.mes_swipe_picker');
+    if (!pickerBtn) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    $(pickerBtn).trigger('click');
+  });
+
   // 编辑栏「保存为新 Swipe」按钮点击（支持用户消息与 AI 消息）
   const onSaveAsSwipe = function (e) {
     const mesEl = this.closest('.mes');

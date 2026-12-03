@@ -89,6 +89,7 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   bottom: auto;
   display: flex;
   flex: 0 0 auto;
+  touch-action: manipulation;
 }
 
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipes-counter {
@@ -99,6 +100,7 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   margin-bottom: 0;
   align-items: center;
   white-space: nowrap;
+  touch-action: manipulation;
 }
 
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_right {
@@ -106,6 +108,7 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   position: static;
   right: auto;
   flex: 0 0 auto;
+  touch-action: manipulation;
 }
 
 /* 后台生成点击跳转目标楼层时的短暂高亮反馈 */
