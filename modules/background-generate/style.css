@@ -32,7 +32,7 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   display: none !important;
 }
 
-/* 后台任务悬浮胶囊（常驻可见；空闲时低存在感，有任务或未读完成时高亮） */
+/* 后台任务悬浮胶囊（桌面端右下角常驻；移动端收纳在 #send_form 顶部最右侧，独立于 QR 栏） */
 #bg_gen_capsule {
   position: fixed;
   right: 14px;
@@ -46,7 +46,24 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   pointer-events: none;
 }
 
-#bg_gen_capsule .bg-pill {
+#bg_gen_capsule.bg-hidden,
+#bg_gen_capsule_mobile.bg-hidden {
+  display: none !important;
+}
+
+#bg_gen_capsule_mobile {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  order: 2;
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 4px 2px 2px;
+  font-family: inherit;
+}
+
+#bg_gen_capsule .bg-pill,
+#bg_gen_capsule_mobile .bg-pill {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
@@ -59,6 +76,7 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   color: var(--SmartThemeBodyColor, #eee);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
   backdrop-filter: blur(8px);
@@ -69,15 +87,20 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
 
 #bg_gen_capsule.bg-active .bg-pill,
 #bg_gen_capsule.bg-has-unread .bg-pill,
-#bg_gen_capsule .bg-pill:hover {
+#bg_gen_capsule .bg-pill:hover,
+#bg_gen_capsule_mobile.bg-active .bg-pill,
+#bg_gen_capsule_mobile.bg-has-unread .bg-pill,
+#bg_gen_capsule_mobile .bg-pill:hover {
   opacity: 1;
 }
 
-#bg_gen_capsule .bg-pill:hover {
+#bg_gen_capsule .bg-pill:hover,
+#bg_gen_capsule_mobile .bg-pill:hover {
   filter: brightness(1.12);
 }
 
-#bg_gen_capsule .bg-dot {
+#bg_gen_capsule .bg-dot,
+#bg_gen_capsule_mobile .bg-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -85,12 +108,14 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   flex-shrink: 0;
 }
 
-#bg_gen_capsule.bg-active .bg-dot {
+#bg_gen_capsule.bg-active .bg-dot,
+#bg_gen_capsule_mobile.bg-active .bg-dot {
   background: #4cd964;
   animation: bgGenPulse 1.4s infinite ease-in-out;
 }
 
-#bg_gen_capsule.bg-has-unread:not(.bg-active) .bg-dot {
+#bg_gen_capsule.bg-has-unread:not(.bg-active) .bg-dot,
+#bg_gen_capsule_mobile.bg-has-unread:not(.bg-active) .bg-dot {
   background: #4a90e2;
 }
 
@@ -100,25 +125,48 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
 }
 
 #bg_gen_panel {
-  pointer-events: auto;
-  width: 292px;
-  max-height: 320px;
+  position: fixed;
+  z-index: 2147482000;
   display: none;
   flex-direction: column;
   gap: 6px;
-  padding: 8px;
+  padding: 10px;
   border-radius: 10px;
-  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
-  background: var(--SmartThemeBlurTintColor, rgba(20, 20, 26, 0.94));
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
+  background: var(--SmartThemeBlurTintColor, #1a1a22);
   color: var(--SmartThemeBodyColor, #eee);
+  font-family: inherit;
   font-size: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(10px);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
   box-sizing: border-box;
+  overflow: hidden;
 }
 
 #bg_gen_panel.bg-open {
   display: flex;
+}
+
+#bg_gen_panel .bg-panel-close {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+#bg_gen_panel .bg-panel-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 #bg_gen_panel .bg-panel-head {
@@ -128,6 +176,16 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   padding-bottom: 4px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   font-weight: 600;
+  flex-shrink: 0;
+}
+
+#bg_gen_panel .bg-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
 #bg_gen_panel .bg-panel-title {
@@ -212,18 +270,25 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  overflow-y: auto;
-  min-height: 0;
-}
-
-#bg_gen_panel .bg-active-list {
   flex-shrink: 0;
-  max-height: 180px;
 }
 
-#bg_gen_panel .bg-recent-list {
-  flex: 1 1 auto;
-  max-height: 150px;
+#bg_gen_panel .bg-more-toggle {
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  opacity: 0.72;
+  cursor: pointer;
+  user-select: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+#bg_gen_panel .bg-more-toggle:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 #bg_gen_panel .bg-task-item {
@@ -306,4 +371,38 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
 #bg_gen_panel .bg-task-stop:hover {
   opacity: 1;
   background: rgba(226, 85, 85, 0.18);
+}
+
+/* 移动端适配（与 SillyTavern 1000px 断点一致） */
+@media screen and (max-width: 1000px) {
+  #bg_gen_capsule {
+    display: none;
+  }
+
+  #bg_gen_capsule_mobile {
+    display: inline-flex;
+  }
+
+  #bg_gen_capsule_mobile .bg-pill {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    gap: 5px;
+    box-shadow: none;
+  }
+
+  #bg_gen_capsule_mobile .bg-dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  #send_form:has(> #bg_gen_capsule_mobile:not(.bg-hidden)) > #qr--bar {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  #send_form:has(> #bg_gen_capsule_mobile:not(.bg-hidden)) > #qr--bar.popoutVisible {
+    padding-right: 0;
+  }
 }

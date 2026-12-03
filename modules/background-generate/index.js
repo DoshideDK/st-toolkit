@@ -5,10 +5,13 @@
  * 2. 支持并发刷 Swipe、自由切分支/切角色卡，后台静默合并落盘并弹窗直达。
  * 3. 对其他模块（如 global-swipe / message-queue / ios-keep-alive）暴露 service 与 bus 事件。
  */
+import { CSS_PREFIX } from '../../core/meta.js';
 import { st } from '../../core/st-bridge.js';
 import {
+  CAPSULE_DEFAULT_SETTINGS,
   LOG,
   clearGlobalBridge,
+  ensureCapsuleSettings,
   getActiveTasks,
   getActiveLiveBranchTask,
   getActiveTasksByMesId,
@@ -32,7 +35,7 @@ import {
   stopTasksForChat,
 } from './runner.js';
 import { installInterceptors, shouldInterceptSend } from './intercept.js';
-import { mountUI, renderCapsule } from './ui.js';
+import { applyCapsuleSettings, isMobileViewport, mountUI, renderCapsule } from './ui.js';
 
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
 
@@ -72,14 +75,127 @@ export default {
   description: '单角色卡后台非阻塞发送、重生成与并发刷 Swipe，支持随时切分支/切角色卡并自动落盘。',
   defaultSettings: {
     enabled: true,
+    capsule: {
+      desktop: { ...CAPSULE_DEFAULT_SETTINGS.desktop },
+      mobile: { ...CAPSULE_DEFAULT_SETTINGS.mobile },
+    },
   },
   service,
 
-  enable({ bus: modBus, getService, loadStyle, onCleanup }) {
+  renderSettings(container, ctx) {
+    const P = CSS_PREFIX;
+    const capsuleCfg = ensureCapsuleSettings(ctx.settings);
+    const currentDevice = isMobileViewport() ? 'mobile' : 'desktop';
+    let editingDevice = currentDevice;
+
+    const renderForm = () => {
+      const profile = capsuleCfg[editingDevice];
+      const segBtn = (group, value, label, currentVal) =>
+        `<button type="button" class="${P}-seg-btn${currentVal === value ? ' is-active' : ''}" data-bg-group="${group}" data-bg-val="${value}">${label}</button>`;
+
+      container.innerHTML = `
+        <div class="${P}-form">
+          <div class="${P}-seg is-full" role="tablist" aria-label="胶囊端切换">
+            <button type="button" class="${P}-seg-btn${editingDevice === 'desktop' ? ' is-active' : ''}" data-bg-tab="desktop">
+              ${currentDevice === 'desktop' ? `<span class="${P}-seg-dot" title="当前设备"></span>` : ''}
+              <span>PC 端</span>
+            </button>
+            <button type="button" class="${P}-seg-btn${editingDevice === 'mobile' ? ' is-active' : ''}" data-bg-tab="mobile">
+              ${currentDevice === 'mobile' ? `<span class="${P}-seg-dot" title="当前设备"></span>` : ''}
+              <span>移动端</span>
+            </button>
+          </div>
+          <div class="${P}-inline-row">
+            <span class="${P}-inline-label">默认形态</span>
+            <div class="${P}-seg">
+              ${segBtn('defaultState', 'disabled', '不启用', profile.defaultState)}
+              ${segBtn('defaultState', 'collapsed', '收纳', profile.defaultState)}
+              ${segBtn('defaultState', 'expanded', '展开', profile.defaultState)}
+            </div>
+          </div>
+          <div class="${P}-inline-row">
+            <span class="${P}-inline-label">展开条数</span>
+            <div class="${P}-num-pair">
+              <label class="${P}-num-chip">
+                <span>进行中</span>
+                <input type="number" class="${P}-num-input" data-bg-limit="activeLimit" min="1" max="50" step="1" value="${profile.activeLimit}" />
+              </label>
+              <label class="${P}-num-chip">
+                <span>历史</span>
+                <input type="number" class="${P}-num-input" data-bg-limit="recentLimit" min="1" max="50" step="1" value="${profile.recentLimit}" />
+              </label>
+            </div>
+          </div>
+          <div class="${P}-inline-row">
+            <span class="${P}-inline-label">失焦时</span>
+            <div class="${P}-seg">
+              ${segBtn('onBlur', 'collapsed', '收纳', profile.onBlur)}
+              ${segBtn('onBlur', 'expanded', '展开', profile.onBlur)}
+            </div>
+          </div>
+        </div>
+      `;
+
+      const syncLiveUI = resetPanelState => {
+        if (!runtime.destroyed && runtime.settings) {
+          const liveDevice = isMobileViewport() ? 'mobile' : 'desktop';
+          if (liveDevice === editingDevice) {
+            applyCapsuleSettings({ resetPanelState });
+          }
+        }
+      };
+
+      container.querySelectorAll('[data-bg-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const next = btn.getAttribute('data-bg-tab');
+          if (next === 'desktop' || next === 'mobile') {
+            editingDevice = next;
+            renderForm();
+          }
+        });
+      });
+
+      container.querySelectorAll('[data-bg-group]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const group = btn.getAttribute('data-bg-group');
+          const val = btn.getAttribute('data-bg-val');
+          if (!group || !val) return;
+          capsuleCfg[editingDevice][group] = val;
+          ctx.saveSettings();
+          renderForm();
+          syncLiveUI(group === 'defaultState');
+        });
+      });
+
+      container.querySelectorAll('[data-bg-limit]').forEach(input => {
+        const applyValue = () => {
+          const field = input.getAttribute('data-bg-limit');
+          const parsed = Number.parseInt(input.value, 10);
+          const clamped = Number.isFinite(parsed) ? Math.min(50, Math.max(1, parsed)) : 5;
+          input.value = String(clamped);
+          if (capsuleCfg[editingDevice][field] !== clamped) {
+            capsuleCfg[editingDevice][field] = clamped;
+            ctx.saveSettings();
+            syncLiveUI(false);
+          }
+        };
+        input.addEventListener('change', applyValue);
+        input.addEventListener('blur', applyValue);
+      });
+    };
+
+    renderForm();
+  },
+
+  enable({ bus: modBus, settings, getService, loadStyle, onCleanup }) {
     runtime.destroyed = false;
     runtime.getService = getService;
+    ensureCapsuleSettings(settings);
+    runtime.settings = settings;
     onCleanup(() => {
       runtime.getService = null;
+      runtime.settings = null;
     });
     loadStyle(STYLE_URL);
 

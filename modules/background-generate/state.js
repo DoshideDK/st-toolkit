@@ -4,7 +4,54 @@ import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../share
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
-export const MAX_RECENT_TASKS = 8;
+export const MAX_RECENT_TASKS = 50;
+
+export const CAPSULE_DEFAULT_SETTINGS = Object.freeze({
+  desktop: Object.freeze({
+    defaultState: 'collapsed', // 'disabled' | 'collapsed' | 'expanded'
+    activeLimit: 5,
+    recentLimit: 5,
+    onBlur: 'expanded', // 'collapsed' | 'expanded'
+  }),
+  mobile: Object.freeze({
+    defaultState: 'collapsed',
+    activeLimit: 5,
+    recentLimit: 5,
+    onBlur: 'collapsed',
+  }),
+});
+
+function normalizeLimit(val, fallback = 5) {
+  const n = Number.parseInt(val, 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(50, Math.max(1, n));
+}
+
+function normalizeProfile(raw, fallback) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const defaultState =
+    src.defaultState === 'disabled' || src.defaultState === 'collapsed' || src.defaultState === 'expanded'
+      ? src.defaultState
+      : fallback.defaultState;
+  const onBlur =
+    src.onBlur === 'collapsed' || src.onBlur === 'expanded' ? src.onBlur : fallback.onBlur;
+  return {
+    defaultState,
+    activeLimit: normalizeLimit(src.activeLimit, fallback.activeLimit),
+    recentLimit: normalizeLimit(src.recentLimit, fallback.recentLimit),
+    onBlur,
+  };
+}
+
+export function ensureCapsuleSettings(settings) {
+  const root = settings && typeof settings === 'object' ? settings : {};
+  if (!root.capsule || typeof root.capsule !== 'object') {
+    root.capsule = {};
+  }
+  root.capsule.desktop = normalizeProfile(root.capsule.desktop, CAPSULE_DEFAULT_SETTINGS.desktop);
+  root.capsule.mobile = normalizeProfile(root.capsule.mobile, CAPSULE_DEFAULT_SETTINGS.mobile);
+  return root.capsule;
+}
 
 /** 活跃后台任务表: Map<generationId, Task> */
 export const tasks = new Map();
@@ -25,6 +72,7 @@ export const runtime = {
   destroyed: false,
   ignoreSyntheticSwipeRightUntil: 0,
   getService: null,
+  settings: null,
 };
 
 export function isPreppingPrompt() {
