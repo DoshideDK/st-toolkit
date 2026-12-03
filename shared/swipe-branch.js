@@ -15,6 +15,36 @@ export const PREFIX_HIDDEN_KEY = `${CSS_PREFIX}_prefix_hidden`;
 export const TASK_TRACK_KEY = `${CSS_PREFIX}_bg_task_id`;
 
 /**
+ * 收集 0..mesId 中被 /hide 隐藏（is_system === true 且非 isSmallSys）的楼层索引数组。
+ */
+export function collectPrefixHidden(chat, mesId) {
+  const hidden = [];
+  if (!Array.isArray(chat)) return hidden;
+  const limit = Math.min(mesId, chat.length - 1);
+  for (let i = 0; i <= limit; i++) {
+    const m = chat[i];
+    if (m && m.is_system === true && !m.extra?.isSmallSys) {
+      hidden.push(i);
+    }
+  }
+  return hidden;
+}
+
+/**
+ * 将当前 0..mesId 的隐藏楼层索引快照写入目标 swipeInfo（无隐藏时清除该键，缺省即代表全可见）。
+ */
+export function savePrefixHiddenSnapshot(chat, mesId, swipeInfo) {
+  if (!swipeInfo) return [];
+  const hidden = collectPrefixHidden(chat, mesId);
+  if (hidden.length > 0) {
+    swipeInfo[PREFIX_HIDDEN_KEY] = hidden;
+  } else {
+    delete swipeInfo[PREFIX_HIDDEN_KEY];
+  }
+  return hidden;
+}
+
+/**
  * 判断某条消息的任意 swipe_info 槽位上是否挂有指定任务 ID。
  */
 export function hasTaskOnMessage(msg, taskId) {

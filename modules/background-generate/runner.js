@@ -2,10 +2,12 @@ import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
 import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import {
+  PREFIX_HIDDEN_KEY,
   TASK_TRACK_KEY,
   clearTaskTrack,
   findMessageByTaskId,
   locateBranchEndpoint,
+  savePrefixHiddenSnapshot,
 } from '../../shared/swipe-branch.js';
 import {
   LOG,
@@ -245,6 +247,13 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
     const msg = chatArr[mesId];
     if (!msg || msg.is_user || msg.extra?.isSmallSys) return null;
     st.ensureMessageSwipesInitialized(msg);
+
+    // 仅当原槽位尚未由 global-swipe 预先快照时，补齐当前前缀隐藏态快照
+    const prevSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+    const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = { extra: {} });
+    if (!Array.isArray(prevInfo[PREFIX_HIDDEN_KEY])) {
+      savePrefixHiddenSnapshot(chatArr, mesId, prevInfo);
+    }
 
     const newSwipeIndex = msg.swipes.length;
     const sendDate = ctx.humanizedDateTime();

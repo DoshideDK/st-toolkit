@@ -8,6 +8,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
 import {
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
@@ -144,7 +145,19 @@ function bindHistoricalSwipeClicks(modCtx) {
       // 其余受管楼层（历史 AI、被隐藏末层 AI、任意用户消息）始终由本模块接管
       if (mesEl.classList.contains('last_mes') && !isManagedSwipeMessage(stCtx, mesId)) {
         const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, mesId, direction);
-        if (branchTargetId === -1) return;
+        if (branchTargetId === -1) {
+          // 放行原生末层新建 Swipe 前，先为原槽位快照当前前缀隐藏状态
+          if (direction === 'right') {
+            const curMsg = stCtx.chat?.[mesId];
+            if (curMsg) {
+              modCtx.st.ensureMessageSwipesInitialized(curMsg);
+              const curId = typeof curMsg.swipe_id === 'number' ? curMsg.swipe_id : 0;
+              const curInfo = curMsg.swipe_info?.[curId] || (curMsg.swipe_info[curId] = { extra: {} });
+              savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
+            }
+          }
+          return;
+        }
 
         e.preventDefault();
         e.stopImmediatePropagation();
