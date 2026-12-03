@@ -71,6 +71,12 @@ body.stk-gs-enabled #chat .mes :is(.swipe_left, .swipe_right, .swipes-counter):i
 
 /* ==================== 右侧合并 < 1/n > 控件 + 超长楼层粘性跟随 ==================== */
 /* 保持 ST 原生按钮样式不变，仅合并到右侧横排并支持超长楼层粘性贴底 */
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipe_left {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock {
   position: sticky;
   align-self: flex-end;
@@ -87,6 +93,14 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   padding-right: 4px;
   z-index: 20;
   pointer-events: none;
+  transform: none !important;
+  animation: none !important;
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock :is(.swipe_left, .swipes-counter, .swipe_right) {
+  transform: none !important;
+  animation: none !important;
+  transition: opacity 0.12s ease !important;
 }
 
 body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_left {
@@ -104,10 +118,12 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   order: 2;
   position: static;
   flex: 0 0 auto;
-  min-width: auto;
+  min-width: 34px;
+  justify-content: center;
   margin-bottom: 0;
   align-items: center;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   touch-action: manipulation;
 }
 

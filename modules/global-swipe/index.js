@@ -549,8 +549,6 @@ export default {
     const stRefreshEvents = [
       ev.CHAT_CHANGED,
       ev.MORE_MESSAGES_LOADED,
-      ev.CHARACTER_MESSAGE_RENDERED,
-      ev.USER_MESSAGE_RENDERED,
       ev.MESSAGE_EDITED,
       ev.MESSAGE_UPDATED,
       ev.MESSAGE_DELETED,
@@ -563,10 +561,29 @@ export default {
       }
     }
 
-    // 单独监听 MESSAGE_SWIPED：末层原生切回带有依赖分支的 Swipe 时自动恢复后续楼层
+    // 单条消息刚渲染完成时立即同步归位 < 1/n > 控件，避免等待下一帧造成左箭头闪跳
+    for (const renderedEv of [ev.CHARACTER_MESSAGE_RENDERED, ev.USER_MESSAGE_RENDERED]) {
+      if (renderedEv) {
+        ctx.onCleanup(
+          ctx.st.on(renderedEv, renderedMesId => {
+            const id = Number(renderedMesId);
+            if (Number.isInteger(id)) {
+              refreshMessageSwipeUI(ctx, id);
+            }
+            scheduleRefreshAll(ctx);
+          }),
+        );
+      }
+    }
+
+    // 单独监听 MESSAGE_SWIPED：先同步归位控件防止箭头抖动，再处理依赖分支恢复
     if (ev.MESSAGE_SWIPED) {
       ctx.onCleanup(
         ctx.st.on(ev.MESSAGE_SWIPED, async swipedMesId => {
+          const id = Number(swipedMesId);
+          if (Number.isInteger(id)) {
+            refreshMessageSwipeUI(ctx, id);
+          }
           await handleNativeSwipeRestore(ctx, swipedMesId, {
             onAfterRestore: () => scheduleRefreshAll(ctx),
           });
