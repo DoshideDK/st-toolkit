@@ -5,6 +5,8 @@
  * 写入该条 AI 消息的 extra.cache_usage（随聊天存档持久化），常驻显示在消息旁。
  */
 
+import { CSS_PREFIX } from '../../core/meta.js';
+
 const LOG = '[缓存用量记录]';
 const TARGET_PATH = '/api/backends/chat-completions/generate';
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
@@ -319,27 +321,33 @@ export default {
 
   renderSettings(container, ctx) {
     const s = ctx.settings;
+    const P = CSS_PREFIX;
     container.innerHTML = `
-      <div class="cul-settings">
-        <label class="cul-check">
-          <input id="cul_badge" type="checkbox" ${s.showBadge ? 'checked' : ''} />
-          <span>在消息上显示用量</span>
+      <div class="${P}-form">
+        <label class="${P}-row" for="cul_badge">
+          <span class="${P}-row-text">
+            <span class="${P}-row-title">在消息旁显示用量条</span>
+          </span>
+          <span class="${P}-switch is-sm">
+            <input id="cul_badge" type="checkbox" ${s.showBadge ? 'checked' : ''} />
+            <span class="${P}-switch-track" aria-hidden="true"></span>
+          </span>
         </label>
-        <div class="cul-field">
-          <label class="cul-label" for="cul_mode">缓存口径（input_tokens 是否含缓存）</label>
-          <select id="cul_mode" class="cul-select">
-            <option value="auto">自动（推荐）</option>
+        <div class="${P}-field">
+          <label class="${P}-field-label" for="cul_mode">缓存统计口径</label>
+          <select id="cul_mode" class="${P}-select">
+            <option value="auto">自动识别（推荐）</option>
             <option value="separate_from_input">不含缓存：↑ = input（原生 Claude）</option>
             <option value="included_in_input">含缓存：↑ = input − R − W（OpenAI 等）</option>
             <option value="read_included_creation_separate">含读取不含写入：↑ = input − R</option>
           </select>
         </div>
-        <div class="cul-row">
-          <button type="button" id="cul_export" class="cul-btn">
+        <div class="${P}-actions">
+          <button type="button" id="cul_export" class="${P}-btn">
             <i class="fa-solid fa-download"></i>
             <span>导出 JSON</span>
           </button>
-          <button type="button" id="cul_clear" class="cul-btn cul-btn-danger">
+          <button type="button" id="cul_clear" class="${P}-btn ${P}-btn-danger">
             <i class="fa-solid fa-trash-can"></i>
             <span>清空记录</span>
           </button>

@@ -42,31 +42,52 @@ export function mountSettingsUI() {
 
 function renderModuleList(body) {
   body.innerHTML = '';
+  const P = CSS_PREFIX;
   const modules = registry.list();
 
   if (modules.length === 0) {
-    body.innerHTML = `<div class="${CSS_PREFIX}-empty">暂无已注册模块</div>`;
+    body.innerHTML = `<div class="${P}-empty">暂无已注册模块</div>`;
     return;
   }
 
+  const summary = document.createElement('div');
+  summary.className = `${P}-summary`;
+  const updateSummary = () => {
+    const enabledCount = registry.list().filter(m => m.enabled).length;
+    summary.innerHTML = `
+      <span class="${P}-summary-text">模块管理</span>
+      <span class="${P}-summary-count">已启用 ${enabledCount} / ${modules.length}</span>
+    `;
+  };
+  updateSummary();
+  body.appendChild(summary);
+
+  const list = document.createElement('div');
+  list.className = `${P}-list`;
+
   for (const mod of modules) {
-    const card = document.createElement('div');
-    card.className = `${CSS_PREFIX}-card`;
-    card.dataset.moduleId = mod.id;
+    const item = document.createElement('div');
+    item.className = `${P}-item${mod.enabled ? '' : ' is-disabled'}`;
+    item.dataset.moduleId = mod.id;
 
     const head = document.createElement('div');
-    head.className = `${CSS_PREFIX}-card-head${mod.hasSettingsUI ? ` ${CSS_PREFIX}-expandable` : ''}`;
+    head.className = `${P}-item-head${mod.hasSettingsUI ? ` ${P}-expandable` : ''}`;
     head.innerHTML = `
-      <input type="checkbox" class="${CSS_PREFIX}-toggle" ${mod.enabled ? 'checked' : ''} />
-      <span class="${CSS_PREFIX}-card-info">
-        <span class="${CSS_PREFIX}-card-name">${escapeHtml(mod.name)}</span>
-        ${mod.description ? `<span class="${CSS_PREFIX}-card-desc">${escapeHtml(mod.description)}</span>` : ''}
-      </span>
-      ${mod.hasSettingsUI ? `<i class="${CSS_PREFIX}-chevron fa-solid fa-chevron-right"></i>` : ''}
+      <div class="${P}-item-main">
+        <div class="${P}-item-title-row">
+          <span class="${P}-item-name">${escapeHtml(mod.name)}</span>
+          ${mod.hasSettingsUI ? `<i class="${P}-chevron fa-solid fa-chevron-right" aria-hidden="true"></i>` : ''}
+        </div>
+        ${mod.description ? `<div class="${P}-item-desc">${escapeHtml(mod.description)}</div>` : ''}
+      </div>
+      <label class="${P}-switch" title="${mod.enabled ? '点击禁用' : '点击启用'}">
+        <input type="checkbox" class="${P}-toggle" ${mod.enabled ? 'checked' : ''} />
+        <span class="${P}-switch-track" aria-hidden="true"></span>
+      </label>
     `;
 
-    const checkbox = head.querySelector(`.${CSS_PREFIX}-toggle`);
-    const chevron = head.querySelector(`.${CSS_PREFIX}-chevron`);
+    const switchLabel = head.querySelector(`.${P}-switch`);
+    const checkbox = head.querySelector(`.${P}-toggle`);
     let settingsWrap = null;
     let expanded = false;
 
@@ -74,35 +95,36 @@ function renderModuleList(body) {
       if (!settingsWrap) return;
       expanded = Boolean(next);
       settingsWrap.hidden = !expanded;
-      if (chevron) {
-        chevron.classList.toggle('fa-chevron-down', expanded);
-        chevron.classList.toggle('fa-chevron-right', !expanded);
-      }
+      item.classList.toggle('is-expanded', expanded);
     };
 
-    checkbox.addEventListener('click', e => {
+    switchLabel.addEventListener('click', e => {
       e.stopPropagation();
     });
 
     checkbox.addEventListener('change', () => {
-      registry.toggle(mod.id, checkbox.checked);
-      if (!checkbox.checked && expanded) {
+      const checked = checkbox.checked;
+      registry.toggle(mod.id, checked);
+      item.classList.toggle('is-disabled', !checked);
+      switchLabel.title = checked ? '点击禁用' : '点击启用';
+      if (!checked && expanded) {
         setExpanded(false);
       }
+      updateSummary();
     });
 
     if (mod.hasSettingsUI) {
       head.addEventListener('click', e => {
-        if (e.target === checkbox || e.target.closest(`.${CSS_PREFIX}-toggle`)) return;
+        if (e.target.closest(`.${P}-switch`)) return;
         setExpanded(!expanded);
       });
     }
 
-    card.appendChild(head);
+    item.appendChild(head);
 
     if (mod.hasSettingsUI) {
       settingsWrap = document.createElement('div');
-      settingsWrap.className = `${CSS_PREFIX}-card-settings`;
+      settingsWrap.className = `${P}-item-settings`;
       settingsWrap.hidden = true;
       const modCtx = registry.getReadonlyContext(mod.id);
       try {
@@ -110,9 +132,11 @@ function renderModuleList(body) {
       } catch (err) {
         console.error(`[UI] 渲染模块 "${mod.id}" 设置失败:`, err);
       }
-      card.appendChild(settingsWrap);
+      item.appendChild(settingsWrap);
     }
 
-    body.appendChild(card);
+    list.appendChild(item);
   }
+
+  body.appendChild(list);
 }

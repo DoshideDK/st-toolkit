@@ -6,6 +6,7 @@
  * - 复用 SillyTavern 内置「API 连接配置 (Connection Manager)」，记录连接名并可选绑定世界书组合一键切换。
  * - 浮动可拖动/缩放窗口，支持拖拽排序、双击重命名与 JSON 备份导入导出（兼容旧版酒馆助手脚本备份）。
  */
+import { CSS_PREFIX } from '../../core/meta.js';
 import { createSnapshotManagerUI } from './ui.js';
 import { createQrButtonController } from './qr-button.js';
 
@@ -107,32 +108,24 @@ export default {
 
   renderSettings(container, ctx) {
     currentCtx = ctx;
+    const P = CSS_PREFIX;
     const showQr = ctx.settings.showQrButton !== false;
     container.innerHTML = `
-      <div class="wbm-settings-box">
-        <div class="wbm-settings-row">
-          <button type="button" id="wbm_settings_open" class="wbm-settings-open-btn">
-            <i class="fa-solid fa-book-atlas"></i>
-            <span>打开快照管理器</span>
-          </button>
-          <span class="wbm-settings-summary" id="wbm_settings_summary"></span>
-        </div>
-        <label class="wbm-settings-check">
-          <input type="checkbox" id="wbm_settings_qr" ${showQr ? 'checked' : ''} />
-          <span>在快捷回复栏 (QR) 显示入口按钮</span>
+      <div class="${P}-form">
+        <label class="${P}-row" for="wbm_settings_qr">
+          <span class="${P}-row-text">
+            <span class="${P}-row-title">在快捷回复栏 (QR) 显示入口</span>
+          </span>
+          <span class="${P}-switch is-sm">
+            <input type="checkbox" id="wbm_settings_qr" ${showQr ? 'checked' : ''} />
+            <span class="${P}-switch-track" aria-hidden="true"></span>
+          </span>
         </label>
+        <div class="${P}-meta" id="wbm_settings_summary"></div>
       </div>
     `;
     settingsSummaryEl = container.querySelector('#wbm_settings_summary');
     updateSettingsSummary();
-
-    container.querySelector('#wbm_settings_open')?.addEventListener('click', () => {
-      if (!uiController) {
-        toastr.warning('请先勾选启用「快照管理器」模块', '快照管理器');
-        return;
-      }
-      uiController.toggle();
-    });
 
     container.querySelector('#wbm_settings_qr')?.addEventListener('change', event => {
       const checked = Boolean(event.target.checked);
