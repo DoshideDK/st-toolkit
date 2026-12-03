@@ -166,6 +166,10 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
     }
   }
 
+  if (mesId === ctx.chat.length - 1) {
+    ctx.scrollChatToBottom?.({ waitForFrame: true });
+  }
+
   return { found: true, isLive: true, hit };
 }
 

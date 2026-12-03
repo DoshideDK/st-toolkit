@@ -11,6 +11,7 @@ import cacheUsageLog from './modules/cache-usage-log/index.js';
 import iosKeepAlive from './modules/ios-keep-alive/index.js';
 import quoteFormat from './modules/quote-format/index.js';
 import snapshotManager from './modules/snapshot-manager/index.js';
+import smartAutoScroll from './modules/smart-auto-scroll/index.js';
 
 const MODULES = [
   backgroundGenerate,
@@ -21,6 +22,7 @@ const MODULES = [
   iosKeepAlive,
   quoteFormat,
   snapshotManager,
+  smartAutoScroll,
 ];
 
 jQuery(() => {
