@@ -65,29 +65,64 @@ function promoteSwipeHandlers() {
 function isInputElementFocused() {
   const active = document.activeElement;
   if (!active) return false;
+  // 与 ST 原生 RossAscends-mods.js 保持一致：#send_textarea 为空时允许方向键触发 Swipe
+  if (active.id === 'send_textarea') return false;
+  if (active instanceof HTMLVideoElement) return true;
   const tag = active.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   return Boolean(active.isContentEditable);
 }
 
 /**
- * 根据鼠标当前坐标解析键盘左右键的 Swipe 目标楼层：
+ * 判断元素与其所在楼层之间是否存在横向可滚动容器（如代码块、宽表格），
+ * 避免在 iOS / 移动端横向滚动代码块时误触发楼层 Swipe。
+ */
+function isInsideHorizontalScrollable(el, boundaryEl) {
+  let cur = el;
+  while (cur && cur !== boundaryEl && cur !== document.body) {
+    if (cur.scrollWidth > cur.clientWidth + 2) {
+      const overflowX = window.getComputedStyle(cur).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') {
+        return true;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+/**
+ * 从楼层 DOM 节点提取合法且可滑的消息 ID，失败返回 -1。
+ */
+function extractSwipeableMesId(stCtx, mesEl) {
+  if (!mesEl) return -1;
+  const mesId = Number(mesEl.getAttribute('mesid'));
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return -1;
+  return isSwipeableMessage(stCtx, mesId) ? mesId : -1;
+}
+
+/**
+ * 根据鼠标当前坐标（优先）与 CSS :hover（兜底）解析键盘左右键的 Swipe 目标楼层：
  * - 鼠标在可滑消息（AI 或 User）内 -> 该消息楼层本身
  * - 鼠标不在消息内 -> 返回 -1（交由末层逻辑处理）
  */
 function resolveHoveredSwipeTargetMesId(stCtx, clientX, clientY) {
-  if (clientX === null || clientY === null) return -1;
   if (!Array.isArray(stCtx?.chat) || stCtx.chat.length === 0) return -1;
 
-  const el = document.elementFromPoint(clientX, clientY);
-  const mesEl = el?.closest?.('#chat > .mes[mesid]');
-  if (!mesEl) return -1;
+  if (clientX !== null && clientY !== null) {
+    const el = document.elementFromPoint(clientX, clientY);
+    const mesEl = el?.closest?.('#chat > .mes[mesid]');
+    if (mesEl) {
+      return extractSwipeableMesId(stCtx, mesEl);
+    }
+  }
 
-  const mesId = Number(mesEl.getAttribute('mesid'));
-  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return -1;
-
-  if (isSwipeableMessage(stCtx, mesId)) {
-    return mesId;
+  // 兜底：页面刚加载、切回窗口、关闭弹窗或尚未移动鼠标时，直接读取浏览器实时 :hover 命中
+  if (window.matchMedia?.('(hover: hover)')?.matches !== false) {
+    const hoveredEl = document.querySelector('#chat > .mes[mesid]:hover');
+    if (hoveredEl) {
+      return extractSwipeableMesId(stCtx, hoveredEl);
+    }
   }
 
   return -1;
@@ -188,18 +223,21 @@ function bindHistoricalSwipeClicks(modCtx) {
 
 /**
  * 监听鼠标位置与键盘左右方向键：
- * 鼠标悬浮在消息上时按左右键自动切换对应 AI 楼层（user 消息自动映射到其下方紧邻 AI 楼层）；
+ * 鼠标悬浮在任意可滑楼层（AI 或 User）上时按左右键直接切换对应楼层；
  * 鼠标不在消息内时保持原生最新一条行为（但目标含后续分支时同样无动画接管）。
  */
 function bindHoverKeyboardSwipe(modCtx) {
   let lastPointerX = null;
   let lastPointerY = null;
 
-  const onPointerMove = e => {
-    lastPointerX = e.clientX;
-    lastPointerY = e.clientY;
+  const onPointerUpdate = e => {
+    if (e.pointerType === 'touch') return;
+    if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+    }
   };
-  const onPointerLeave = () => {
+  const onPointerClear = () => {
     lastPointerX = null;
     lastPointerY = null;
   };
@@ -256,14 +294,131 @@ function bindHoverKeyboardSwipe(modCtx) {
     }
   };
 
-  window.addEventListener('pointermove', onPointerMove, { passive: true });
-  document.addEventListener('mouseleave', onPointerLeave, { passive: true });
+  window.addEventListener('pointermove', onPointerUpdate, { capture: true, passive: true });
+  window.addEventListener('pointerdown', onPointerUpdate, { capture: true, passive: true });
+  window.addEventListener('wheel', onPointerUpdate, { capture: true, passive: true });
+  document.addEventListener('mouseleave', onPointerClear, { passive: true });
+  window.addEventListener('blur', onPointerClear, { passive: true });
   window.addEventListener('keydown', onKeyDown, true);
 
   return () => {
-    window.removeEventListener('pointermove', onPointerMove);
-    document.removeEventListener('mouseleave', onPointerLeave);
+    window.removeEventListener('pointermove', onPointerUpdate, true);
+    window.removeEventListener('pointerdown', onPointerUpdate, true);
+    window.removeEventListener('wheel', onPointerUpdate, true);
+    document.removeEventListener('mouseleave', onPointerClear);
+    window.removeEventListener('blur', onPointerClear);
     window.removeEventListener('keydown', onKeyDown, true);
+  };
+}
+
+/**
+ * 适配 iOS / 移动端触摸左右滑动（拦截 ST 原生 swiped-events）：
+ * 滑动哪一层消息，就切换/编辑该层的 Swipe，而非总是触发最底部楼层。
+ */
+function bindTouchSwipe(modCtx) {
+  const onTouchSwipe = direction => e => {
+    const stCtx = modCtx.st.getContext();
+    if (stCtx?.powerUserSettings?.gestures === false) return;
+    if (!Array.isArray(stCtx?.chat) || stCtx.chat.length === 0) return;
+    if (modCtx.st.isPopupOpen()) return;
+    if ($('#curEditTextarea').length > 0 || isInputElementFocused()) return;
+
+    const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!targetEl || !targetEl.closest('#sheld')) return;
+
+    // 文本选区激活时忽略（iOS 拖选文字常被 swiped-events 识别为滑动）
+    const sel = window.getSelection?.();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      e.stopImmediatePropagation();
+      return;
+    }
+
+    // 忽略 iOS Safari 屏幕左右边缘手势（系统返回/前进）及过短/接近纵向的误滑
+    const detail = e.detail;
+    if (detail && typeof detail.xStart === 'number') {
+      if (detail.xStart < 20 || detail.xStart > window.innerWidth - 20) {
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (
+        typeof detail.xEnd === 'number' &&
+        detail.xEnd >= 0 &&
+        typeof detail.yStart === 'number' &&
+        typeof detail.yEnd === 'number' &&
+        detail.yEnd >= 0
+      ) {
+        const absDx = Math.abs(detail.xEnd - detail.xStart);
+        const absDy = Math.abs(detail.yEnd - detail.yStart);
+        if (absDx < 28 || absDx < absDy * 1.2) {
+          e.stopImmediatePropagation();
+          return;
+        }
+      }
+    }
+
+    const mesEl = targetEl.closest('#chat > .mes[mesid]');
+    if (mesEl) {
+      // 在代码块、宽表格等横向可滚动区域内滑动时，放行滚动并阻止误切 Swipe
+      if (isInsideHorizontalScrollable(targetEl, mesEl)) {
+        e.stopImmediatePropagation();
+        return;
+      }
+
+      const mesId = Number(mesEl.getAttribute('mesid'));
+      if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return;
+
+      // 1. 受管楼层（历史 AI + 任意用户楼层，含末层用户消息）-> 直接操作该楼层，绝不穿透到底部楼层
+      if (isManagedSwipeMessage(stCtx, mesId)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handleHistoricalSwipeClick(modCtx, mesId, direction, {
+          onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+          onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+        });
+        return;
+      }
+
+      // 2. 不可滑楼层（系统消息等）-> 拦截，避免误滑底部楼层
+      if (!isSwipeableMessage(stCtx, mesId)) {
+        e.stopImmediatePropagation();
+        return;
+      }
+    }
+
+    // 3. 末层 AI 或 #sheld 空白处 -> 若末层为带分支的目标 Swipe，无动画接管；否则交由 ST 原生处理
+    const lastMesId = stCtx.chat.length - 1;
+    if (!mesEl && isSwipeableUserMessage(stCtx, lastMesId)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleHistoricalSwipeClick(modCtx, lastMesId, direction, {
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
+      return;
+    }
+
+    const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, lastMesId, direction);
+    if (branchTargetId !== -1) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      switchHistoricalSwipe(modCtx, lastMesId, branchTargetId, {
+        allowLast: true,
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
+    }
+  };
+
+  // swiped-left（手指左滑）= 下一条（right）；swiped-right（手指右滑）= 上一条（left）
+  const onSwipedLeft = onTouchSwipe('right');
+  const onSwipedRight = onTouchSwipe('left');
+
+  document.addEventListener('swiped-left', onSwipedLeft, true);
+  document.addEventListener('swiped-right', onSwipedRight, true);
+
+  return () => {
+    document.removeEventListener('swiped-left', onSwipedLeft, true);
+    document.removeEventListener('swiped-right', onSwipedRight, true);
   };
 }
 
@@ -363,6 +518,7 @@ export default {
 
     ctx.onCleanup(bindHistoricalSwipeClicks(ctx));
     ctx.onCleanup(bindHoverKeyboardSwipe(ctx));
+    ctx.onCleanup(bindTouchSwipe(ctx));
     ctx.onCleanup(observeHistoricalSwipePicker(ctx));
     ctx.onCleanup(() => {
       cleanupAllUI();
