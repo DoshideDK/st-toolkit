@@ -2,6 +2,7 @@ import { LOG_PREFIX, VERSION } from './core/meta.js';
 import { registry } from './core/registry.js';
 import { mountSettingsUI } from './core/ui.js';
 import { initGenerationTracker } from './shared/generation.js';
+import { initKeepAliveTracker } from './shared/keep-alive.js';
 import backgroundGenerate from './modules/background-generate/index.js';
 import globalSwipe from './modules/global-swipe/index.js';
 import messageQueue from './modules/message-queue/index.js';
@@ -24,6 +25,7 @@ const MODULES = [
 
 jQuery(() => {
   initGenerationTracker();
+  initKeepAliveTracker();
   for (const mod of MODULES) {
     registry.register(mod);
   }

@@ -2,9 +2,12 @@
  * iOS 后台保活与完成提醒
  *
  * - 仅在 iOS / iPadOS 浏览器生效（桌面端自动跳过）
- * - AI 原生生成或后台生成期间播放内存合成静音 WAV 防止切后台/锁屏断连
- * - 所有生成结束后自动停止保活；若此时不在页面内，播放轻柔提示音提醒
+ * - 仅订阅通用后台活动租约协议（shared/keep-alive.js），不感知具体业务模块（原生生成、后台生成、消息队列等天然兼容）
+ * - 任意活动租约存在期间播放内存合成静音 WAV 防止切后台/锁屏断连
+ * - 每次收到完成通知（keepalive:notify）且页面在后台时，立即播放一次轻柔提示音，不中断进行中的保活
+ * - 仅当所有活动租约归零且提示音播完后，才停止静音保活收尾
  */
+import { getActiveKeepAliveCount } from '../../shared/keep-alive.js';
 import { createChimeWavUrl, createHiddenAudio, createSilenceWavUrl } from './audio.js';
 
 const LOG = '[iOS后台保活]';
@@ -37,12 +40,11 @@ function updateMediaSession(title) {
   }
 }
 
-function tryWebNotification() {
+function tryWebNotification(body = 'AI 回复已完成') {
   try {
     if (typeof Notification === 'function' && Notification.permission === 'granted') {
       new Notification('SillyTavern', {
-        body: 'AI 回复已完成',
-        tag: 'st-ios-keep-alive-done',
+        body: body || 'AI 回复已完成',
       });
     }
   } catch {
@@ -53,12 +55,12 @@ function tryWebNotification() {
 export default {
   id: 'ios-keep-alive',
   name: 'iOS 后台保活与完成提醒',
-  description: '仅在 iOS/iPadOS 生效：原生及后台生成期间静音保活防断连，切后台完成时播放提示音。',
+  description: '仅在 iOS/iPadOS 生效：有后台活动期间静音保活防断连，每完成一条回复在后台播放提示音，全部空闲后自动收尾。',
   defaultSettings: {
     enabled: true,
   },
 
-  enable({ st, bus, onCleanup }) {
+  enable({ bus, onCleanup }) {
     if (!isIOSDevice()) {
       console.info(LOG, '非 iOS 设备，跳过');
       return;
@@ -74,12 +76,14 @@ export default {
     let unlocked = false;
     let unlocking = false;
     let chimeReady = false;
+    let chimePlaying = false;
     let disposed = false;
 
-    const activeTasks = new Set();
     let maxTimeoutTimer = null;
     let stopGraceTimer = null;
+    let chimeFallbackTimer = null;
     let gesturePrewarmTimer = null;
+    let currentChimeEndedHandler = null;
 
     function clearTimers() {
       if (maxTimeoutTimer !== null) {
@@ -90,10 +94,24 @@ export default {
         clearTimeout(stopGraceTimer);
         stopGraceTimer = null;
       }
+      if (chimeFallbackTimer !== null) {
+        clearTimeout(chimeFallbackTimer);
+        chimeFallbackTimer = null;
+      }
       if (gesturePrewarmTimer !== null) {
         clearTimeout(gesturePrewarmTimer);
         gesturePrewarmTimer = null;
       }
+    }
+
+    function refreshMaxTimeout() {
+      if (maxTimeoutTimer !== null) {
+        clearTimeout(maxTimeoutTimer);
+      }
+      maxTimeoutTimer = setTimeout(() => {
+        console.warn(LOG, `超过 ${MAX_KEEP_ALIVE_MS / 60000} 分钟未收到结束事件，自动停止保活`);
+        stopSilenceNow();
+      }, MAX_KEEP_ALIVE_MS);
     }
 
     function stopSilenceNow() {
@@ -122,16 +140,10 @@ export default {
         stopGraceTimer = null;
       }
 
-      if (maxTimeoutTimer !== null) {
-        clearTimeout(maxTimeoutTimer);
+      refreshMaxTimeout();
+      if (!chimePlaying) {
+        updateMediaSession('AI 正在生成回复…');
       }
-      maxTimeoutTimer = setTimeout(() => {
-        console.warn(LOG, `超过 ${MAX_KEEP_ALIVE_MS / 60000} 分钟未收到结束事件，自动停止保活`);
-        activeTasks.clear();
-        stopSilenceNow();
-      }, MAX_KEEP_ALIVE_MS);
-
-      updateMediaSession('AI 正在生成回复…');
 
       if (!silenceAudio.paused) return;
       const playPromise = silenceAudio.play();
@@ -142,70 +154,96 @@ export default {
       }
     }
 
-    function playCompletionChimeThenStop() {
-      updateMediaSession('✅ AI 回复已完成');
-      tryWebNotification();
+    function scheduleStopIfIdle() {
+      if (disposed) return;
+      if (getActiveKeepAliveCount() > 0 || gesturePrewarmTimer !== null || chimePlaying) {
+        return;
+      }
+      if (stopGraceTimer !== null) {
+        clearTimeout(stopGraceTimer);
+      }
+      stopGraceTimer = setTimeout(() => {
+        stopGraceTimer = null;
+        if (!disposed && getActiveKeepAliveCount() === 0 && gesturePrewarmTimer === null && !chimePlaying) {
+          stopSilenceNow();
+        }
+      }, STOP_GRACE_MS);
+    }
+
+    function playCompletionChime(detail) {
+      if (disposed) return;
+      const hasRemaining = getActiveKeepAliveCount() > 0;
+      const body = detail?.body || 'AI 回复已完成';
+      updateMediaSession(hasRemaining ? '✅ 已完成一条回复，后台继续中…' : '✅ AI 回复已完成');
+      tryWebNotification(body);
 
       if (!chimeReady) {
         chimeAudio.src = chimeUrl;
         chimeReady = true;
       }
 
+      if (currentChimeEndedHandler) {
+        chimeAudio.removeEventListener('ended', currentChimeEndedHandler);
+        currentChimeEndedHandler = null;
+      }
+      if (chimeFallbackTimer !== null) {
+        clearTimeout(chimeFallbackTimer);
+        chimeFallbackTimer = null;
+      }
+
+      chimePlaying = true;
       let finished = false;
-      const finishAfterChime = () => {
+      const onChimeFinished = () => {
         if (finished || disposed) return;
         finished = true;
-        chimeAudio.removeEventListener('ended', finishAfterChime);
-        if (activeTasks.size === 0) {
+        chimePlaying = false;
+        if (chimeFallbackTimer !== null) {
+          clearTimeout(chimeFallbackTimer);
+          chimeFallbackTimer = null;
+        }
+        if (currentChimeEndedHandler === onChimeFinished) {
+          chimeAudio.removeEventListener('ended', onChimeFinished);
+          currentChimeEndedHandler = null;
+        }
+
+        if (getActiveKeepAliveCount() > 0) {
+          refreshMaxTimeout();
+          updateMediaSession('AI 正在生成回复…');
+        } else if (gesturePrewarmTimer === null) {
           stopSilenceNow();
         }
       };
 
-      chimeAudio.addEventListener('ended', finishAfterChime, { once: true });
-      chimeAudio.currentTime = 0;
+      currentChimeEndedHandler = onChimeFinished;
+      chimeAudio.addEventListener('ended', onChimeFinished, { once: true });
+
+      try {
+        chimeAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
 
       const p = chimeAudio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(err => {
           console.warn(LOG, '播放完成提示音失败', err);
-          finishAfterChime();
+          onChimeFinished();
         });
       }
 
-      stopGraceTimer = setTimeout(finishAfterChime, STOP_GRACE_MS);
+      chimeFallbackTimer = setTimeout(onChimeFinished, STOP_GRACE_MS);
     }
 
-    function onGenerationBegin(taskKey) {
-      if (gesturePrewarmTimer !== null) {
-        clearTimeout(gesturePrewarmTimer);
-        gesturePrewarmTimer = null;
-      }
-      activeTasks.add(taskKey);
-      startSilenceNow();
-    }
-
-    function onGenerationFinish(taskKey, isAborted) {
-      activeTasks.delete(taskKey);
-      if (activeTasks.size > 0) return;
-
-      if (stopGraceTimer !== null) {
-        clearTimeout(stopGraceTimer);
-        stopGraceTimer = null;
-      }
-
-      if (isAborted) {
-        stopSilenceNow();
-        return;
-      }
-
-      if (isPageInBackground()) {
-        playCompletionChimeThenStop();
+    function syncKeepAliveState() {
+      const count = getActiveKeepAliveCount();
+      if (count > 0) {
+        if (gesturePrewarmTimer !== null) {
+          clearTimeout(gesturePrewarmTimer);
+          gesturePrewarmTimer = null;
+        }
+        startSilenceNow();
       } else {
-        stopGraceTimer = setTimeout(() => {
-          if (activeTasks.size === 0) {
-            stopSilenceNow();
-          }
-        }, STOP_GRACE_MS);
+        scheduleStopIfIdle();
       }
     }
 
@@ -223,7 +261,7 @@ export default {
 
         if (ok1) {
           unlocked = true;
-          if (activeTasks.size === 0 && gesturePrewarmTimer === null) {
+          if (getActiveKeepAliveCount() === 0 && gesturePrewarmTimer === null && !chimePlaying) {
             silenceAudio.pause();
           }
         }
@@ -254,7 +292,7 @@ export default {
       }
       gesturePrewarmTimer = setTimeout(() => {
         gesturePrewarmTimer = null;
-        if (activeTasks.size === 0) {
+        if (getActiveKeepAliveCount() === 0 && !chimePlaying) {
           stopSilenceNow();
         }
       }, 4000);
@@ -269,54 +307,31 @@ export default {
     document.addEventListener('keydown', unlockAudioOnGesture, true);
     document.addEventListener('click', onDocumentClickCapture, true);
 
-    const ctx = st.getContext();
-    const ev = ctx.eventTypes || {};
+    onCleanup(bus.on('keepalive:state', () => syncKeepAliveState()));
+    onCleanup(
+      bus.on('keepalive:notify', detail => {
+        if (isPageInBackground()) {
+          playCompletionChime(detail);
+        } else if (getActiveKeepAliveCount() > 0) {
+          refreshMaxTimeout();
+        } else {
+          scheduleStopIfIdle();
+        }
+      }),
+    );
 
-    if (ev.GENERATION_STARTED) {
-      onCleanup(
-        st.on(ev.GENERATION_STARTED, (_type, _option, dryRun) => {
-          if (dryRun) return;
-          // 仅原生生成时记为 tavern；后台生成由下方 bg:task:* 精确按任务 ID 追踪
-          if (st.isNativeBusy()) {
-            onGenerationBegin('tavern');
-          }
-        }),
-      );
-    }
-    if (ev.GENERATION_ENDED) {
-      onCleanup(st.on(ev.GENERATION_ENDED, () => onGenerationFinish('tavern', false)));
-    }
-    if (ev.GENERATION_STOPPED) {
-      onCleanup(st.on(ev.GENERATION_STOPPED, () => onGenerationFinish('tavern', true)));
-    }
-
-    // 联动后台生成模块：支持多并发任务与切分支保活
-    onCleanup(
-      bus.on('bg:task:start', detail => {
-        if (detail?.id) onGenerationBegin(`bg:${detail.id}`);
-      }),
-    );
-    onCleanup(
-      bus.on('bg:task:done', detail => {
-        if (detail?.id) onGenerationFinish(`bg:${detail.id}`, false);
-      }),
-    );
-    onCleanup(
-      bus.on('bg:task:stopped', detail => {
-        if (detail?.id) onGenerationFinish(`bg:${detail.id}`, true);
-      }),
-    );
-    onCleanup(
-      bus.on('bg:task:error', detail => {
-        if (detail?.id) onGenerationFinish(`bg:${detail.id}`, true);
-      }),
-    );
+    // 若启用模块时已有进行中的后台活动，立即同步启动保活
+    syncKeepAliveState();
 
     onCleanup(() => {
       disposed = true;
       clearTimers();
       removeUnlockListeners();
       document.removeEventListener('click', onDocumentClickCapture, true);
+      if (currentChimeEndedHandler) {
+        chimeAudio.removeEventListener('ended', currentChimeEndedHandler);
+        currentChimeEndedHandler = null;
+      }
       stopSilenceNow();
       try {
         chimeAudio.pause();

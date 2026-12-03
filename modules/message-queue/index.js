@@ -8,11 +8,13 @@
  *    - 切换角色卡/聊天文件时自动暂停原聊天队列，切回后点继续仍走同一套会话树拓扑算法定位续发。
  * 3. 原生生成（群聊/非 OpenAI/未启用后台生成）保留按钮与事件降级兜底。
  */
+import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import { computeBranchPath } from '../../shared/swipe-branch.js';
 import { mountQueueUI, renderQueueBar } from './ui.js';
 
 const LOG = '[消息队列]';
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
+const QUEUE_KEEPALIVE_LEASE = 'message-queue:active';
 
 const DISPATCH_DELAY_MS = 350;
 const WATCH_INTERVAL_MS = 350;
@@ -169,10 +171,28 @@ function syncWatcher() {
   }
 }
 
+function hasActiveQueueWork() {
+  if (activeDispatch) return true;
+  for (const state of queuesBySlot.values()) {
+    if (state.dispatching) return true;
+    if (!state.paused && state.items.length > 0) return true;
+  }
+  return false;
+}
+
+function syncKeepAliveLease() {
+  if (modCtx && hasActiveQueueWork()) {
+    acquireKeepAlive(QUEUE_KEEPALIVE_LEASE);
+  } else {
+    releaseKeepAlive(QUEUE_KEEPALIVE_LEASE, { notify: false });
+  }
+}
+
 function renderBar() {
   if (!modCtx) return;
   const state = getState();
   syncWatcher();
+  syncKeepAliveLease();
   renderQueueBar({
     state,
     hasActiveDispatch: Boolean(activeDispatch || state.dispatching),
@@ -763,11 +783,13 @@ export default {
     }
 
     renderBar();
+    ctx.onCleanup(() => releaseKeepAlive(QUEUE_KEEPALIVE_LEASE, { notify: false }));
   },
 
   disable() {
     clearAllTimers();
     activeDispatch = null;
     modCtx = null;
+    releaseKeepAlive(QUEUE_KEEPALIVE_LEASE, { notify: false });
   },
 };

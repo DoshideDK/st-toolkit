@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import {
   TASK_TRACK_KEY,
   clearTaskTrack,
@@ -300,6 +301,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
   };
 
   tasks.set(generationId, task);
+  acquireKeepAlive(`bg:${generationId}`);
   notifyState(chatKey);
   bus.emit('bg:task:start', taskSummary(task));
 
@@ -336,6 +338,7 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
   } catch (err) {
     console.error(LOG, `后台 ${mode} 启动失败:`, err);
     tasks.delete(generationId);
+    releaseKeepAlive(`bg:${generationId}`, { notify: false });
     if (mode === 'swipe' && st.computeCurrentChatKey() === chatKey) {
       const curMsg = st.getContext().chat?.[targetMesId];
       if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length > 1 && curMsg.swipes[swipeIndex] === '...') {
@@ -478,6 +481,10 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
     task.status = wasStopped ? 'stopped' : 'done';
     recordRecentTask(task, task.status, '', { wasVisible: persistRes?.wasVisible });
     bus.emit(wasStopped ? 'bg:task:stopped' : 'bg:task:done', taskSummary(task, { chars: finalText.length }));
+    releaseKeepAlive(`bg:${task.id}`, {
+      notify: !wasStopped,
+      body: task.chName ? `「${task.chName}」回复已完成` : 'AI 回复已完成',
+    });
   })()
     .catch(async err => {
       clearTaskRenderTimer(task);
@@ -514,6 +521,7 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
     })
     .finally(() => {
       tasks.delete(task.id);
+      releaseKeepAlive(`bg:${task.id}`, { notify: false });
       notifyState(task.chatKey);
     });
 }
@@ -632,6 +640,7 @@ export async function launchBackgroundSendAfterTask(anchor, userText) {
   };
 
   tasks.set(generationId, task);
+  acquireKeepAlive(`bg:${generationId}`);
   notifyState(chatKey);
   bus.emit('bg:task:start', taskSummary(task));
 
@@ -662,6 +671,7 @@ export async function launchBackgroundSendAfterTask(anchor, userText) {
   } catch (err) {
     console.error(LOG, '隐藏分支后台续发启动失败:', err);
     tasks.delete(generationId);
+    releaseKeepAlive(`bg:${generationId}`, { notify: false });
     // 回滚刚刚追加到隐藏分支末端的 userMsg 与 aiMsg
     const aiIdx = endpoint.tailArray.indexOf(aiMsg);
     if (aiIdx !== -1) endpoint.tailArray.splice(aiIdx, 1);
