@@ -8,7 +8,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
-import { savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
+import { savePrefixGhostsSnapshot, savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
 import {
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
@@ -154,6 +154,7 @@ function bindHistoricalSwipeClicks(modCtx) {
               const curId = typeof curMsg.swipe_id === 'number' ? curMsg.swipe_id : 0;
               const curInfo = curMsg.swipe_info?.[curId] || (curMsg.swipe_info[curId] = { extra: {} });
               savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
+              savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
             }
           }
           return;

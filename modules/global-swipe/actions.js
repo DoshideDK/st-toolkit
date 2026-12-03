@@ -12,14 +12,18 @@
 import { CSS_PREFIX } from '../../core/meta.js';
 import {
   BRANCH_TAIL_KEY,
+  PREFIX_GHOSTS_KEY,
   PREFIX_HIDDEN_KEY,
+  collectPrefixGhosts,
   collectPrefixHidden,
+  restorePrefixGhosts,
+  savePrefixGhostsSnapshot,
   savePrefixHiddenSnapshot,
 } from '../../shared/swipe-branch.js';
 
 const LOG = '[全局 Swipe]';
 const JUMP_FLASH_CLASS = `${CSS_PREFIX}-gs-jump-flash`;
-export { BRANCH_TAIL_KEY, PREFIX_HIDDEN_KEY };
+export { BRANCH_TAIL_KEY, PREFIX_GHOSTS_KEY, PREFIX_HIDDEN_KEY };
 
 let isSwitching = false;
 let internalSwipeEmitDepth = 0;
@@ -175,7 +179,11 @@ export function getLastMessageBranchTargetSwipeId(modCtx, mesId, direction) {
   const hasBranch = getSwipeBranchCount(msg, targetId) > 0;
   const hasTargetPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
   const hasCurrentPrefixHidden = collectPrefixHidden(stCtx.chat, mesId).length > 0;
-  return hasBranch || hasTargetPrefixHidden || hasCurrentPrefixHidden ? targetId : -1;
+  const hasTargetPrefixGhosts = Boolean(targetInfo?.[PREFIX_GHOSTS_KEY] && typeof targetInfo[PREFIX_GHOSTS_KEY] === 'object');
+  const hasCurrentPrefixGhosts = Object.keys(collectPrefixGhosts(stCtx.chat, mesId)).length > 0;
+  return hasBranch || hasTargetPrefixHidden || hasCurrentPrefixHidden || hasTargetPrefixGhosts || hasCurrentPrefixGhosts
+    ? targetId
+    : -1;
 }
 
 /**
@@ -432,10 +440,11 @@ export async function switchHistoricalSwipe(
       return false;
     }
 
-    // 1. 回写当前槽位，依赖模式下同时收起当前后续楼层与前缀隐藏状态到原槽位
+    // 1. 回写当前槽位，依赖模式下同时收起当前后续楼层与前缀状态（隐藏态 + 幽灵摘要）到原槽位
     syncCurrentToSwipe(stCtx, msg);
     let branchChanged = false;
     let hadCurrentHidden = false;
+    let hadCurrentGhosts = false;
     const targetInfo = msg.swipe_info[clampedTarget];
     if (dependencyMode) {
       const currentTail = stCtx.chat.splice(mesId + 1);
@@ -447,13 +456,15 @@ export async function switchHistoricalSwipe(
         delete prevInfo[BRANCH_TAIL_KEY];
       }
       hadCurrentHidden = savePrefixHiddenSnapshot(stCtx.chat, mesId, prevInfo).length > 0;
+      hadCurrentGhosts = Object.keys(savePrefixGhostsSnapshot(stCtx.chat, mesId, prevInfo)).length > 0;
     }
 
-    // 2. 切到目标槽位，依赖模式下恢复目标槽位保存的后续楼层与前缀隐藏状态
+    // 2. 切到目标槽位，依赖模式下恢复目标槽位保存的后续楼层与前缀状态
     syncSwipeToMessage(msg, clampedTarget);
 
     if (dependencyMode) {
       restorePrefixHidden(stCtx.chat, mesId, targetInfo, hadCurrentHidden);
+      restorePrefixGhosts(stCtx.chat, mesId, targetInfo, hadCurrentGhosts);
       const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
       if (Array.isArray(savedTail) && savedTail.length > 0) {
         stCtx.chat.push(...structuredClone(savedTail));
@@ -543,7 +554,8 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
   const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
   const hasTail = Array.isArray(savedTail) && savedTail.length > 0;
   const hasPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
-  if (!hasTail && !hasPrefixHidden) return false;
+  const hasPrefixGhosts = Boolean(targetInfo?.[PREFIX_GHOSTS_KEY] && typeof targetInfo[PREFIX_GHOSTS_KEY] === 'object');
+  if (!hasTail && !hasPrefixHidden && !hasPrefixGhosts) return false;
 
   const scrollAnchor = captureMessageScrollAnchor(mesId);
 
@@ -551,6 +563,9 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
   try {
     if (hasPrefixHidden) {
       restorePrefixHidden(stCtx.chat, mesId, targetInfo);
+    }
+    if (hasPrefixGhosts) {
+      restorePrefixGhosts(stCtx.chat, mesId, targetInfo);
     }
     if (hasTail) {
       stCtx.chat.push(...structuredClone(savedTail));
@@ -643,6 +658,7 @@ export async function handleHistoricalSwipeClick(
       stashedTail = stCtx.chat.splice(mesId + 1);
       const curInfo = msg.swipe_info[cur] || (msg.swipe_info[cur] = {});
       savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
+      savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
       if (stashedTail.length > 0) {
         curInfo[BRANCH_TAIL_KEY] = structuredClone(stashedTail);
         await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
@@ -672,6 +688,7 @@ export async function handleHistoricalSwipeClick(
       }
       if (curInfo) {
         delete curInfo[PREFIX_HIDDEN_KEY];
+        delete curInfo[PREFIX_GHOSTS_KEY];
       }
       if (stashedTail && stashedTail.length > 0) {
         if (curInfo) {
@@ -743,6 +760,7 @@ export async function revealBranchPath(
       const shouldManageBranch = i < steps.length - 1 || dependencyMode;
       const targetInfo = msg.swipe_info[swipeIndex];
       let hadCurrentHidden = false;
+      let hadCurrentGhosts = false;
       if (shouldManageBranch) {
         const currentTail = stCtx.chat.splice(mesId + 1);
         const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
@@ -753,12 +771,14 @@ export async function revealBranchPath(
           delete prevInfo[BRANCH_TAIL_KEY];
         }
         hadCurrentHidden = savePrefixHiddenSnapshot(stCtx.chat, mesId, prevInfo).length > 0;
+        hadCurrentGhosts = Object.keys(savePrefixGhostsSnapshot(stCtx.chat, mesId, prevInfo)).length > 0;
       }
 
       syncSwipeToMessage(msg, swipeIndex);
 
       if (shouldManageBranch) {
         restorePrefixHidden(stCtx.chat, mesId, targetInfo, hadCurrentHidden);
+        restorePrefixGhosts(stCtx.chat, mesId, targetInfo, hadCurrentGhosts);
         const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
         if (Array.isArray(savedTail) && savedTail.length > 0) {
           stCtx.chat.push(...structuredClone(savedTail));
@@ -881,6 +901,7 @@ export async function saveEditedMessageAsNewSwipe(
         delete prevInfo[BRANCH_TAIL_KEY];
       }
       savePrefixHiddenSnapshot(stCtx.chat, mesId, prevInfo);
+      savePrefixGhostsSnapshot(stCtx.chat, mesId, prevInfo);
     }
 
     // 3. 在末尾创建新 Swipe 槽位并指向它，交由原生 .mes_edit_done 写入编辑后文本

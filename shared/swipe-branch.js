@@ -11,8 +11,13 @@ export const BRANCH_TAIL_KEY = `${CSS_PREFIX}_branch_tail`;
 /** 存于 msg.swipe_info[swipeId] 上，记录该分支下 0..mesId 中被隐藏（is_system=true）的楼层索引数组 */
 export const PREFIX_HIDDEN_KEY = `${CSS_PREFIX}_prefix_hidden`;
 
+/** 存于 msg.swipe_info[swipeId] 上，记录该分支下 0..mesId 上挂载的幽灵摘要引用映射 { [mesId]: ghostId } */
+export const PREFIX_GHOSTS_KEY = `${CSS_PREFIX}_prefix_ghosts`;
+
 /** 存于 msg.swipe_info[swipeId] 上，标记正在执行的后台生成任务 ID（落盘完成后清除） */
 export const TASK_TRACK_KEY = `${CSS_PREFIX}_bg_task_id`;
+
+const GHOST_EXT_KEY = 'compress_cache';
 
 /**
  * 收集 0..mesId 中被 /hide 隐藏（is_system === true 且非 isSmallSys）的楼层索引数组。
@@ -42,6 +47,106 @@ export function savePrefixHiddenSnapshot(chat, mesId, swipeInfo) {
     delete swipeInfo[PREFIX_HIDDEN_KEY];
   }
   return hidden;
+}
+
+/**
+ * 收集 0..mesId 上挂载的幽灵摘要引用映射 { [String(i)]: ghostId }。
+ */
+export function collectPrefixGhosts(chat, mesId) {
+  const ghosts = {};
+  if (!Array.isArray(chat)) return ghosts;
+  const limit = Math.min(mesId, chat.length - 1);
+  for (let i = 0; i <= limit; i++) {
+    const gid = chat[i]?.extra?.[GHOST_EXT_KEY]?.ghostId;
+    if (typeof gid === 'string' && gid.trim()) {
+      ghosts[String(i)] = gid.trim();
+    }
+  }
+  return ghosts;
+}
+
+/**
+ * 将当前 0..mesId 的幽灵摘要引用快照写入目标 swipeInfo（无引用时清除该键，缺省即无摘要）。
+ */
+export function savePrefixGhostsSnapshot(chat, mesId, swipeInfo) {
+  if (!swipeInfo) return {};
+  const ghosts = collectPrefixGhosts(chat, mesId);
+  if (Object.keys(ghosts).length > 0) {
+    swipeInfo[PREFIX_GHOSTS_KEY] = ghosts;
+  } else {
+    delete swipeInfo[PREFIX_GHOSTS_KEY];
+  }
+  return ghosts;
+}
+
+function writeGhostIdOnMessage(msg, ghostId) {
+  if (!msg || typeof msg !== 'object') return;
+  const applyToExtra = ex => {
+    if (ghostId) {
+      if (!ex[GHOST_EXT_KEY] || typeof ex[GHOST_EXT_KEY] !== 'object') {
+        ex[GHOST_EXT_KEY] = {};
+      }
+      ex[GHOST_EXT_KEY].ghostId = ghostId;
+    } else if (ex[GHOST_EXT_KEY]) {
+      delete ex[GHOST_EXT_KEY].ghostId;
+      delete ex[GHOST_EXT_KEY].ghostSummary;
+      if (Object.keys(ex[GHOST_EXT_KEY]).length === 0) {
+        delete ex[GHOST_EXT_KEY];
+      }
+    }
+  };
+  if (ghostId && (!msg.extra || typeof msg.extra !== 'object')) {
+    msg.extra = {};
+  }
+  if (msg.extra && typeof msg.extra === 'object') {
+    applyToExtra(msg.extra);
+  }
+  const sw = Array.isArray(msg.swipe_info) ? msg.swipe_info[msg.swipe_id] : null;
+  if (sw && typeof sw === 'object') {
+    if (ghostId && (!sw.extra || typeof sw.extra !== 'object')) {
+      sw.extra = {};
+    }
+    if (sw.extra && typeof sw.extra === 'object') {
+      applyToExtra(sw.extra);
+    }
+  }
+}
+
+/**
+ * 按「缺省即无摘要」语义恢复 0..mesId 上每层的幽灵摘要引用，并通知幽灵卡片 UI 刷新。
+ */
+export function restorePrefixGhosts(chat, mesId, targetInfo, hadCurrentGhosts = false) {
+  const raw = targetInfo?.[PREFIX_GHOSTS_KEY];
+  const hasTargetKey = Boolean(raw && typeof raw === 'object' && !Array.isArray(raw));
+  if (!hasTargetKey && !hadCurrentGhosts) return false;
+
+  const targetMap = hasTargetKey ? raw : {};
+  if (hasTargetKey) {
+    delete targetInfo[PREFIX_GHOSTS_KEY];
+  }
+
+  let changed = false;
+  const limit = Math.min(mesId, (chat?.length || 0) - 1);
+  for (let i = 0; i <= limit; i++) {
+    const m = chat[i];
+    if (!m) continue;
+    const curId = m.extra?.[GHOST_EXT_KEY]?.ghostId || null;
+    const rawNext = targetMap[String(i)];
+    const nextId = typeof rawNext === 'string' && rawNext.trim() ? rawNext.trim() : null;
+    if (curId !== nextId) {
+      writeGhostIdOnMessage(m, nextId);
+      changed = true;
+    }
+  }
+
+  if (changed && typeof globalThis.__ccRefreshGhostSummaries === 'function') {
+    try {
+      globalThis.__ccRefreshGhostSummaries();
+    } catch (_) {
+      // 忽略外部扩展刷新异常
+    }
+  }
+  return changed;
 }
 
 /**
