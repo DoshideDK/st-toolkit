@@ -11,7 +11,7 @@ import {
   tasks,
   whenPrepIdle,
 } from './state.js';
-import { applyTaskProgressToLiveChat, writeTaskResultToMessage } from './render.js';
+import { applyTaskProgressToLiveChat, renderLiveTaskDom, writeTaskResultToMessage } from './render.js';
 
 function scrollMesIntoViewFallback(mesId) {
   const chatEl = document.getElementById('chat');
@@ -160,7 +160,7 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
 
     // 情况 1：落盘时仍在目标聊天（目标可能在当前可见分支，也可能在隐藏的依赖分支树中）
     if (st.computeCurrentChatKey() === task.chatKey) {
-      const res = applyTaskProgressToLiveChat(task, { isFinal: true });
+      const res = applyTaskProgressToLiveChat(task, { isFinal: true, renderDom: false });
       if (res?.found) {
         if (res.isLive) {
           const genType = task.mode === 'swipe' ? 'swipe' : task.mode === 'regenerate' ? 'regenerate' : 'normal';
@@ -182,12 +182,13 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
                   liveMsg.swipes[liveSwipeIndex] = liveMsg.mes;
                 }
               }
-              try {
-                ctx.updateMessageBlock(liveMesId, liveMsg, { rerenderMessage: true });
-              } catch (_) {
-                // 忽略
-              }
             }
+          }
+          if (liveMsg && st.computeCurrentChatKey() === task.chatKey) {
+            renderLiveTaskDom(ctx, liveMesId, liveMsg, liveSwipeIndex, task, {
+              isFinal: true,
+              displayText: typeof liveMsg.mes === 'string' ? liveMsg.mes : res.displayText,
+            });
           }
           await ctx.saveChat();
           if (!wasStopped) {

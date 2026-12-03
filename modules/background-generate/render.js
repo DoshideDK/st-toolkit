@@ -39,10 +39,12 @@ export function buildAiPlaceholder(ctx, ch, startedIso, taskId = null) {
  */
 export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = false, finishedIso = null } = {}) {
   st.ensureMessageSwipesInitialized(msg);
-  const displayText = task.text || (isFinal ? '' : '...');
+  const rawDisplayText = !isFinal && typeof task.displayText === 'string' ? task.displayText : task.text;
+  const rawReasoning = !isFinal && typeof task.displayReasoning === 'string' ? task.displayReasoning : task.reasoning;
+  const displayText = rawDisplayText || (isFinal ? '' : '...');
   const finalTimeIso = isFinal ? finishedIso || task.finishedIso || new Date().toISOString() : null;
   const reasoningDuration =
-    task.reasoning && task.reasoningStartedAt
+    rawReasoning && task.reasoningStartedAt
       ? (task.reasoningFinishedAt || Date.now()) - task.reasoningStartedAt
       : null;
 
@@ -59,8 +61,8 @@ export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = fals
     swipeInfo.gen_started = task.startedIso;
   }
   swipeInfo.extra = swipeInfo.extra || {};
-  if (task.reasoning) {
-    swipeInfo.extra.reasoning = task.reasoning;
+  if (rawReasoning) {
+    swipeInfo.extra.reasoning = rawReasoning;
     if (reasoningDuration !== null) {
       swipeInfo.extra.reasoning_duration = reasoningDuration;
     }
@@ -80,8 +82,8 @@ export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = fals
   if (msg.swipe_id === swipeIndex) {
     msg.mes = displayText;
     msg.extra = msg.extra || {};
-    if (task.reasoning) {
-      msg.extra.reasoning = task.reasoning;
+    if (rawReasoning) {
+      msg.extra.reasoning = rawReasoning;
       if (reasoningDuration !== null) {
         msg.extra.reasoning_duration = reasoningDuration;
       }
@@ -110,42 +112,21 @@ export function isTaskVisibleInDom(task) {
   return hit.msg.swipe_id === hit.swipeIndex;
 }
 
-export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
-  if (st.computeCurrentChatKey() !== task.chatKey) {
-    return { found: false, isLive: false };
-  }
-  const ctx = st.getContext();
-  const hit = findMessageByTaskId(ctx.chat, task.id);
-  if (!hit) {
-    return { found: false, isLive: false };
-  }
-
-  const { msg, swipeIndex, isLive, mesId } = hit;
-  const displayText = writeTaskResultToMessage(msg, swipeIndex, task, {
-    isFinal,
-    finishedIso: task.finishedIso,
-  });
-
-  // 目标当前位于隐藏分支中：仅更新内存树数据，不触碰当前视图 DOM
-  if (!isLive) {
-    return { found: true, isLive: false, hit };
-  }
-
-  task.targetMesId = mesId;
-  task.swipeIndex = swipeIndex;
-
+export function renderLiveTaskDom(ctx, mesId, msg, swipeIndex, task, { isFinal = false, displayText = '' } = {}) {
   // 仅当用户当前正停在该 swipe 槽位上时，刷新 DOM
   if (msg.swipe_id !== swipeIndex) {
     if (isFinal) {
       st.refreshSwipeUI(ctx, mesId);
     }
-    return { found: true, isLive: true, hit };
+    return;
   }
 
   const $mes = $(`#chat .mes[mesid="${mesId}"]`);
   if (!$mes.length) {
-    return { found: true, isLive: true, hit };
+    return;
   }
+
+  const hasReasoning = Boolean(!isFinal && typeof task.displayReasoning === 'string' ? task.displayReasoning : task.reasoning);
 
   if (isFinal) {
     try {
@@ -154,7 +135,7 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
       console.warn(LOG, 'updateMessageBlock 失败，回退手动渲染', err);
       $mes.find('.mes_text').html(ctx.messageFormatting(displayText, task.chName, false, false, mesId));
     }
-    if (task.reasoning) {
+    if (hasReasoning) {
       try {
         ctx.updateReasoningUI(mesId);
       } catch (_) {
@@ -171,7 +152,7 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
   } else {
     const html = ctx.messageFormatting(displayText, task.chName, false, false, mesId);
     $mes.find('.mes_text').html(html);
-    if (task.reasoning) {
+    if (hasReasoning) {
       try {
         ctx.updateReasoningUI?.(mesId);
       } catch (_) {
@@ -183,8 +164,45 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
   if (mesId === ctx.chat.length - 1) {
     ctx.scrollChatToBottom?.({ waitForFrame: true });
   }
+}
 
-  return { found: true, isLive: true, hit };
+export function applyTaskProgressToLiveChat(task, { isFinal = false, renderDom = true } = {}) {
+  if (st.computeCurrentChatKey() !== task.chatKey) {
+    return { found: false, isLive: false };
+  }
+  const ctx = st.getContext();
+  const hit = findMessageByTaskId(ctx.chat, task.id);
+  if (!hit) {
+    return { found: false, isLive: false };
+  }
+
+  if (!isFinal && typeof task.formatStreamDisplay === 'function') {
+    try {
+      task.formatStreamDisplay();
+    } catch (_) {
+      // 忽略单次流式清洗异常
+    }
+  }
+
+  const { msg, swipeIndex, isLive, mesId } = hit;
+  const displayText = writeTaskResultToMessage(msg, swipeIndex, task, {
+    isFinal,
+    finishedIso: task.finishedIso,
+  });
+
+  // 目标当前位于隐藏分支中：仅更新内存树数据，不触碰当前视图 DOM
+  if (!isLive) {
+    return { found: true, isLive: false, hit, displayText };
+  }
+
+  task.targetMesId = mesId;
+  task.swipeIndex = swipeIndex;
+
+  if (renderDom) {
+    renderLiveTaskDom(ctx, mesId, msg, swipeIndex, task, { isFinal, displayText });
+  }
+
+  return { found: true, isLive: true, hit, displayText };
 }
 
 export function scheduleStreamRender(task) {

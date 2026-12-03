@@ -70,6 +70,7 @@ export function loadNativeModules() {
         // script.js
         sendMessageAsUser: scriptMod.sendMessageAsUser,
         cleanUpMessage: scriptMod.cleanUpMessage,
+        getStoppingStrings: scriptMod.getStoppingStrings,
         getBiasStrings: scriptMod.getBiasStrings,
         baseChatReplace: scriptMod.baseChatReplace,
         parseMesExamples: scriptMod.parseMesExamples,

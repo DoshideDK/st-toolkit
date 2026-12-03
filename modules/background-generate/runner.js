@@ -417,6 +417,22 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
     const response = await native.sendOpenAIRequest(genType, promptMessages, task.abortController.signal);
 
     if (typeof response === 'function') {
+      const stoppingStrings = native.getStoppingStrings(false, false, 'openai');
+      task.formatStreamDisplay = () => {
+        task.displayText = task.text
+          ? native.cleanUpMessage({
+              getMessage: task.text,
+              isImpersonate: false,
+              isContinue: false,
+              displayIncompleteSentences: true,
+              stoppingStrings,
+            })
+          : '';
+        task.displayReasoning = task.reasoning
+          ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
+          : '';
+      };
+
       for await (const chunk of response()) {
         if (task.status === 'stopped') break;
         let rawText = typeof chunk?.text === 'string' ? chunk.text : '';
@@ -550,6 +566,7 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
       toastr.error(`「${task.chName}」后台生成出错：${err?.message || err}`, '后台生成');
     })
     .finally(() => {
+      task.formatStreamDisplay = null;
       tasks.delete(task.id);
       releaseKeepAlive(`bg:${task.id}`, { notify: false });
       notifyState(task.chatKey);
