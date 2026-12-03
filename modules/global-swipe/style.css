@@ -12,8 +12,9 @@ body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible:is(.stk-gs-multi, .stk-g
   interactivity: auto;
 }
 
-body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible.stk-gs-at-last.stk-gs-can-create .swipe_right {
-  opacity: 0.72 !important;
+/* 统一末层 AI 与历史楼层的左右箭头亮度，取消末条右箭头提亮 */
+body.stk-gs-enabled #chat .mes.last_mes.last_swipe :is(.swipes-counter, .swipe_right) {
+  opacity: 0.35;
 }
 
 /* 1. 模式 multi（默认）：仅多 Swipe 或正在生成的历史 AI/用户楼层显示计数与左右箭头 */
@@ -49,15 +50,8 @@ body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible:
   interactivity: auto;
 }
 
-/* 历史楼层位于末条且右箭头将触发后台新建时，与原生 .last_swipe 一致略微提亮提示（仅在按钮可见时生效） */
-body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-at-last.stk-gs-can-create:is(.stk-gs-multi, .stk-gs-generating) .swipe_right,
-body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-at-last.stk-gs-can-create .swipe_right,
-body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-at-last.stk-gs-can-create:is(:hover, :focus-within, .stk-gs-generating) .swipe_right {
-  opacity: 0.72 !important;
-}
-
 /* 悬停在按钮或计数上时高亮 */
-body.stk-gs-enabled #chat .mes.stk-gs-eligible :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
   opacity: 0.9 !important;
 }
 
