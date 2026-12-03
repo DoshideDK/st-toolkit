@@ -28,7 +28,7 @@
 │   ├── settings.js      # 基于 extensionSettings 的分模块命名空间存储
 │   ├── styles.js        # 按模块动态挂载/卸载 CSS
 │   └── ui.js            # ST 扩展设置折叠面板渲染
-├── shared/              # 跨模块共享状态与公共能力（generation.js、keep-alive.js、swipe-branch.js 等）
+├── shared/              # 跨模块共享状态与公共能力（generation.js、keep-alive.js、swipe-branch.js、floating-capsule.js 等）
 └── modules/<id>/        # 自包含业务模块（按职责拆文件 + 独立 style.css）
 ```
 
@@ -42,6 +42,7 @@
 3. **跨模块解耦**：
    - 模块间**禁止**直接 `import` 彼此内部源码，统一通过 `ctx.bus`（事件）和 `ctx.getService(targetId)`（能力调用，目标未启用时返回 `null`，调用方自行降级）协作。
    - 需要后台保活或完成提醒的模块，统一通过 `shared/keep-alive.js`（`acquireKeepAlive` / `releaseKeepAlive`）声明活动租约，禁止在保活消费端硬编码业务模块事件。
+   - 需要双端悬浮胶囊与轻量浮层面板的模块，优先复用 `shared/floating-capsule.js`（`createFloatingCapsule` / `renderCapsuleSettings`）。
 4. **统一设置面板 UI**：
    - 模块 `renderSettings` 必须复用 `styles/panel.css` 中的 `${CSS_PREFIX}-*` 表单原语（胶囊开关、下拉框、次级按钮、提示等），禁止各模块自写一套设置表单样式。
    - 设置面板内只放配置项与只读摘要，不放独立的功能启动按钮（入口统一收口到 QR 栏或扩展菜单）。
