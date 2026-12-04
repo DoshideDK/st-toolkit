@@ -42,7 +42,7 @@ export default {
   description: '在当前聊天中全文搜索所有楼层、未激活 Swipe 与隐藏依赖分支，并以分支树视图展开浏览、对比与一键跳转。',
   defaultSettings: {
     enabled: true,
-    showQrButton: true,
+    showQrButton: false,
     enableShortcut: true,
     includeReasoning: false,
   },
@@ -63,10 +63,10 @@ export default {
         <label class="${P}-row" for="${ID}_show_qr">
           <span class="${P}-row-text">
             <span class="${P}-row-title">在快捷回复栏 (QR) 显示入口</span>
-            <span class="${P}-hint">也可随时在扩展菜单中打开「分支搜索器」。</span>
+            <span class="${P}-hint">默认关闭；也可随时在扩展菜单中打开「分支搜索器」。</span>
           </span>
           <span class="${P}-switch is-sm">
-            <input id="${ID}_show_qr" type="checkbox" ${s.showQrButton !== false ? 'checked' : ''} />
+            <input id="${ID}_show_qr" type="checkbox" ${s.showQrButton === true ? 'checked' : ''} />
             <span class="${P}-switch-track" aria-hidden="true"></span>
           </span>
         </label>
@@ -121,7 +121,7 @@ export default {
     ctx.onCleanup(() => unmountExtensionsMenuEntry());
 
     qrController = createBranchExplorerQrButton(ctx, () => uiController?.open());
-    if (ctx.settings.showQrButton !== false) {
+    if (ctx.settings.showQrButton === true) {
       qrController.mount();
     }
     ctx.onCleanup(() => {

@@ -330,6 +330,86 @@
   gap: 6px;
 }
 
+/* 全聊天记录分组 */
+
+.stk-be-chat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 70%, transparent);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  overflow: hidden;
+}
+
+.stk-be-chat-group.is-dimmed {
+  opacity: 0.5;
+}
+
+.stk-be-chat-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: none;
+  background: rgba(255, 255, 255, 0.035);
+  color: inherit;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.14s ease;
+}
+
+.stk-be-chat-group-header:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.stk-be-chat-group-header.has-hit {
+  background: rgba(250, 204, 21, 0.09);
+}
+
+.stk-be-chat-chevron {
+  font-size: 10px;
+  opacity: 0.65;
+  width: 12px;
+  flex-shrink: 0;
+}
+
+.stk-be-chat-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stk-be-chat-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.stk-be-chat-empty {
+  font-size: 11.5px;
+  opacity: 0.55;
+  padding: 6px 8px;
+}
+
+.stk-be-chat-badge {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stk-be-chat-badge.is-current-chat {
+  background: rgba(74, 222, 128, 0.14);
+  color: #86efac;
+}
+
 .stk-be-linear-fold {
   display: flex;
   align-items: center;

@@ -7,6 +7,7 @@
 
 import { CSS_PREFIX } from '../../core/meta.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
+import { createAllChatsLoader, getActiveChatContext } from './chat-loader.js';
 import {
   buildSnippetHtml,
   escapeHtml,
@@ -53,13 +54,14 @@ export function createBranchExplorerUI(ctx) {
   // 数据快照
   let treeData = null;
   let searchResult = null;
+  const allChatsLoader = createAllChatsLoader(ctx);
 
   // UI 状态
   const state = {
     viewMode: 'tree', // 'tree' | 'list'
     query: '',
     role: 'all', // 'all' | 'assistant' | 'user'
-    scope: 'all', // 'all' | 'mainline' | 'non-mainline'
+    scope: 'all', // 'all' | 'mainline' | 'non-mainline' | 'all-chats'
     caseSensitive: false,
     useRegex: false,
     includeReasoning: Boolean(ctx.settings?.includeReasoning),
@@ -68,6 +70,12 @@ export function createBranchExplorerUI(ctx) {
     expandedSwipes: new Set(), // 手动展开的非主线 Swipe nodeId
     collapsedSwipes: new Set(), // 手动折叠的主线 Swipe nodeId
     expandedLinearFolds: new Set(), // 手动展开的线性段 foldKey
+    expandedChats: new Set(), // 全聊天记录模式下手动展开的历史聊天文件名
+    collapsedChats: new Set(), // 全聊天记录模式下手动收起的聊天文件名
+    allChatsLoading: false,
+    allChatsLoaded: 0,
+    allChatsTotal: 0,
+    allChatsError: '',
     currentMatchIdx: 0,
     totalPreviewMatches: 0,
     mobilePreviewOpen: false,
@@ -133,6 +141,7 @@ export function createBranchExplorerUI(ctx) {
             <button type="button" class="${CLS}-chip is-active" data-scope="all">全树</button>
             <button type="button" class="${CLS}-chip" data-scope="mainline">当前主线</button>
             <button type="button" class="${CLS}-chip" data-scope="non-mainline">仅非主线</button>
+            <button type="button" class="${CLS}-chip" data-scope="all-chats" title="检索当前角色/群组的所有历史聊天及其 Swipe 与隐藏分支">全聊天记录</button>
           </div>
 
           <div class="${CLS}-filter-group" data-group="role">
@@ -204,7 +213,7 @@ export function createBranchExplorerUI(ctx) {
 
     refs.closeBtn.addEventListener('click', close);
     refs.refreshBtn.addEventListener('click', () => {
-      rebuildIndex({ preserveSelection: true });
+      rebuildIndex({ preserveSelection: true, forceRefresh: true });
       renderAll();
     });
 
@@ -242,9 +251,17 @@ export function createBranchExplorerUI(ctx) {
     // 范围过滤
     modalEl.querySelectorAll('[data-scope]').forEach(btn => {
       btn.addEventListener('click', () => {
-        state.scope = btn.getAttribute('data-scope') || 'all';
+        const nextScope = btn.getAttribute('data-scope') || 'all';
+        if (nextScope === state.scope) return;
+        const prevIsAllChats = state.scope === 'all-chats';
+        const nextIsAllChats = nextScope === 'all-chats';
+        state.scope = nextScope;
         syncToolbarUI();
-        runSearch();
+        if (prevIsAllChats !== nextIsAllChats) {
+          rebuildIndex({ preserveSelection: false, forceRefresh: false });
+        } else {
+          runSearch();
+        }
         renderAll();
       });
     });
@@ -282,6 +299,12 @@ export function createBranchExplorerUI(ctx) {
       const action = btn.getAttribute('data-action');
       if (action === 'expandAll') {
         state.collapsedSwipes.clear();
+        state.collapsedChats.clear();
+        if (treeData.isMultiChat && Array.isArray(treeData.chatTrees)) {
+          for (const ct of treeData.chatTrees) {
+            state.expandedChats.add(ct.chatFile);
+          }
+        }
         for (const entry of treeData.flatEntries) {
           if (entry.childEntryCount > 0) {
             state.expandedSwipes.add(entry.id);
@@ -292,9 +315,11 @@ export function createBranchExplorerUI(ctx) {
         state.expandedSwipes.clear();
         state.collapsedSwipes.clear();
         state.expandedLinearFolds.clear();
+        state.expandedChats.clear();
+        state.collapsedChats.clear();
         renderNav();
       } else if (action === 'locateTail') {
-        const mainline = treeData.flatEntries.filter(en => en.isOnCurrentMainline);
+        const mainline = treeData.flatEntries.filter(en => en.isCurrentChat && en.isOnCurrentMainline);
         const last = mainline[mainline.length - 1];
         if (last) {
           selectEntry(last.id, { openMobilePreview: false, scrollNav: true });
@@ -304,6 +329,22 @@ export function createBranchExplorerUI(ctx) {
 
     // 左侧导航事件委托
     refs.navScroll.addEventListener('click', e => {
+      const chatToggle = e.target.closest('[data-toggle-chat]');
+      if (chatToggle) {
+        e.stopPropagation();
+        const chatFile = chatToggle.getAttribute('data-toggle-chat');
+        const isCurrentlyExpanded = chatToggle.getAttribute('data-expanded') === 'true';
+        if (isCurrentlyExpanded) {
+          state.expandedChats.delete(chatFile);
+          state.collapsedChats.add(chatFile);
+        } else {
+          state.collapsedChats.delete(chatFile);
+          state.expandedChats.add(chatFile);
+        }
+        renderNav();
+        return;
+      }
+
       const toggleBtn = e.target.closest('[data-toggle-swipe]');
       if (toggleBtn) {
         e.stopPropagation();
@@ -438,27 +479,89 @@ export function createBranchExplorerUI(ctx) {
     refs.listHint.hidden = state.viewMode !== 'list';
   }
 
-  function rebuildIndex({ preserveSelection = true } = {}) {
-    const stCtx = ctx.st.getContext();
-    const chat = Array.isArray(stCtx?.chat) ? stCtx.chat : [];
-    treeData = buildChatBranchTree(chat);
-
+  function updateStatsText() {
+    if (!treeData || !refs.stats) return;
     const { stats } = treeData;
     const altTotal = stats.altSwipeEntries + stats.hiddenEntries;
+    if (treeData.isMultiChat) {
+      const progressPart = state.allChatsLoading
+        ? ` · 加载中 ${state.allChatsLoaded}/${state.allChatsTotal}`
+        : '';
+      refs.stats.textContent =
+        `共 ${stats.chatCount} 个聊天 · 总条目 ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
+        (altTotal > 0 ? ` · 非主线 ${altTotal}` : '') +
+        progressPart;
+      return;
+    }
     refs.stats.textContent =
       `主线 ${stats.mainlineFloors} 层 · 总条目 ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
       (altTotal > 0 ? ` · 非主线 ${altTotal}` : '');
+  }
 
+  function applyTreeData(nextTreeData, { preserveSelection = true } = {}) {
+    treeData = nextTreeData;
+    updateStatsText();
     runSearch();
 
     if (!preserveSelection || !state.selectedId || !treeData.entryById.has(state.selectedId)) {
       if (searchResult?.matches?.length > 0) {
         state.selectedId = searchResult.matches[0].entry.id;
       } else {
-        const mainline = treeData.flatEntries.filter(en => en.isOnCurrentMainline);
+        const mainline = treeData.flatEntries.filter(en => en.isCurrentChat && en.isOnCurrentMainline);
         state.selectedId = mainline[mainline.length - 1]?.id || treeData.flatEntries[0]?.id || null;
       }
     }
+  }
+
+  function rebuildIndex({ preserveSelection = true, forceRefresh = false } = {}) {
+    const stCtx = ctx.st.getContext();
+    const chat = Array.isArray(stCtx?.chat) ? stCtx.chat : [];
+    const info = getActiveChatContext(ctx);
+    const curFile = info?.currentFile || '';
+
+    if (state.scope !== 'all-chats') {
+      allChatsLoader.abort();
+      state.allChatsLoading = false;
+      state.allChatsError = '';
+      const singleTree = buildChatBranchTree(chat, { chatFile: curFile, isCurrentChat: true });
+      applyTreeData(singleTree, { preserveSelection });
+      return;
+    }
+
+    // 全聊天记录模式：先立即呈现当前聊天，同时按并发池增量拉取其余聊天并复用 buildChatBranchTree
+    state.allChatsLoading = true;
+    state.allChatsError = '';
+    state.allChatsLoaded = 0;
+    state.allChatsTotal = 0;
+
+    allChatsLoader
+      .loadAllChats({
+        forceRefresh,
+        onProgress: ({ merged, loadedFiles, totalFiles, done }) => {
+          if (!isOpen || state.scope !== 'all-chats') return;
+          state.allChatsLoaded = loadedFiles;
+          state.allChatsTotal = totalFiles;
+          state.allChatsLoading = !done;
+          applyTreeData(merged, { preserveSelection: true });
+          renderAll();
+        },
+      })
+      .then(result => {
+        if (!isOpen || state.scope !== 'all-chats' || result.aborted) return;
+        state.allChatsLoading = false;
+        state.allChatsLoaded = result.loadedFiles;
+        state.allChatsTotal = result.totalFiles;
+        applyTreeData(result.merged, { preserveSelection });
+        renderAll();
+      })
+      .catch(err => {
+        if (!isOpen || state.scope !== 'all-chats') return;
+        console.warn('[分支搜索器] 加载全聊天记录失败:', err);
+        state.allChatsLoading = false;
+        state.allChatsError = err?.message || '加载全聊天记录失败';
+        updateStatsText();
+        renderAll();
+      });
   }
 
   function runSearch() {
@@ -473,16 +576,23 @@ export function createBranchExplorerUI(ctx) {
     });
 
     refs.searchInput.classList.toggle('has-error', Boolean(searchResult.error));
-    refs.hitSummary.classList.toggle('is-error', Boolean(searchResult.error));
+    refs.hitSummary.classList.toggle('is-error', Boolean(searchResult.error || state.allChatsError));
 
     if (searchResult.error) {
       refs.hitSummary.textContent = `正则错误: ${searchResult.error}`;
+    } else if (state.allChatsError) {
+      refs.hitSummary.textContent = state.allChatsError;
     } else if (searchResult.compiled.active) {
-      refs.hitSummary.textContent = `命中 ${searchResult.matches.length} 条消息（共 ${searchResult.totalOccurrences} 处）`;
+      const loadingSuffix = state.allChatsLoading
+        ? `（扫描中 ${state.allChatsLoaded}/${state.allChatsTotal}…）`
+        : '';
+      refs.hitSummary.textContent = `命中 ${searchResult.matches.length} 条消息（共 ${searchResult.totalOccurrences} 处）${loadingSuffix}`;
       // 若当前选中项不在命中列表中，自动切到第一条命中结果方便即时预览
       if (searchResult.matches.length > 0 && !searchResult.matchById.has(state.selectedId)) {
         state.selectedId = searchResult.matches[0].entry.id;
       }
+    } else if (state.allChatsLoading) {
+      refs.hitSummary.textContent = `正在加载全聊天记录 ${state.allChatsLoaded}/${state.allChatsTotal}…`;
     } else {
       refs.hitSummary.textContent = '';
     }
@@ -510,9 +620,9 @@ export function createBranchExplorerUI(ctx) {
   /**
    * 预计算每个分支节点子树内的命中数，以便树视图自动展开含命中的隐藏子树并显示提示徽章。
    */
-  function computeSubtreeHitMap() {
+  function computeSubtreeHitMap(rootItems) {
     const map = new Map();
-    if (!treeData || !searchResult?.compiled?.active) return map;
+    if (!rootItems || !searchResult?.compiled?.active) return map;
 
     const visitSegment = items => {
       let total = 0;
@@ -531,11 +641,11 @@ export function createBranchExplorerUI(ctx) {
       return total;
     };
 
-    visitSegment(treeData.root);
+    visitSegment(rootItems);
     return map;
   }
 
-  function renderEntryCardHtml(entry, { isBranchSwipe = false, hasChildren = false, isExpanded = false, subtreeHits = null, showTrail = false } = {}) {
+  function renderEntryCardHtml(entry, { isBranchSwipe = false, hasChildren = false, isExpanded = false, subtreeHits = null, showTrail = false, showChatBadge = false } = {}) {
     const queryActive = Boolean(searchResult?.compiled?.active);
     const matchInfo = searchResult?.matchById.get(entry.id) || null;
     const isSelected = state.selectedId === entry.id;
@@ -571,6 +681,10 @@ export function createBranchExplorerUI(ctx) {
       ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏 (is_system)"></i>`
       : '';
 
+    const chatBadge = showChatBadge && entry.chatFile
+      ? `<span class="${CLS}-badge ${CLS}-chat-badge${entry.isCurrentChat ? ' is-current-chat' : ''}" title="${escapeHtml(entry.chatFile)}">${entry.isCurrentChat ? '当前聊天' : escapeHtml(entry.chatFile)}</span>`
+      : '';
+
     const trailText = showTrail ? formatTrailText(entry.trail) : '';
     const trailHtml = trailText ? `<div class="${CLS}-node-trail" title="${escapeHtml(trailText)}">路径: ${escapeHtml(trailText)}</div>` : '';
 
@@ -588,6 +702,7 @@ export function createBranchExplorerUI(ctx) {
           ${swipeBadge}
           ${childBadge}
           ${hitBadge}
+          ${chatBadge}
         </div>
         <div class="${CLS}-node-snippet">${snippetHtml || '<span style="opacity:0.5">（空消息）</span>'}</div>
         ${trailHtml}
@@ -725,7 +840,58 @@ export function createBranchExplorerUI(ctx) {
     }
 
     if (state.viewMode === 'tree') {
-      const subtreeHitMap = computeSubtreeHitMap();
+      if (treeData.isMultiChat && Array.isArray(treeData.chatTrees)) {
+        const queryActive = Boolean(searchResult?.compiled?.active);
+        const sections = treeData.chatTrees.map(chatTree => {
+          const hitCount = queryActive
+            ? chatTree.flatEntries.reduce((acc, en) => acc + (searchResult.matchById.has(en.id) ? 1 : 0), 0)
+            : 0;
+          const hasSelected = Boolean(state.selectedId && chatTree.entryById.has(state.selectedId));
+          let isExpanded = false;
+          if (state.expandedChats.has(chatTree.chatFile)) {
+            isExpanded = true;
+          } else if (state.collapsedChats.has(chatTree.chatFile)) {
+            isExpanded = false;
+          } else if (queryActive) {
+            isExpanded = hitCount > 0;
+          } else {
+            isExpanded = chatTree.isCurrentChat || hasSelected;
+          }
+
+          const isDimmed = queryActive && hitCount === 0;
+          const bodyHtml = isExpanded
+            ? `<div class="${CLS}-chat-group-body">${
+                chatTree.root.length > 0
+                  ? renderTreeSegmentHtml(chatTree.root, chatTree.chatFile, computeSubtreeHitMap(chatTree.root))
+                  : `<div class="${CLS}-chat-empty">（空聊天记录）</div>`
+              }</div>`
+            : '';
+
+          return `
+            <div class="${CLS}-chat-group${isDimmed ? ' is-dimmed' : ''}">
+              <button
+                type="button"
+                class="${CLS}-chat-group-header${hitCount > 0 ? ' has-hit' : ''}"
+                data-toggle-chat="${escapeHtml(chatTree.chatFile)}"
+                data-expanded="${isExpanded}"
+              >
+                <i class="fa-solid fa-chevron-${isExpanded ? 'down' : 'right'} ${CLS}-chat-chevron"></i>
+                <i class="fa-regular fa-comments" style="opacity:0.65"></i>
+                <span class="${CLS}-chat-name" title="${escapeHtml(chatTree.chatFile)}">${escapeHtml(chatTree.chatFile || '未命名聊天')}</span>
+                ${chatTree.isCurrentChat ? `<span class="${CLS}-badge is-mainline">当前</span>` : ''}
+                <span class="${CLS}-badge">${chatTree.stats.totalEntries} 条</span>
+                ${chatTree.stats.branchPoints > 0 ? `<span class="${CLS}-badge">${chatTree.stats.branchPoints} 分叉</span>` : ''}
+                ${hitCount > 0 ? `<span class="${CLS}-badge is-hit">命中 ${hitCount}</span>` : ''}
+              </button>
+              ${bodyHtml}
+            </div>
+          `;
+        });
+        refs.navScroll.innerHTML = `<div class="${CLS}-tree-root">${sections.join('')}</div>`;
+        return;
+      }
+
+      const subtreeHitMap = computeSubtreeHitMap(treeData.root);
       const treeHtml = renderTreeSegmentHtml(treeData.root, 'root', subtreeHitMap);
       refs.navScroll.innerHTML = `<div class="${CLS}-tree-root">${treeHtml}</div>`;
       return;
@@ -743,7 +909,8 @@ export function createBranchExplorerUI(ctx) {
       return;
     }
 
-    const cards = list.map(item => renderEntryCardHtml(item.entry, { showTrail: true })).join('');
+    const showChatBadge = Boolean(treeData.isMultiChat);
+    const cards = list.map(item => renderEntryCardHtml(item.entry, { showTrail: true, showChatBadge })).join('');
     refs.navScroll.innerHTML = `<div class="${CLS}-list">${cards}</div>`;
   }
 
@@ -839,7 +1006,9 @@ export function createBranchExplorerUI(ctx) {
     // 跳转按钮状态
     const hasGlobalSwipe = Boolean(ctx.getService('global-swipe')?.revealBranchPath);
     const canJump = entry.isOnCurrentMainline || hasGlobalSwipe;
-    const jumpLabel = entry.isOnCurrentMainline ? '滚动定位到此处' : '切换分支并跳转';
+    const jumpLabel = !entry.isCurrentChat
+      ? '切换聊天并跳转'
+      : (entry.isOnCurrentMainline ? '滚动定位到此处' : '切换分支并跳转');
     const jumpTitle = canJump ? jumpLabel : '需启用「全局 Swipe」模块以切换到其他 Swipe / 隐藏分支';
 
     const reasoningBlockHtml = entry.reasoning
@@ -871,6 +1040,7 @@ export function createBranchExplorerUI(ctx) {
           <i class="fa-solid fa-arrow-left"></i><span>返回列表</span>
         </button>
         <div class="${CLS}-preview-meta">
+          ${!entry.isCurrentChat && entry.chatFile ? `<span class="${CLS}-badge ${CLS}-chat-badge" title="${escapeHtml(entry.chatFile)}"><i class="fa-regular fa-comments"></i> ${escapeHtml(entry.chatFile)}</span>` : ''}
           <span class="${CLS}-floor-id">#${entry.mesId}</span>
           <span class="${CLS}-preview-name">${escapeHtml(entry.name)}</span>
           <span class="${CLS}-badge ${loc.cls}">${loc.label}</span>
@@ -944,9 +1114,13 @@ export function createBranchExplorerUI(ctx) {
     // 同步左侧选中高亮，不整体重建导航 DOM（除非目标节点当前不在 DOM 中）
     let card = refs.navScroll.querySelector(`[data-entry-id="${CSS.escape(entryId)}"]`);
     if (!card && state.viewMode === 'tree') {
-      // 目标可能在折叠的祖先分支中：展开其祖先并重绘树
+      // 目标可能在折叠的祖先分支或聊天分组中：展开其所属聊天与祖先并重绘树
       const entry = treeData.entryById.get(entryId);
       if (entry) {
+        if (entry.chatFile) {
+          state.collapsedChats.delete(entry.chatFile);
+          state.expandedChats.add(entry.chatFile);
+        }
         for (const t of entry.trail) {
           state.collapsedSwipes.delete(t.nodeId);
           state.expandedSwipes.add(t.nodeId);
@@ -993,8 +1167,33 @@ export function createBranchExplorerUI(ctx) {
   async function jumpToEntry(entry) {
     const gs = ctx.getService('global-swipe');
 
+    if (!entry.isOnCurrentMainline && !gs?.revealBranchPath) {
+      toastr.warning('请先启用「全局 Swipe」模块后再跳转到其他 Swipe 或隐藏分支', '分支搜索器');
+      return;
+    }
+
+    close();
+
+    // 若目标位于其他历史聊天文件，先切换到该聊天
+    if (!entry.isCurrentChat && entry.chatFile) {
+      const info = getActiveChatContext(ctx);
+      const stCtx = ctx.st.getContext();
+      try {
+        if (info?.isGroup) {
+          await stCtx.openGroupChat(info.groupId, entry.chatFile);
+        } else {
+          await stCtx.openCharacterChat(entry.chatFile);
+        }
+        // 等待新聊天 DOM 稳定一帧
+        await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+      } catch (err) {
+        console.warn('[分支搜索器] 切换聊天文件失败:', entry.chatFile, err);
+        toastr.error(`切换聊天「${entry.chatFile}」失败`, '分支搜索器');
+        return;
+      }
+    }
+
     if (entry.isOnCurrentMainline) {
-      close();
       const ok = gs?.scrollToMessage
         ? gs.scrollToMessage(entry.mesId, { flash: true })
         : fallbackScrollToMessage(entry.mesId);
@@ -1003,13 +1202,6 @@ export function createBranchExplorerUI(ctx) {
       }
       return;
     }
-
-    if (!gs?.revealBranchPath) {
-      toastr.warning('请先启用「全局 Swipe」模块后再跳转到其他 Swipe 或隐藏分支', '分支搜索器');
-      return;
-    }
-
-    close();
 
     // 若本节点自身不可滑（如隐藏分支中的系统提示），先按祖先路径展开分支，再滚动定位到目标楼层
     if (!entry.swipeable) {
@@ -1060,6 +1252,8 @@ export function createBranchExplorerUI(ctx) {
     if (!isOpen) return;
     isOpen = false;
     clearTimeout(searchDebounceTimer);
+    allChatsLoader.abort();
+    state.allChatsLoading = false;
     window.removeEventListener('keydown', onGlobalKeyDown, true);
     if (backdropEl) {
       backdropEl.hidden = true;
@@ -1079,6 +1273,7 @@ export function createBranchExplorerUI(ctx) {
 
   function destroy() {
     close();
+    allChatsLoader.clearCache();
     if (backdropEl) {
       backdropEl.remove();
       backdropEl = null;

@@ -164,6 +164,7 @@ export function passesFilters(entry, { role = 'all', scope = 'all' } = {}) {
 
   if (scope === 'mainline' && !entry.isOnCurrentMainline) return false;
   if (scope === 'non-mainline' && entry.isOnCurrentMainline) return false;
+  // 'all' 与 'all-chats' 均包含各自范围内的全部主线与非主线分支
   return true;
 }
 

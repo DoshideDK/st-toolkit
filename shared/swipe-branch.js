@@ -505,7 +505,7 @@ function readSwipeContent(msg, swipeIndex, isActiveInFloor) {
  *   },
  * }}
  */
-export function buildChatBranchTree(chatArray) {
+export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = true, idPrefix = '' } = {}) {
   const flatEntries = [];
   const entryById = new Map();
   const floorSwipesMap = new Map();
@@ -518,19 +518,21 @@ export function buildChatBranchTree(chatArray) {
   };
 
   if (!Array.isArray(chatArray) || chatArray.length === 0) {
-    return { root: [], flatEntries, entryById, floorSwipesMap, stats };
+    return { chatFile, isCurrentChat, root: [], flatEntries, entryById, floorSwipesMap, stats };
   }
 
+  const keyPrefix = idPrefix ? `${idPrefix}::` : '';
+
   function makeNodeId(ancestorSteps, mesId, swipeIndex) {
-    if (!ancestorSteps.length) return `${mesId}:${swipeIndex}`;
+    if (!ancestorSteps.length) return `${keyPrefix}${mesId}:${swipeIndex}`;
     const prefix = ancestorSteps.map(s => `${s.mesId}:${s.swipeIndex}`).join('/');
-    return `${prefix}/${mesId}:${swipeIndex}`;
+    return `${keyPrefix}${prefix}/${mesId}:${swipeIndex}`;
   }
 
   function makeFloorKey(ancestorSteps, mesId) {
-    if (!ancestorSteps.length) return `root#${mesId}`;
+    if (!ancestorSteps.length) return `${keyPrefix}root#${mesId}`;
     const prefix = ancestorSteps.map(s => `${s.mesId}:${s.swipeIndex}`).join('/');
-    return `${prefix}#${mesId}`;
+    return `${keyPrefix}${prefix}#${mesId}`;
   }
 
   function walkSegment(messages, baseMesId, ancestorSteps, ancestorTrail, isLiveBranch) {
@@ -577,6 +579,8 @@ export function buildChatBranchTree(chatArray) {
         const entry = {
           id,
           floorKey,
+          chatFile,
+          isCurrentChat,
           mesId,
           swipeIndex: activeSwipeId,
           swipeCount: 1,
@@ -640,6 +644,8 @@ export function buildChatBranchTree(chatArray) {
         const entry = {
           id,
           floorKey,
+          chatFile,
+          isCurrentChat,
           mesId,
           swipeIndex: s,
           swipeCount,
@@ -719,5 +725,5 @@ export function buildChatBranchTree(chatArray) {
   }
 
   const { items: root } = walkSegment(chatArray, 0, [], [], true);
-  return { root, flatEntries, entryById, floorSwipesMap, stats };
+  return { chatFile, isCurrentChat, root, flatEntries, entryById, floorSwipesMap, stats };
 }
