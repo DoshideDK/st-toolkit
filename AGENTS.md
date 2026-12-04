@@ -23,6 +23,7 @@
 ├── core/                # 基础设施层（不含业务逻辑）
 │   ├── meta.js          # 唯一扩展命名与前缀定义
 │   ├── st-bridge.js     # SillyTavern 接口适配层（优先 getContext()，集中隔离内部模块）
+│   ├── interceptor.js   # 统一 generate_interceptor 调度中心（支持模块热启停注册）
 │   ├── bus.js           # 跨模块 EventTarget 事件总线
 │   ├── registry.js      # 模块注册、热启停生命周期、服务发现 getService()
 │   ├── settings.js      # 基于 extensionSettings 的分模块命名空间存储
@@ -50,6 +51,13 @@
    - 优先使用 `ctx.st.getContext()` 与 `ctx.st.on()`；需要导入 ST 内部模块时统一收口到 `core/st-bridge.js`（用 `new URL('./...', window.location.href).href` 解析，避免相对路径层级问题）。
    - 不在页面下方随意注入多余按钮，模块配置统一收口在 `renderSettings` 折叠区。
    - 动态干预 ST 原生行为（如自动滚动、快捷键、触摸滑动）时，优先走捕获阶段事件拦截或单节点属性包装（且卸载时无痕还原），**禁止**通过临时改写 `power_user` 字段来间接控制行为，以免触发 `saveSettingsDebounced()` 污染用户的 `settings.json`。
+6. **数据持久化默认放服务端**：
+   - 所有配置项、预设与业务记录默认持久化到 **SillyTavern 服务端**：全局级数据存入 `ctx.settings` 并通过 `ctx.saveSettings()`（`saveSettingsDebounced()`）写入服务端 `settings.json`；聊天级数据存入 `chatMetadata` 或消息 `extra` 并通过 `saveChat()` 写入对应 `.jsonl`。
+   - **禁止**将配置或业务数据仅存在浏览器 `localStorage` / `sessionStorage`；浏览器本地存储仅允许用于可随时重建的客户端加速缓存，或纯本机屏幕相关的 UI 几何状态（如浮窗坐标/尺寸）。
+7. **聊天区注入 UI 与拦截器实践**：
+   - **UI 与行为 1:1 对齐**：注入聊天流的虚拟元素（如幽灵摘要），DOM 位置、显隐与删除语义必须与实际发给模型的注入行为严格一致（独立插在两层 `.mes` 之间而非嵌在楼层内部，避免隐藏楼层时视觉与注入脱节）。
+   - **防御自定义 CSS 主题**：向 `#chat` 注入独立直接子节点时，必须显式约束 `width` / `max-width`、`min-width: 0`、`flex-shrink: 0`、`overflow: hidden`（单行省略文本用 `flex: 1 1 0%`），防止主题把 `#chat` 设为居中 `flex-column` 时被长文本撑宽并左右裁切；使用 `float` 操作栏与块级正文混排时，浮动按钮容器须加 `position: relative; z-index: 2;` 防止被块盒截获点击。
+   - **热开关收口**：生成拦截器统一通过 `core/interceptor.js` 注册并在 `onCleanup` 注销；模块注册的斜杠命令须在 `onCleanup` 清理 `SlashCommandParser.commands[name]`，避免热开关重复注册告警。
 
 ---
 
