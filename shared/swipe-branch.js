@@ -3,6 +3,7 @@
  * 供 global-swipe 与 background-generate 共同使用，避免模块间直接相互 import。
  */
 
+import { bus } from '../core/bus.js';
 import { CSS_PREFIX } from '../core/meta.js';
 
 /** 存于 msg.swipe_info[swipeId] 上，保存该 swipe 对应的后续楼层数组 */
@@ -139,11 +140,14 @@ export function restorePrefixGhosts(chat, mesId, targetInfo, hadCurrentGhosts = 
     }
   }
 
-  if (changed && typeof globalThis.__ccRefreshGhostSummaries === 'function') {
-    try {
-      globalThis.__ccRefreshGhostSummaries();
-    } catch (_) {
-      // 忽略外部扩展刷新异常
+  if (changed) {
+    bus.emit('compress:ghosts:changed');
+    if (typeof globalThis.__ccRefreshGhostSummaries === 'function') {
+      try {
+        globalThis.__ccRefreshGhostSummaries();
+      } catch (_) {
+        // 忽略外部扩展刷新异常
+      }
     }
   }
   return changed;

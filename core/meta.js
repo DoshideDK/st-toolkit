@@ -8,3 +8,4 @@ export const VERSION = '0.1.0';
 export const SETTINGS_KEY = 'st_toolkit_ext';
 export const CSS_PREFIX = 'stk';
 export const LOG_PREFIX = `[${DISPLAY_NAME}]`;
+export const INTERCEPTOR_NAME = `${CSS_PREFIX}GenerateInterceptor`;

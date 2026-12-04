@@ -7,5 +7,6 @@
   "css": "styles/panel.css",
   "author": "dk",
   "version": "0.1.0",
-  "homePage": ""
+  "homePage": "",
+  "generate_interceptor": "stkGenerateInterceptor"
 }
