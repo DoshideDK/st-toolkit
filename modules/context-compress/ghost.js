@@ -129,20 +129,17 @@ export function renderGhostSummaryForMes(mesId, stCtx) {
   if (!ghost) return;
 
   const P = CSS_PREFIX;
-  const preview = ghost.text.replace(/\s+/g, ' ').slice(0, 48);
   const $card = $(`
     <div class="${CARD_CLASS}" data-mesid="${mesId}">
-      <div class="${P}-ghost-header">
-        <i class="fa-solid fa-file-zipper ${P}-ghost-icon" aria-hidden="true"></i>
-        <span class="${P}-ghost-title">压缩摘要（幽灵）</span>
-        <span class="${P}-ghost-preview"></span>
+      <div class="${P}-ghost-main">
         <div class="${P}-ghost-actions">
           <button type="button" class="${P}-ghost-btn ${P}-ghost-toggle" title="展开/收起摘要">展开</button>
           <button type="button" class="${P}-ghost-btn ${P}-ghost-edit" title="编辑摘要（仅影响本世界线）">编辑</button>
           <button type="button" class="${P}-ghost-btn ${P}-ghost-del" title="移除本世界线的幽灵摘要">移除</button>
         </div>
+        <i class="fa-solid fa-file-zipper ${P}-ghost-icon" title="压缩摘要" aria-hidden="true"></i>
+        <div class="${P}-ghost-content"></div>
       </div>
-      <div class="${P}-ghost-body" hidden></div>
       <div class="${P}-ghost-editor" hidden>
         <textarea class="${P}-ghost-textarea text_pole" rows="6"></textarea>
         <div class="${P}-ghost-editor-actions">
@@ -153,8 +150,7 @@ export function renderGhostSummaryForMes(mesId, stCtx) {
     </div>
   `);
 
-  $card.find(`.${P}-ghost-preview`).text(preview + (ghost.text.length > 48 ? '…' : ''));
-  $card.find(`.${P}-ghost-body`).text(ghost.text);
+  $card.find(`.${P}-ghost-content`).text(ghost.text);
 
   const $block = $mes.find('.mes_block').first();
   if ($block.length) $block.append($card);
@@ -185,13 +181,23 @@ export function bindGhostCardHandlers(st, onMutated) {
   const $doc = $(document);
   $doc.off(EVENT_NS);
 
+  const setExpanded = ($card, expanded) => {
+    $card.toggleClass('is-expanded', expanded);
+    $card.find(`.${P}-ghost-toggle`).text(expanded ? '收起' : '展开');
+  };
+
   $doc.on(`click${EVENT_NS}`, `.${P}-ghost-toggle`, function (e) {
     e.stopPropagation();
     const $card = $(this).closest(`.${CARD_CLASS}`);
-    const $body = $card.find(`.${P}-ghost-body`);
-    const isHidden = $body.prop('hidden');
-    $body.prop('hidden', !isHidden);
-    $(this).text(isHidden ? '收起' : '展开');
+    if ($card.hasClass('is-editing')) return;
+    setExpanded($card, !$card.hasClass('is-expanded'));
+  });
+
+  $doc.on(`click${EVENT_NS}`, `.${P}-ghost-content`, function (e) {
+    const $card = $(this).closest(`.${CARD_CLASS}`);
+    if ($card.hasClass('is-expanded') || $card.hasClass('is-editing')) return;
+    e.stopPropagation();
+    setExpanded($card, true);
   });
 
   $doc.on(`click${EVENT_NS}`, `.${P}-ghost-edit`, function (e) {
@@ -201,8 +207,8 @@ export function bindGhostCardHandlers(st, onMutated) {
     const stCtx = st.getContext();
     const ghost = getGhostSummary(stCtx.chat?.[mesId], stCtx);
     if (!ghost) return;
-    $card.find(`.${P}-ghost-body`).prop('hidden', true);
-    $card.find(`.${P}-ghost-toggle`).text('展开');
+    setExpanded($card, false);
+    $card.addClass('is-editing');
     $card.find(`.${P}-ghost-textarea`).val(ghost.text);
     $card.find(`.${P}-ghost-editor`).prop('hidden', false);
   });
@@ -210,6 +216,7 @@ export function bindGhostCardHandlers(st, onMutated) {
   $doc.on(`click${EVENT_NS}`, `.${P}-ghost-cancel`, function (e) {
     e.stopPropagation();
     const $card = $(this).closest(`.${CARD_CLASS}`);
+    $card.removeClass('is-editing');
     $card.find(`.${P}-ghost-editor`).prop('hidden', true);
   });
 

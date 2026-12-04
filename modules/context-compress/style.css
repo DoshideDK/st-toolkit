@@ -37,42 +37,82 @@
   border: 1px dashed var(--SmartThemeBorderColor, rgba(160, 180, 220, 0.35));
   background: var(--SmartThemeBlurTintColor, rgba(20, 24, 34, 0.35));
   font-size: 0.86em;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
-.stk-ghost-header {
+/* 折叠态：单行图标 + 截断预览 + 右侧操作按钮 */
+.stk-ghost-main {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
 .stk-ghost-icon {
-  opacity: 0.75;
+  order: 0;
+  opacity: 0.72;
   flex-shrink: 0;
+  font-size: 0.95em;
 }
 
-.stk-ghost-title {
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-  opacity: 0.9;
-}
-
-.stk-ghost-preview {
+.stk-ghost-content {
+  order: 1;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.6;
+  opacity: 0.72;
+  cursor: pointer;
+}
+
+.stk-ghost-content:hover {
+  opacity: 0.9;
 }
 
 .stk-ghost-actions {
+  order: 2;
   display: flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* 展开态：原地无缝扩充为完整多行正文，图标居左、操作按钮贴右上角 */
+.stk-ghost-card.is-expanded .stk-ghost-main {
+  display: block;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-main::after {
+  content: '';
+  display: block;
+  clear: both;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-actions {
+  float: right;
+  margin: 0 0 4px 10px;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-icon {
+  float: left;
+  margin: 3px 7px 0 0;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-content {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: visible;
+  text-overflow: clip;
+  opacity: 0.92;
+  cursor: text;
+}
+
+/* 编辑态：保留顶部图标与操作栏，下方原地显示输入框 */
+.stk-ghost-card.is-editing .stk-ghost-content {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .stk-ghost-btn {
@@ -90,15 +130,6 @@
 .stk-ghost-btn:hover {
   opacity: 1;
   background: rgba(255, 255, 255, 0.08);
-}
-
-.stk-ghost-body {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
-  white-space: pre-wrap;
-  word-break: break-word;
-  opacity: 0.9;
 }
 
 .stk-ghost-editor {
