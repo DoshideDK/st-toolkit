@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { CSS_PREFIX } from '../../core/meta.js';
+import { saveSettings } from '../../core/settings.js';
 import { st } from '../../core/st-bridge.js';
 import { DEFAULT_CAPSULE_CONFIG, ensureCapsuleConfig } from '../../shared/floating-capsule.js';
 import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
@@ -7,7 +8,7 @@ import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../share
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
 export const DEFAULT_MAX_RECENT_TASKS = 50;
-const RECENT_STORAGE_KEY = `${CSS_PREFIX}_bg_recent_tasks_v1`;
+const LEGACY_LOCAL_RECENT_KEY = `${CSS_PREFIX}_bg_recent_tasks_v1`;
 
 export const CAPSULE_EXTRA_DEFAULTS = Object.freeze({
   activeLimit: 5,
@@ -194,60 +195,86 @@ export function getMaxRecentTasks() {
   return normalizeMaxRecent(runtime.settings?.maxRecent, DEFAULT_MAX_RECENT_TASKS);
 }
 
-export function saveRecentTasksToStorage() {
-  try {
-    if (!isPersistRecentEnabled()) {
-      window.localStorage.removeItem(RECENT_STORAGE_KEY);
-      return;
-    }
-    const max = getMaxRecentTasks();
-    if (recentTasks.length > max) {
-      recentTasks.length = max;
-    }
-    window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recentTasks));
-  } catch (err) {
-    console.warn(LOG, '保存最近记录失败:', err);
-  }
+function sanitizeRecentItem(item) {
+  if (!item || typeof item !== 'object' || !item.id) return null;
+  return {
+    id: String(item.id),
+    mode: item.mode || 'send',
+    chatKey: String(item.chatKey || ''),
+    avatarUrl: String(item.avatarUrl || ''),
+    chName: String(item.chName || ''),
+    fileName: String(item.fileName || ''),
+    targetMesId: Number.isInteger(item.targetMesId) ? item.targetMesId : -1,
+    swipeIndex: Number.isInteger(item.swipeIndex) ? item.swipeIndex : 0,
+    startedIso: item.startedIso ? String(item.startedIso) : '',
+    finishedIso: item.finishedIso ? String(item.finishedIso) : null,
+    chars: Number(item.chars) || 0,
+    finishedAt: Number(item.finishedAt) || Date.now(),
+    status: item.status || 'done',
+    errorMessage: String(item.errorMessage || ''),
+    unread: Boolean(item.unread),
+  };
 }
 
-export function loadRecentTasksFromStorage() {
-  recentTasks.length = 0;
-  if (!isPersistRecentEnabled()) return;
-  try {
-    const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return;
-    const max = getMaxRecentTasks();
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object' || !item.id) continue;
-      recentTasks.push({
-        id: String(item.id),
-        mode: item.mode || 'send',
-        chatKey: String(item.chatKey || ''),
-        avatarUrl: String(item.avatarUrl || ''),
-        chName: String(item.chName || ''),
-        fileName: String(item.fileName || ''),
-        targetMesId: Number.isInteger(item.targetMesId) ? item.targetMesId : -1,
-        swipeIndex: Number.isInteger(item.swipeIndex) ? item.swipeIndex : 0,
-        startedIso: item.startedIso ? String(item.startedIso) : '',
-        finishedIso: item.finishedIso ? String(item.finishedIso) : null,
-        chars: Number(item.chars) || 0,
-        finishedAt: Number(item.finishedAt) || Date.now(),
-        status: item.status || 'done',
-        errorMessage: String(item.errorMessage || ''),
-        unread: Boolean(item.unread),
-      });
-      if (recentTasks.length >= max) break;
+export function persistRecentTasks() {
+  const s = runtime.settings;
+  if (!s) return;
+  if (!isPersistRecentEnabled()) {
+    if (Array.isArray(s.recentTasks) && s.recentTasks.length > 0) {
+      s.recentTasks = [];
+      saveSettings();
     }
-  } catch (err) {
-    console.warn(LOG, '读取最近记录失败:', err);
+    return;
+  }
+  const max = getMaxRecentTasks();
+  if (recentTasks.length > max) {
+    recentTasks.length = max;
+  }
+  s.recentTasks = recentTasks.map(item => ({ ...item }));
+  saveSettings();
+}
+
+export function loadPersistedRecentTasks() {
+  recentTasks.length = 0;
+  const s = runtime.settings;
+  if (!s || !isPersistRecentEnabled()) return;
+
+  const max = getMaxRecentTasks();
+  let source = Array.isArray(s.recentTasks) ? s.recentTasks : [];
+  let migratedFromLocal = false;
+
+  // 若服务端尚无记录，顺带从旧 localStorage 一次性迁移并清理
+  if (source.length === 0) {
+    try {
+      const raw = window.localStorage.getItem(LEGACY_LOCAL_RECENT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          source = parsed;
+          migratedFromLocal = true;
+        }
+        window.localStorage.removeItem(LEGACY_LOCAL_RECENT_KEY);
+      }
+    } catch {
+      // 忽略本地迁移异常
+    }
+  }
+
+  for (const rawItem of source) {
+    const clean = sanitizeRecentItem(rawItem);
+    if (!clean) continue;
+    recentTasks.push(clean);
+    if (recentTasks.length >= max) break;
+  }
+
+  if (migratedFromLocal && recentTasks.length > 0) {
+    persistRecentTasks();
   }
 }
 
 export function clearRecentTasks() {
   recentTasks.length = 0;
-  saveRecentTasksToStorage();
+  persistRecentTasks();
 }
 
 export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisible = null } = {}) {
@@ -275,7 +302,7 @@ export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisi
   if (recentTasks.length > max) {
     recentTasks.length = max;
   }
-  saveRecentTasksToStorage();
+  persistRecentTasks();
 }
 
 export function markRecentReadForTask(taskId) {
@@ -287,7 +314,7 @@ export function markRecentReadForTask(taskId) {
       changed = true;
     }
   }
-  if (changed) saveRecentTasksToStorage();
+  if (changed) persistRecentTasks();
 }
 
 export function markRecentReadForChat(chatKey) {
@@ -313,7 +340,7 @@ export function markRecentReadForChat(chatKey) {
       changed = true;
     }
   }
-  if (changed) saveRecentTasksToStorage();
+  if (changed) persistRecentTasks();
 }
 
 /**

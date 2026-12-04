@@ -7,9 +7,9 @@ import {
   clearRecentTasks,
   ensureCapsuleSettings,
   getActiveTasks,
+  persistRecentTasks,
   recentTasks,
   runtime,
-  saveRecentTasksToStorage,
   tasks,
 } from './state.js';
 import { stopAllTasks, stopTaskById, stopTasksForChat } from './runner.js';
@@ -316,7 +316,7 @@ export function mountUI() {
           if (item) {
             if (item.unread) {
               item.unread = false;
-              saveRecentTasksToStorage();
+              persistRecentTasks();
             }
             jumpToTask(item);
           }

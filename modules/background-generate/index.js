@@ -22,13 +22,13 @@ import {
   isChatBusy,
   isLiveBranchBusy,
   isPreppingPrompt,
-  loadRecentTasksFromStorage,
+  loadPersistedRecentTasks,
   markRecentReadForChat,
   normalizeCapsuleExtra,
   normalizeMaxRecent,
   notifyState,
+  persistRecentTasks,
   runtime,
-  saveRecentTasksToStorage,
   whenPrepIdle,
 } from './state.js';
 import { applyTaskProgressToLiveChat } from './render.js';
@@ -84,6 +84,7 @@ export default {
     enabled: true,
     persistRecent: true,
     maxRecent: DEFAULT_MAX_RECENT_TASKS,
+    recentTasks: [],
     capsule: {
       desktop: { ...CAPSULE_DEFAULT_SETTINGS.desktop },
       mobile: { ...CAPSULE_DEFAULT_SETTINGS.mobile },
@@ -154,7 +155,7 @@ export default {
       <label class="${P}-row" for="${ID}_persist_recent">
         <span class="${P}-row-text">
           <span class="${P}-row-title">保留最近任务记录</span>
-          <span class="${P}-hint">刷新页面后仍保留历史任务记录，支持随时回跳。</span>
+          <span class="${P}-hint">保存到服务端设置，刷新或切换设备后仍保留历史记录并支持回跳。</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_persist_recent" type="checkbox" ${s.persistRecent ? 'checked' : ''} />
@@ -172,9 +173,12 @@ export default {
 
     historySlot.querySelector(`#${ID}_persist_recent`)?.addEventListener('change', e => {
       s.persistRecent = Boolean(e.target.checked);
+      if (!s.persistRecent) {
+        s.recentTasks = [];
+      }
       ctx.saveSettings();
       if (!runtime.destroyed && runtime.settings) {
-        saveRecentTasksToStorage();
+        persistRecentTasks();
       }
     });
 
@@ -187,7 +191,7 @@ export default {
           s.maxRecent = clamped;
           ctx.saveSettings();
           if (!runtime.destroyed && runtime.settings) {
-            saveRecentTasksToStorage();
+            persistRecentTasks();
             renderCapsule();
           }
         }
@@ -203,8 +207,9 @@ export default {
     ensureCapsuleSettings(settings);
     if (typeof settings.persistRecent !== 'boolean') settings.persistRecent = true;
     settings.maxRecent = normalizeMaxRecent(settings.maxRecent, DEFAULT_MAX_RECENT_TASKS);
+    if (!Array.isArray(settings.recentTasks)) settings.recentTasks = [];
     runtime.settings = settings;
-    loadRecentTasksFromStorage();
+    loadPersistedRecentTasks();
     onCleanup(() => {
       runtime.getService = null;
       runtime.settings = null;
