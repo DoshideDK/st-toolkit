@@ -11,6 +11,7 @@ import { renderCapsuleSettings } from '../../shared/floating-capsule.js';
 import {
   CAPSULE_DEFAULT_SETTINGS,
   CAPSULE_EXTRA_DEFAULTS,
+  DEFAULT_MAX_RECENT_TASKS,
   LOG,
   clearGlobalBridge,
   ensureCapsuleSettings,
@@ -21,10 +22,13 @@ import {
   isChatBusy,
   isLiveBranchBusy,
   isPreppingPrompt,
+  loadRecentTasksFromStorage,
   markRecentReadForChat,
   normalizeCapsuleExtra,
+  normalizeMaxRecent,
   notifyState,
   runtime,
+  saveRecentTasksToStorage,
   whenPrepIdle,
 } from './state.js';
 import { applyTaskProgressToLiveChat } from './render.js';
@@ -78,6 +82,8 @@ export default {
   description: '单角色卡后台非阻塞发送、重生成与并发刷 Swipe，支持随时切分支/切角色卡并自动落盘。',
   defaultSettings: {
     enabled: true,
+    persistRecent: true,
+    maxRecent: DEFAULT_MAX_RECENT_TASKS,
     capsule: {
       desktop: { ...CAPSULE_DEFAULT_SETTINGS.desktop },
       mobile: { ...CAPSULE_DEFAULT_SETTINGS.mobile },
@@ -87,7 +93,20 @@ export default {
 
   renderSettings(container, ctx) {
     const P = CSS_PREFIX;
-    renderCapsuleSettings(container, {
+    const ID = `${P}_bg`;
+    const s = ctx.settings;
+    if (typeof s.persistRecent !== 'boolean') s.persistRecent = true;
+    s.maxRecent = normalizeMaxRecent(s.maxRecent, DEFAULT_MAX_RECENT_TASKS);
+
+    const capsuleSlot = document.createElement('div');
+    const historySlot = document.createElement('div');
+    historySlot.className = `${P}-form`;
+    historySlot.style.marginTop = '10px';
+    container.innerHTML = '';
+    container.appendChild(capsuleSlot);
+    container.appendChild(historySlot);
+
+    renderCapsuleSettings(capsuleSlot, {
       settings: ctx.settings,
       saveSettings: ctx.saveSettings,
       extraDefaults: CAPSULE_EXTRA_DEFAULTS,
@@ -129,13 +148,63 @@ export default {
         });
       },
     });
+
+    historySlot.innerHTML = `
+      <div class="${P}-divider"></div>
+      <label class="${P}-row" for="${ID}_persist_recent">
+        <span class="${P}-row-text">
+          <span class="${P}-row-title">保留最近任务记录</span>
+          <span class="${P}-hint">刷新页面后仍保留历史任务记录，支持随时回跳。</span>
+        </span>
+        <span class="${P}-switch is-sm">
+          <input id="${ID}_persist_recent" type="checkbox" ${s.persistRecent ? 'checked' : ''} />
+          <span class="${P}-switch-track" aria-hidden="true"></span>
+        </span>
+      </label>
+      <div class="${P}-inline-row">
+        <span class="${P}-inline-label">最多保留条数</span>
+        <label class="${P}-num-chip">
+          <span>条数</span>
+          <input id="${ID}_max_recent" type="number" class="${P}-num-input" min="1" max="200" step="1" value="${s.maxRecent}" />
+        </label>
+      </div>
+    `;
+
+    historySlot.querySelector(`#${ID}_persist_recent`)?.addEventListener('change', e => {
+      s.persistRecent = Boolean(e.target.checked);
+      ctx.saveSettings();
+      if (!runtime.destroyed && runtime.settings) {
+        saveRecentTasksToStorage();
+      }
+    });
+
+    const maxInput = historySlot.querySelector(`#${ID}_max_recent`);
+    if (maxInput) {
+      const applyMax = () => {
+        const clamped = normalizeMaxRecent(maxInput.value, DEFAULT_MAX_RECENT_TASKS);
+        maxInput.value = String(clamped);
+        if (s.maxRecent !== clamped) {
+          s.maxRecent = clamped;
+          ctx.saveSettings();
+          if (!runtime.destroyed && runtime.settings) {
+            saveRecentTasksToStorage();
+            renderCapsule();
+          }
+        }
+      };
+      maxInput.addEventListener('change', applyMax);
+      maxInput.addEventListener('blur', applyMax);
+    }
   },
 
   enable({ bus: modBus, settings, getService, loadStyle, onCleanup }) {
     runtime.destroyed = false;
     runtime.getService = getService;
     ensureCapsuleSettings(settings);
+    if (typeof settings.persistRecent !== 'boolean') settings.persistRecent = true;
+    settings.maxRecent = normalizeMaxRecent(settings.maxRecent, DEFAULT_MAX_RECENT_TASKS);
     runtime.settings = settings;
+    loadRecentTasksFromStorage();
     onCleanup(() => {
       runtime.getService = null;
       runtime.settings = null;

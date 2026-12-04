@@ -1,11 +1,13 @@
 import { bus } from '../../core/bus.js';
+import { CSS_PREFIX } from '../../core/meta.js';
 import { st } from '../../core/st-bridge.js';
 import { DEFAULT_CAPSULE_CONFIG, ensureCapsuleConfig } from '../../shared/floating-capsule.js';
 import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
-export const MAX_RECENT_TASKS = 50;
+export const DEFAULT_MAX_RECENT_TASKS = 50;
+const RECENT_STORAGE_KEY = `${CSS_PREFIX}_bg_recent_tasks_v1`;
 
 export const CAPSULE_EXTRA_DEFAULTS = Object.freeze({
   activeLimit: 5,
@@ -178,6 +180,76 @@ export function isLiveBranchBusy(chatKey) {
   return Boolean(getActiveLiveBranchTask(chatKey));
 }
 
+export function normalizeMaxRecent(val, fallback = DEFAULT_MAX_RECENT_TASKS) {
+  const n = Number.parseInt(val, 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(200, Math.max(1, n));
+}
+
+export function isPersistRecentEnabled() {
+  return runtime.settings?.persistRecent !== false;
+}
+
+export function getMaxRecentTasks() {
+  return normalizeMaxRecent(runtime.settings?.maxRecent, DEFAULT_MAX_RECENT_TASKS);
+}
+
+export function saveRecentTasksToStorage() {
+  try {
+    if (!isPersistRecentEnabled()) {
+      window.localStorage.removeItem(RECENT_STORAGE_KEY);
+      return;
+    }
+    const max = getMaxRecentTasks();
+    if (recentTasks.length > max) {
+      recentTasks.length = max;
+    }
+    window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recentTasks));
+  } catch (err) {
+    console.warn(LOG, '保存最近记录失败:', err);
+  }
+}
+
+export function loadRecentTasksFromStorage() {
+  recentTasks.length = 0;
+  if (!isPersistRecentEnabled()) return;
+  try {
+    const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    const max = getMaxRecentTasks();
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || !item.id) continue;
+      recentTasks.push({
+        id: String(item.id),
+        mode: item.mode || 'send',
+        chatKey: String(item.chatKey || ''),
+        avatarUrl: String(item.avatarUrl || ''),
+        chName: String(item.chName || ''),
+        fileName: String(item.fileName || ''),
+        targetMesId: Number.isInteger(item.targetMesId) ? item.targetMesId : -1,
+        swipeIndex: Number.isInteger(item.swipeIndex) ? item.swipeIndex : 0,
+        startedIso: item.startedIso ? String(item.startedIso) : '',
+        finishedIso: item.finishedIso ? String(item.finishedIso) : null,
+        chars: Number(item.chars) || 0,
+        finishedAt: Number(item.finishedAt) || Date.now(),
+        status: item.status || 'done',
+        errorMessage: String(item.errorMessage || ''),
+        unread: Boolean(item.unread),
+      });
+      if (recentTasks.length >= max) break;
+    }
+  } catch (err) {
+    console.warn(LOG, '读取最近记录失败:', err);
+  }
+}
+
+export function clearRecentTasks() {
+  recentTasks.length = 0;
+  saveRecentTasksToStorage();
+}
+
 export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisible = null } = {}) {
   const visible =
     typeof wasVisible === 'boolean' ? wasVisible : st.computeCurrentChatKey() === task.chatKey;
@@ -199,28 +271,35 @@ export function recordRecentTask(task, finalStatus, errorMessage = '', { wasVisi
     errorMessage,
     unread: isUnread,
   });
-  if (recentTasks.length > MAX_RECENT_TASKS) {
-    recentTasks.length = MAX_RECENT_TASKS;
+  const max = getMaxRecentTasks();
+  if (recentTasks.length > max) {
+    recentTasks.length = max;
   }
+  saveRecentTasksToStorage();
 }
 
 export function markRecentReadForTask(taskId) {
   if (!taskId) return;
+  let changed = false;
   for (const item of recentTasks) {
-    if (item.id === taskId) {
+    if (item.id === taskId && item.unread) {
       item.unread = false;
+      changed = true;
     }
   }
+  if (changed) saveRecentTasksToStorage();
 }
 
 export function markRecentReadForChat(chatKey) {
   if (!chatKey) return;
   const isCurrent = st.computeCurrentChatKey() === chatKey;
   const chat = isCurrent ? st.getContext()?.chat : null;
+  let changed = false;
   for (const item of recentTasks) {
     if (item.chatKey !== chatKey || !item.unread) continue;
     if (!chat) {
       item.unread = false;
+      changed = true;
       continue;
     }
     const hit = findTaskPath(chat, {
@@ -231,8 +310,10 @@ export function markRecentReadForChat(chatKey) {
     // 仅当目标确实位于当前可见楼层且当前正停在该 Swipe 上时标为已读；隐藏分支/其他 Swipe 保持未读以便一键切回
     if (!hit || (hit.isLive && hit.msg?.swipe_id === hit.swipeIndex)) {
       item.unread = false;
+      changed = true;
     }
   }
+  if (changed) saveRecentTasksToStorage();
 }
 
 /**

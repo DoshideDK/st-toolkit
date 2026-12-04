@@ -4,10 +4,12 @@ import { createFloatingCapsule, isCapsuleMobileViewport } from '../../shared/flo
 import { findTaskPath } from '../../shared/swipe-branch.js';
 import {
   MOD_VERSION,
+  clearRecentTasks,
   ensureCapsuleSettings,
   getActiveTasks,
   recentTasks,
   runtime,
+  saveRecentTasksToStorage,
   tasks,
 } from './state.js';
 import { stopAllTasks, stopTaskById, stopTasksForChat } from './runner.js';
@@ -71,7 +73,8 @@ function describeTaskLocation(t, currentKey, currentChat) {
   });
   if (!hit) {
     const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
-    return { isVisibleHere: false, prefix: `当前 · ${floorHint}` };
+    const isPreparingHere = t.status === 'preparing';
+    return { isVisibleHere: isPreparingHere, prefix: `当前 · ${floorHint}` };
   }
   const floorTag = `#${hit.absMesId + 1}楼`;
   if (!hit.isLive) {
@@ -88,9 +91,19 @@ function computeSnapshot() {
   const currentKey = st.computeCurrentChatKey();
   const currentChat = st.getContext()?.chat;
   const activeLocations = new Map(active.map(t => [t.id, describeTaskLocation(t, currentKey, currentChat)]));
-  const otherCount = active.filter(t => !activeLocations.get(t.id)?.isVisibleHere).length;
+
+  // 按发起时间正序排列，计算当前画面对应任务的序号（1-based；当前画面无进行中任务则为 0）
+  const orderedActive = [...active].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+  let currentPos = 0;
+  for (let i = orderedActive.length - 1; i >= 0; i--) {
+    if (activeLocations.get(orderedActive[i].id)?.isVisibleHere) {
+      currentPos = i + 1;
+      break;
+    }
+  }
+
   const unreadCount = recentTasks.filter(t => t.unread).length;
-  return { active, currentKey, currentChat, activeLocations, otherCount, unreadCount };
+  return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount };
 }
 
 export function applyCapsuleSettings({ resetPanelState = false } = {}) {
@@ -101,13 +114,13 @@ export function applyCapsuleSettings({ resetPanelState = false } = {}) {
 
 export function renderCapsule() {
   if (!capsuleInstance) return;
-  const { active, otherCount, unreadCount } = computeSnapshot();
+  const { active, currentPos, unreadCount } = computeSnapshot();
   syncCapsuleTimer(active.length > 0);
 
   let label = '后台';
   let state = 'idle';
   if (active.length > 0) {
-    label = otherCount > 0 ? `后台 ${otherCount}/${active.length}` : `后台 ${active.length}`;
+    label = `后台 ${currentPos}/${active.length}`;
     state = 'active';
   } else if (unreadCount > 0) {
     label = `后台 · ${unreadCount}完成`;
@@ -257,7 +270,7 @@ export function mountUI() {
       if (target.closest('.bg-clear-recent')) {
         e.preventDefault();
         e.stopPropagation();
-        recentTasks.length = 0;
+        clearRecentTasks();
         recentShowAll = false;
         renderCapsule();
         return;
@@ -301,7 +314,10 @@ export function mountUI() {
         if (kind === 'recent') {
           const item = recentTasks.find(x => x.id === id);
           if (item) {
-            item.unread = false;
+            if (item.unread) {
+              item.unread = false;
+              saveRecentTasksToStorage();
+            }
             jumpToTask(item);
           }
           return;
