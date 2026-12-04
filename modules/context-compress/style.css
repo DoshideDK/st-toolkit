@@ -90,6 +90,8 @@
 }
 
 .stk-ghost-card.is-expanded .stk-ghost-actions {
+  position: relative;
+  z-index: 2;
   float: right;
   margin: 0 0 4px 10px;
 }
