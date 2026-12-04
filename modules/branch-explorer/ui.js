@@ -1,0 +1,1100 @@
+/**
+ * 分支搜索器重型工作台面板 (Branch Explorer Workbench UI)
+ *
+ * - 双栏大弹窗：左侧「分支树 / 搜索列表」联动导航，右侧「完整预览 / 同层 Swipe 对比 / 匹配跳转 / 复制与跨分支定位」
+ * - 移动端自动切换为全屏单栏 + 预览返回模式
+ */
+
+import { CSS_PREFIX } from '../../core/meta.js';
+import { buildChatBranchTree } from '../../shared/swipe-branch.js';
+import {
+  buildSnippetHtml,
+  escapeHtml,
+  highlightFullText,
+  passesFilters,
+  searchEntries,
+} from './search.js';
+
+const P = CSS_PREFIX;
+const CLS = `${P}-be`;
+
+function fallbackScrollToMessage(mesId) {
+  const chatEl = document.getElementById('chat');
+  const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+  if (!chatEl || !mesEl) return false;
+  const chatRect = chatEl.getBoundingClientRect();
+  const mesRect = mesEl.getBoundingClientRect();
+  const desiredOffset = mesRect.height < chatEl.clientHeight * 0.75 ? Math.min(60, chatEl.clientHeight * 0.15) : 16;
+  chatEl.scrollTop = Math.max(0, chatEl.scrollTop + (mesRect.top - chatRect.top) - desiredOffset);
+  return true;
+}
+
+function getLocationMeta(entry) {
+  if (entry.isOnCurrentMainline) {
+    return { label: '当前主线', cls: 'is-mainline' };
+  }
+  if (entry.isSameFloorAltSwipe) {
+    return { label: '同层 Swipe', cls: 'is-alt' };
+  }
+  return { label: '隐藏分支', cls: 'is-hidden-branch' };
+}
+
+function formatTrailText(trail) {
+  if (!Array.isArray(trail) || trail.length === 0) return '';
+  return trail.map(t => `#${t.mesId}(${t.swipeIndex + 1}/${t.swipeCount})`).join(' → ');
+}
+
+export function createBranchExplorerUI(ctx) {
+  let backdropEl = null;
+  let modalEl = null;
+  let isOpen = false;
+  let searchDebounceTimer = null;
+
+  // 数据快照
+  let treeData = null;
+  let searchResult = null;
+
+  // UI 状态
+  const state = {
+    viewMode: 'tree', // 'tree' | 'list'
+    query: '',
+    role: 'all', // 'all' | 'assistant' | 'user'
+    scope: 'all', // 'all' | 'mainline' | 'non-mainline'
+    caseSensitive: false,
+    useRegex: false,
+    includeReasoning: Boolean(ctx.settings?.includeReasoning),
+    onlyBranchPoints: false,
+    selectedId: null,
+    expandedSwipes: new Set(), // 手动展开的非主线 Swipe nodeId
+    collapsedSwipes: new Set(), // 手动折叠的主线 Swipe nodeId
+    expandedLinearFolds: new Set(), // 手动展开的线性段 foldKey
+    currentMatchIdx: 0,
+    totalPreviewMatches: 0,
+    mobilePreviewOpen: false,
+  };
+
+  // DOM 引用
+  let refs = {};
+
+  function buildModalDOM() {
+    if (backdropEl) return;
+
+    backdropEl = document.createElement('div');
+    backdropEl.className = `${CLS}-backdrop`;
+    backdropEl.hidden = true;
+
+    backdropEl.innerHTML = `
+      <div class="${CLS}-modal" role="dialog" aria-modal="true" aria-label="分支与全文搜索器">
+        <div class="${CLS}-header">
+          <div class="${CLS}-title-group">
+            <div class="${CLS}-title">
+              <i class="fa-solid fa-code-branch"></i>
+              <span>分支搜索器</span>
+            </div>
+            <span class="${CLS}-stats" data-ref="stats"></span>
+          </div>
+
+          <div class="${CLS}-search-box">
+            <i class="fa-solid fa-magnifying-glass ${CLS}-search-icon"></i>
+            <input
+              type="text"
+              class="${CLS}-search-input"
+              data-ref="searchInput"
+              placeholder="搜索当前聊天所有楼层、Swipe 与隐藏分支（空格分词 AND）…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" class="${CLS}-search-clear" data-ref="clearBtn" title="清空搜索" hidden>
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+
+          <div class="${CLS}-header-actions">
+            <div class="${CLS}-segmented" role="tablist">
+              <button type="button" class="${CLS}-seg-btn is-active" data-view="tree" title="按时间线分叉拓扑浏览与搜索">
+                <i class="fa-solid fa-sitemap"></i><span>分支树</span>
+              </button>
+              <button type="button" class="${CLS}-seg-btn" data-view="list" title="按结果列表浏览与搜索">
+                <i class="fa-solid fa-list-ul"></i><span>结果列表</span>
+              </button>
+            </div>
+            <button type="button" class="${CLS}-icon-btn" data-ref="refreshBtn" title="重新扫描当前聊天">
+              <i class="fa-solid fa-rotate-right"></i>
+            </button>
+            <button type="button" class="${CLS}-icon-btn" data-ref="closeBtn" title="关闭 (Esc)">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="${CLS}-toolbar">
+          <div class="${CLS}-filter-group" data-group="scope">
+            <span class="${CLS}-filter-label">范围</span>
+            <button type="button" class="${CLS}-chip is-active" data-scope="all">全树</button>
+            <button type="button" class="${CLS}-chip" data-scope="mainline">当前主线</button>
+            <button type="button" class="${CLS}-chip" data-scope="non-mainline">仅非主线</button>
+          </div>
+
+          <div class="${CLS}-filter-group" data-group="role">
+            <span class="${CLS}-filter-label">角色</span>
+            <button type="button" class="${CLS}-chip is-active" data-role="all">全部</button>
+            <button type="button" class="${CLS}-chip" data-role="assistant">AI</button>
+            <button type="button" class="${CLS}-chip" data-role="user">用户</button>
+          </div>
+
+          <div class="${CLS}-filter-group" data-group="opts">
+            <button type="button" class="${CLS}-chip" data-opt="caseSensitive" title="区分大小写">Aa</button>
+            <button type="button" class="${CLS}-chip" data-opt="useRegex" title="使用正则表达式">.*</button>
+            <button type="button" class="${CLS}-chip" data-opt="includeReasoning" title="同时搜索思考过程 (reasoning)">含思考</button>
+            <button type="button" class="${CLS}-chip" data-opt="onlyBranchPoints" title="树视图中折叠所有无分叉普通楼层">仅分叉点</button>
+          </div>
+
+          <div class="${CLS}-toolbar-spacer"></div>
+          <div class="${CLS}-hit-summary" data-ref="hitSummary"></div>
+        </div>
+
+        <div class="${CLS}-workspace">
+          <div class="${CLS}-left">
+            <div class="${CLS}-left-subbar" data-ref="leftSubbar">
+              <div class="${CLS}-left-subbar-actions" data-ref="treeTools">
+                <button type="button" class="${CLS}-mini-btn" data-action="expandAll">
+                  <i class="fa-solid fa-angles-down"></i>全部展开
+                </button>
+                <button type="button" class="${CLS}-mini-btn" data-action="mainlineOnly">
+                  <i class="fa-solid fa-code-commit"></i>仅展主线
+                </button>
+                <button type="button" class="${CLS}-mini-btn" data-action="locateTail">
+                  <i class="fa-solid fa-location-crosshairs"></i>定位末层
+                </button>
+              </div>
+              <div class="${CLS}-left-subbar-actions" data-ref="listHint" hidden>
+                <span style="font-size:11px;opacity:0.65;">↑ / ↓ 切换结果 · Enter 跳转</span>
+              </div>
+            </div>
+            <div class="${CLS}-nav-scroll" data-ref="navScroll"></div>
+          </div>
+
+          <div class="${CLS}-right" data-ref="previewPane"></div>
+        </div>
+      </div>
+    `;
+
+    modalEl = backdropEl.querySelector(`.${CLS}-modal`);
+    refs = {
+      stats: modalEl.querySelector('[data-ref="stats"]'),
+      searchInput: modalEl.querySelector('[data-ref="searchInput"]'),
+      clearBtn: modalEl.querySelector('[data-ref="clearBtn"]'),
+      refreshBtn: modalEl.querySelector('[data-ref="refreshBtn"]'),
+      closeBtn: modalEl.querySelector('[data-ref="closeBtn"]'),
+      hitSummary: modalEl.querySelector('[data-ref="hitSummary"]'),
+      treeTools: modalEl.querySelector('[data-ref="treeTools"]'),
+      listHint: modalEl.querySelector('[data-ref="listHint"]'),
+      navScroll: modalEl.querySelector('[data-ref="navScroll"]'),
+      previewPane: modalEl.querySelector('[data-ref="previewPane"]'),
+    };
+
+    bindEvents();
+    document.body.appendChild(backdropEl);
+  }
+
+  function bindEvents() {
+    backdropEl.addEventListener('click', e => {
+      if (e.target === backdropEl) close();
+    });
+
+    refs.closeBtn.addEventListener('click', close);
+    refs.refreshBtn.addEventListener('click', () => {
+      rebuildIndex({ preserveSelection: true });
+      renderAll();
+    });
+
+    refs.searchInput.addEventListener('input', () => {
+      const nextVal = refs.searchInput.value;
+      state.query = nextVal;
+      refs.clearBtn.hidden = !nextVal;
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = window.setTimeout(() => {
+        runSearch();
+        renderAll();
+      }, 110);
+    });
+
+    refs.clearBtn.addEventListener('click', () => {
+      state.query = '';
+      refs.searchInput.value = '';
+      refs.clearBtn.hidden = true;
+      runSearch();
+      renderAll();
+      refs.searchInput.focus();
+    });
+
+    // 视图切换
+    modalEl.querySelectorAll('[data-view]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-view');
+        if (!mode || mode === state.viewMode) return;
+        state.viewMode = mode;
+        syncToolbarUI();
+        renderNav();
+      });
+    });
+
+    // 范围过滤
+    modalEl.querySelectorAll('[data-scope]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.scope = btn.getAttribute('data-scope') || 'all';
+        syncToolbarUI();
+        runSearch();
+        renderAll();
+      });
+    });
+
+    // 角色过滤
+    modalEl.querySelectorAll('[data-role]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.role = btn.getAttribute('data-role') || 'all';
+        syncToolbarUI();
+        runSearch();
+        renderAll();
+      });
+    });
+
+    // 布尔开关
+    modalEl.querySelectorAll('[data-opt]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-opt');
+        if (!key) return;
+        state[key] = !state[key];
+        if (key === 'includeReasoning') {
+          ctx.settings.includeReasoning = state.includeReasoning;
+          ctx.saveSettings();
+        }
+        syncToolbarUI();
+        runSearch();
+        renderAll();
+      });
+    });
+
+    // 树工具按钮
+    refs.treeTools.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn || !treeData) return;
+      const action = btn.getAttribute('data-action');
+      if (action === 'expandAll') {
+        state.collapsedSwipes.clear();
+        for (const entry of treeData.flatEntries) {
+          if (entry.childEntryCount > 0) {
+            state.expandedSwipes.add(entry.id);
+          }
+        }
+        renderNav();
+      } else if (action === 'mainlineOnly') {
+        state.expandedSwipes.clear();
+        state.collapsedSwipes.clear();
+        state.expandedLinearFolds.clear();
+        renderNav();
+      } else if (action === 'locateTail') {
+        const mainline = treeData.flatEntries.filter(en => en.isOnCurrentMainline);
+        const last = mainline[mainline.length - 1];
+        if (last) {
+          selectEntry(last.id, { openMobilePreview: false, scrollNav: true });
+        }
+      }
+    });
+
+    // 左侧导航事件委托
+    refs.navScroll.addEventListener('click', e => {
+      const toggleBtn = e.target.closest('[data-toggle-swipe]');
+      if (toggleBtn) {
+        e.stopPropagation();
+        const id = toggleBtn.getAttribute('data-toggle-swipe');
+        const isCurrentlyExpanded = toggleBtn.getAttribute('data-expanded') === 'true';
+        if (isCurrentlyExpanded) {
+          state.expandedSwipes.delete(id);
+          state.collapsedSwipes.add(id);
+        } else {
+          state.collapsedSwipes.delete(id);
+          state.expandedSwipes.add(id);
+        }
+        renderNav();
+        return;
+      }
+
+      const foldBtn = e.target.closest('[data-toggle-fold]');
+      if (foldBtn) {
+        e.stopPropagation();
+        const foldKey = foldBtn.getAttribute('data-toggle-fold');
+        if (state.expandedLinearFolds.has(foldKey)) {
+          state.expandedLinearFolds.delete(foldKey);
+        } else {
+          state.expandedLinearFolds.add(foldKey);
+        }
+        renderNav();
+        return;
+      }
+
+      const card = e.target.closest('[data-entry-id]');
+      if (card) {
+        const entryId = card.getAttribute('data-entry-id');
+        if (entryId) {
+          selectEntry(entryId, { openMobilePreview: true, scrollNav: false });
+        }
+      }
+    });
+
+    // 右侧预览区事件委托
+    refs.previewPane.addEventListener('click', e => {
+      const target = e.target.closest('[data-preview-action]');
+      if (!target) return;
+      const action = target.getAttribute('data-preview-action');
+
+      if (action === 'mobileBack') {
+        state.mobilePreviewOpen = false;
+        modalEl.classList.remove('is-mobile-preview');
+        return;
+      }
+
+      if (action === 'selectEntry') {
+        const entryId = target.getAttribute('data-entry-id');
+        if (entryId) {
+          selectEntry(entryId, { openMobilePreview: true, scrollNav: true });
+        }
+        return;
+      }
+
+      if (action === 'prevMatch') {
+        stepPreviewMatch(-1);
+        return;
+      }
+
+      if (action === 'nextMatch') {
+        stepPreviewMatch(1);
+        return;
+      }
+
+      if (action === 'copyText') {
+        const entry = treeData?.entryById.get(state.selectedId);
+        if (entry) copyToClipboard(entry.text);
+        return;
+      }
+
+      if (action === 'jumpToBranch') {
+        const entry = treeData?.entryById.get(state.selectedId);
+        if (entry) jumpToEntry(entry);
+      }
+    });
+  }
+
+  function onGlobalKeyDown(e) {
+    if (!isOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (state.mobilePreviewOpen && window.innerWidth <= 820) {
+        state.mobilePreviewOpen = false;
+        modalEl.classList.remove('is-mobile-preview');
+      } else {
+        close();
+      }
+      return;
+    }
+
+    // 列表模式支持上下键切换与回车跳转
+    if (state.viewMode === 'list' && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter')) {
+      const list = getListViewEntries();
+      if (list.length === 0) return;
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const idx = list.findIndex(item => item.entry.id === state.selectedId);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = idx === -1 ? 0 : (idx + delta + list.length) % list.length;
+        selectEntry(list[nextIdx].entry.id, { openMobilePreview: false, scrollNav: true });
+      } else if (e.key === 'Enter' && document.activeElement !== refs.searchInput) {
+        const entry = treeData?.entryById.get(state.selectedId);
+        if (entry) {
+          e.preventDefault();
+          jumpToEntry(entry);
+        }
+      }
+    }
+  }
+
+  function syncToolbarUI() {
+    modalEl.querySelectorAll('[data-view]').forEach(btn => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-view') === state.viewMode);
+    });
+    modalEl.querySelectorAll('[data-scope]').forEach(btn => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-scope') === state.scope);
+    });
+    modalEl.querySelectorAll('[data-role]').forEach(btn => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-role') === state.role);
+    });
+    modalEl.querySelectorAll('[data-opt]').forEach(btn => {
+      const key = btn.getAttribute('data-opt');
+      btn.classList.toggle('is-active', Boolean(state[key]));
+    });
+    refs.treeTools.hidden = state.viewMode !== 'tree';
+    refs.listHint.hidden = state.viewMode !== 'list';
+  }
+
+  function rebuildIndex({ preserveSelection = true } = {}) {
+    const stCtx = ctx.st.getContext();
+    const chat = Array.isArray(stCtx?.chat) ? stCtx.chat : [];
+    treeData = buildChatBranchTree(chat);
+
+    const { stats } = treeData;
+    const altTotal = stats.altSwipeEntries + stats.hiddenEntries;
+    refs.stats.textContent =
+      `主线 ${stats.mainlineFloors} 层 · 总条目 ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
+      (altTotal > 0 ? ` · 非主线 ${altTotal}` : '');
+
+    runSearch();
+
+    if (!preserveSelection || !state.selectedId || !treeData.entryById.has(state.selectedId)) {
+      if (searchResult?.matches?.length > 0) {
+        state.selectedId = searchResult.matches[0].entry.id;
+      } else {
+        const mainline = treeData.flatEntries.filter(en => en.isOnCurrentMainline);
+        state.selectedId = mainline[mainline.length - 1]?.id || treeData.flatEntries[0]?.id || null;
+      }
+    }
+  }
+
+  function runSearch() {
+    if (!treeData) return;
+    searchResult = searchEntries(treeData.flatEntries, state.query, {
+      role: state.role,
+      scope: state.scope,
+      caseSensitive: state.caseSensitive,
+      useRegex: state.useRegex,
+      includeReasoning: state.includeReasoning,
+      markClass: `${CLS}-mark`,
+    });
+
+    refs.searchInput.classList.toggle('has-error', Boolean(searchResult.error));
+    refs.hitSummary.classList.toggle('is-error', Boolean(searchResult.error));
+
+    if (searchResult.error) {
+      refs.hitSummary.textContent = `正则错误: ${searchResult.error}`;
+    } else if (searchResult.compiled.active) {
+      refs.hitSummary.textContent = `命中 ${searchResult.matches.length} 条消息（共 ${searchResult.totalOccurrences} 处）`;
+      // 若当前选中项不在命中列表中，自动切到第一条命中结果方便即时预览
+      if (searchResult.matches.length > 0 && !searchResult.matchById.has(state.selectedId)) {
+        state.selectedId = searchResult.matches[0].entry.id;
+      }
+    } else {
+      refs.hitSummary.textContent = '';
+    }
+  }
+
+  function getListViewEntries() {
+    if (!treeData) return [];
+    if (searchResult?.compiled?.active) {
+      return searchResult.matches;
+    }
+    // 无搜索词时展示满足角色/范围过滤的条目
+    const list = [];
+    for (const entry of treeData.flatEntries) {
+      if (!passesFilters(entry, { role: state.role, scope: state.scope })) continue;
+      list.push({
+        entry,
+        matchCount: 0,
+        snippetHtml: buildSnippetHtml(entry.text, null, { maxLen: 140 }),
+        snippetFromReasoning: false,
+      });
+    }
+    return list;
+  }
+
+  /**
+   * 预计算每个分支节点子树内的命中数，以便树视图自动展开含命中的隐藏子树并显示提示徽章。
+   */
+  function computeSubtreeHitMap() {
+    const map = new Map();
+    if (!treeData || !searchResult?.compiled?.active) return map;
+
+    const visitSegment = items => {
+      let total = 0;
+      for (const item of items) {
+        if (item.kind === 'linear') {
+          if (searchResult.matchById.has(item.entry.id)) total += 1;
+        } else {
+          for (const sw of item.swipes) {
+            const selfHit = searchResult.matchById.has(sw.entry.id) ? 1 : 0;
+            const childHits = visitSegment(sw.children);
+            map.set(sw.entry.id, { selfHit, childHits, total: selfHit + childHits });
+            total += selfHit + childHits;
+          }
+        }
+      }
+      return total;
+    };
+
+    visitSegment(treeData.root);
+    return map;
+  }
+
+  function renderEntryCardHtml(entry, { isBranchSwipe = false, hasChildren = false, isExpanded = false, subtreeHits = null, showTrail = false } = {}) {
+    const queryActive = Boolean(searchResult?.compiled?.active);
+    const matchInfo = searchResult?.matchById.get(entry.id) || null;
+    const isSelected = state.selectedId === entry.id;
+    const loc = getLocationMeta(entry);
+    const filterPass = passesFilters(entry, { role: state.role, scope: state.scope });
+    const isDimmed = (queryActive && !matchInfo && !(subtreeHits && subtreeHits.childHits > 0)) || !filterPass;
+
+    const snippetHtml = matchInfo
+      ? (matchInfo.snippetFromReasoning ? `<em>[思考]</em> ${matchInfo.snippetHtml}` : matchInfo.snippetHtml)
+      : buildSnippetHtml(entry.text, null, { maxLen: 120 });
+
+    const expandBtnHtml = isBranchSwipe && hasChildren
+      ? `<button type="button" class="${CLS}-expand-toggle" data-toggle-swipe="${escapeHtml(entry.id)}" data-expanded="${isExpanded}" title="${isExpanded ? '收起子分支' : '展开子分支'}">
+           <i class="fa-solid fa-chevron-${isExpanded ? 'down' : 'right'}"></i>
+         </button>`
+      : '';
+
+    const swipeBadge = entry.swipeCount > 1
+      ? `<span class="${CLS}-badge ${loc.cls}">Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}</span>`
+      : (showTrail ? `<span class="${CLS}-badge ${loc.cls}">${loc.label}</span>` : '');
+
+    const childBadge = isBranchSwipe && entry.childEntryCount > 0
+      ? `<span class="${CLS}-badge" title="该分支下共有 ${entry.childEntryCount} 条后续条目">+${entry.childEntryCount}</span>`
+      : '';
+
+    const hitBadge = matchInfo
+      ? `<span class="${CLS}-badge is-hit">命中 ${matchInfo.matchCount}</span>`
+      : (subtreeHits && subtreeHits.childHits > 0 && !isExpanded
+        ? `<span class="${CLS}-badge is-subhit">子树命中 ${subtreeHits.childHits}</span>`
+        : '');
+
+    const hiddenEye = entry.isSystem
+      ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏 (is_system)"></i>`
+      : '';
+
+    const trailText = showTrail ? formatTrailText(entry.trail) : '';
+    const trailHtml = trailText ? `<div class="${CLS}-node-trail" title="${escapeHtml(trailText)}">路径: ${escapeHtml(trailText)}</div>` : '';
+
+    return `
+      <div
+        class="${CLS}-node-card${isSelected ? ' is-selected' : ''}${matchInfo ? ' is-hit' : ''}${isDimmed ? ' is-dimmed' : ''}"
+        data-entry-id="${escapeHtml(entry.id)}"
+      >
+        <div class="${CLS}-node-top">
+          ${expandBtnHtml}
+          <span class="${CLS}-dot ${loc.cls}" title="${loc.label}"></span>
+          <span class="${CLS}-floor-id">#${entry.mesId}</span>
+          <span class="${CLS}-role-name">${escapeHtml(entry.name)}</span>
+          ${hiddenEye}
+          ${swipeBadge}
+          ${childBadge}
+          ${hitBadge}
+        </div>
+        <div class="${CLS}-node-snippet">${snippetHtml || '<span style="opacity:0.5">（空消息）</span>'}</div>
+        ${trailHtml}
+      </div>
+    `;
+  }
+
+  function renderTreeSegmentHtml(items, segmentKey, subtreeHitMap) {
+    if (!Array.isArray(items) || items.length === 0) return '';
+
+    const queryActive = Boolean(searchResult?.compiled?.active);
+    let html = '';
+    let linearRun = [];
+
+    const flushLinearRun = runIdx => {
+      if (linearRun.length === 0) return;
+
+      const first = linearRun[0].entry;
+      const last = linearRun[linearRun.length - 1].entry;
+      const foldKey = `${segmentKey}:L:${first.mesId}-${last.mesId}:${runIdx}`;
+      const hitEntries = queryActive
+        ? linearRun.filter(it => searchResult.matchById.has(it.entry.id))
+        : [];
+      const hasSelected = linearRun.some(it => it.entry.id === state.selectedId);
+      const shouldFold = (linearRun.length >= 2 || state.onlyBranchPoints) && !state.expandedLinearFolds.has(foldKey) && hitEntries.length === 0 && !hasSelected;
+
+      if (shouldFold) {
+        const rangeLabel = first.mesId === last.mesId
+          ? `#${first.mesId}（1 条无分叉消息）`
+          : `#${first.mesId} ~ #${last.mesId}（${linearRun.length} 条连续消息）`;
+        html += `
+          <button type="button" class="${CLS}-linear-fold${hitEntries.length > 0 ? ' has-hit' : ''}" data-toggle-fold="${escapeHtml(foldKey)}">
+            <i class="fa-solid fa-ellipsis"></i>
+            <span>展开 ${rangeLabel}</span>
+          </button>
+        `;
+      } else {
+        const canCollapse = linearRun.length >= 2 || state.onlyBranchPoints;
+        html += `<div class="${CLS}-linear-group">`;
+        if (canCollapse && hitEntries.length === 0) {
+          html += `
+            <button type="button" class="${CLS}-linear-collapse-bar" data-toggle-fold="${escapeHtml(foldKey)}">
+              <i class="fa-solid fa-chevron-up"></i>
+              <span>收起 #${first.mesId} ~ #${last.mesId}（${linearRun.length} 条）</span>
+            </button>
+          `;
+        }
+        for (const it of linearRun) {
+          html += renderEntryCardHtml(it.entry);
+        }
+        html += `</div>`;
+      }
+
+      linearRun = [];
+    };
+
+    items.forEach((item, idx) => {
+      if (item.kind === 'linear') {
+        linearRun.push(item);
+        return;
+      }
+
+      flushLinearRun(idx);
+
+      const branchEye = item.isSystem
+        ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏 (is_system)"></i>`
+        : '';
+
+      html += `
+        <div class="${CLS}-branch-group">
+          <div class="${CLS}-branch-header">
+            <i class="fa-solid fa-code-branch" style="opacity:0.65"></i>
+            <span>#${item.mesId} · ${escapeHtml(item.name)}</span>
+            ${branchEye}
+            <span class="${CLS}-branch-header-badge">${item.swipes.length} Swipes</span>
+          </div>
+          <div class="${CLS}-branch-swipes">
+      `;
+
+      for (const sw of item.swipes) {
+        const hasChildren = sw.children.length > 0;
+        const hits = subtreeHitMap.get(sw.entry.id) || null;
+        // 展开规则：手动展开优先；搜索命中子树自动展开；默认仅展开当前主线分支
+        let isExpanded = false;
+        if (hasChildren) {
+          if (state.expandedSwipes.has(sw.entry.id)) {
+            isExpanded = true;
+          } else if (state.collapsedSwipes.has(sw.entry.id)) {
+            isExpanded = false;
+          } else if (hits && hits.childHits > 0) {
+            isExpanded = true;
+          } else if (sw.entry.isOnCurrentMainline) {
+            isExpanded = true;
+          }
+        }
+
+        html += renderEntryCardHtml(sw.entry, {
+          isBranchSwipe: true,
+          hasChildren,
+          isExpanded,
+          subtreeHits: hits,
+        });
+
+        if (hasChildren && isExpanded) {
+          html += `<div class="${CLS}-subtree">${renderTreeSegmentHtml(sw.children, sw.entry.id, subtreeHitMap)}</div>`;
+        }
+      }
+
+      html += `</div></div>`;
+    });
+
+    flushLinearRun(items.length);
+    return html;
+  }
+
+  function renderNav() {
+    if (!treeData || treeData.flatEntries.length === 0) {
+      refs.navScroll.innerHTML = `
+        <div class="${CLS}-empty">
+          <i class="fa-regular fa-comments"></i>
+          <div>当前聊天暂无消息记录</div>
+        </div>
+      `;
+      return;
+    }
+
+    if (searchResult?.error) {
+      refs.navScroll.innerHTML = `
+        <div class="${CLS}-empty">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <div>正则表达式无效：${escapeHtml(searchResult.error)}</div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.viewMode === 'tree') {
+      const subtreeHitMap = computeSubtreeHitMap();
+      const treeHtml = renderTreeSegmentHtml(treeData.root, 'root', subtreeHitMap);
+      refs.navScroll.innerHTML = `<div class="${CLS}-tree-root">${treeHtml}</div>`;
+      return;
+    }
+
+    // 列表模式
+    const list = getListViewEntries();
+    if (list.length === 0) {
+      refs.navScroll.innerHTML = `
+        <div class="${CLS}-empty">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <div>${searchResult?.compiled?.active ? '没有找到匹配的消息或 Swipe' : '当前筛选条件下暂无消息'}</div>
+        </div>
+      `;
+      return;
+    }
+
+    const cards = list.map(item => renderEntryCardHtml(item.entry, { showTrail: true })).join('');
+    refs.navScroll.innerHTML = `<div class="${CLS}-list">${cards}</div>`;
+  }
+
+  function renderPreview() {
+    const entry = state.selectedId ? treeData?.entryById.get(state.selectedId) : null;
+    if (!entry) {
+      refs.previewPane.innerHTML = `
+        <div class="${CLS}-empty">
+          <i class="fa-regular fa-file-lines"></i>
+          <div>在左侧选择一条消息或 Swipe 分支以查看完整内容</div>
+        </div>
+      `;
+      return;
+    }
+
+    const loc = getLocationMeta(entry);
+    const siblings = treeData.floorSwipesMap.get(entry.floorKey) || [entry];
+    const highlightRe = searchResult?.compiled?.active && !searchResult?.error
+      ? searchResult.compiled.highlightRegex
+      : null;
+
+    // 思考过程与正文高亮
+    let totalMatches = 0;
+    let reasoningHtml = '';
+    let reasoningHit = false;
+    if (entry.reasoning) {
+      const rRes = highlightFullText(entry.reasoning, state.includeReasoning ? highlightRe : null, {
+        markClass: `${CLS}-mark`,
+        startIdx: 0,
+      });
+      reasoningHtml = rRes.html;
+      reasoningHit = rRes.count > 0;
+      totalMatches += rRes.count;
+    }
+
+    const textRes = highlightFullText(entry.text, highlightRe, {
+      markClass: `${CLS}-mark`,
+      startIdx: totalMatches,
+    });
+    totalMatches += textRes.count;
+    state.totalPreviewMatches = totalMatches;
+    state.currentMatchIdx = totalMatches > 0 ? 0 : -1;
+
+    // 面包屑路径
+    let breadcrumbsHtml = '';
+    if (entry.trail.length > 0) {
+      const crumbs = entry.trail
+        .map(
+          t => `<button type="button" class="${CLS}-crumb-btn" data-preview-action="selectEntry" data-entry-id="${escapeHtml(t.nodeId)}">#${t.mesId} (${t.swipeIndex + 1}/${t.swipeCount})</button>`,
+        )
+        .join(`<span class="${CLS}-crumb-sep"><i class="fa-solid fa-angle-right"></i></span>`);
+      breadcrumbsHtml = `
+        <div class="${CLS}-breadcrumbs">
+          <span style="opacity:0.55;font-size:11px;">分叉路径:</span>
+          ${crumbs}
+          <span class="${CLS}-crumb-sep"><i class="fa-solid fa-angle-right"></i></span>
+          <span style="font-family:ui-monospace,monospace;font-size:11px;opacity:0.85;">#${entry.mesId} (${entry.swipeIndex + 1}/${entry.swipeCount})</span>
+        </div>
+      `;
+    }
+
+    // 同层 Swipe 对比切换条
+    let swipeTabsHtml = '';
+    if (siblings.length > 1) {
+      const tabs = siblings
+        .map(sib => {
+          const isSel = sib.id === entry.id;
+          const isHit = Boolean(searchResult?.matchById.has(sib.id));
+          const dotCls = sib.isOnCurrentMainline ? 'is-mainline' : (sib.isSameFloorAltSwipe ? 'is-alt' : 'is-hidden-branch');
+          const subTag = sib.childEntryCount > 0 ? ` +${sib.childEntryCount}` : '';
+          return `
+            <button
+              type="button"
+              class="${CLS}-swipe-tab${isSel ? ' is-selected' : ''}${isHit ? ' is-hit' : ''}"
+              data-preview-action="selectEntry"
+              data-entry-id="${escapeHtml(sib.id)}"
+              title="查看 Swipe ${sib.swipeIndex + 1}/${sib.swipeCount}${sib.isOnCurrentMainline ? '（当前激活）' : ''}"
+            >
+              <span class="${CLS}-dot ${dotCls}"></span>
+              <span>${sib.swipeIndex + 1}${subTag}</span>
+            </button>
+          `;
+        })
+        .join('');
+      swipeTabsHtml = `
+        <div class="${CLS}-swipe-tabs">
+          <span class="${CLS}-swipe-tabs-label">同层 Swipe:</span>
+          ${tabs}
+        </div>
+      `;
+    }
+
+    // 跳转按钮状态
+    const hasGlobalSwipe = Boolean(ctx.getService('global-swipe')?.revealBranchPath);
+    const canJump = entry.isOnCurrentMainline || hasGlobalSwipe;
+    const jumpLabel = entry.isOnCurrentMainline ? '滚动定位到此处' : '切换分支并跳转';
+    const jumpTitle = canJump ? jumpLabel : '需启用「全局 Swipe」模块以切换到其他 Swipe / 隐藏分支';
+
+    const reasoningBlockHtml = entry.reasoning
+      ? `
+        <details class="${CLS}-reasoning-box"${reasoningHit ? ' open' : ''}>
+          <summary><i class="fa-solid fa-brain" style="margin-right:5px;opacity:0.7"></i>思考过程 (${entry.reasoning.length} 字)${reasoningHit ? ' · 含搜索命中' : ''}</summary>
+          <div class="${CLS}-reasoning-content">${reasoningHtml}</div>
+        </details>
+      `
+      : '';
+
+    const matchNavHtml = totalMatches > 0
+      ? `
+        <div class="${CLS}-match-nav">
+          <span data-ref="matchCounter">1 / ${totalMatches}</span>
+          <button type="button" class="${CLS}-mini-btn" data-preview-action="prevMatch" title="上一个匹配">
+            <i class="fa-solid fa-chevron-up"></i>
+          </button>
+          <button type="button" class="${CLS}-mini-btn" data-preview-action="nextMatch" title="下一个匹配">
+            <i class="fa-solid fa-chevron-down"></i>
+          </button>
+        </div>
+      `
+      : '';
+
+    refs.previewPane.innerHTML = `
+      <div class="${CLS}-preview-header">
+        <button type="button" class="${CLS}-mobile-back" data-preview-action="mobileBack">
+          <i class="fa-solid fa-arrow-left"></i><span>返回列表</span>
+        </button>
+        <div class="${CLS}-preview-meta">
+          <span class="${CLS}-floor-id">#${entry.mesId}</span>
+          <span class="${CLS}-preview-name">${escapeHtml(entry.name)}</span>
+          <span class="${CLS}-badge ${loc.cls}">${loc.label}</span>
+          ${entry.swipeCount > 1 ? `<span class="${CLS}-badge">Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}</span>` : ''}
+          ${entry.isSystem ? `<span class="${CLS}-badge" title="该楼层已被 /hide 隐藏"><i class="fa-regular fa-eye-slash"></i> 已隐藏</span>` : ''}
+          <span class="${CLS}-preview-submeta">${entry.text.length} 字${entry.sendDate ? ` · ${escapeHtml(entry.sendDate)}` : ''}</span>
+        </div>
+        ${breadcrumbsHtml}
+        ${swipeTabsHtml}
+      </div>
+
+      <div class="${CLS}-preview-body" data-ref="previewBody">
+        ${reasoningBlockHtml}
+        <div class="${CLS}-preview-text">${textRes.html || '<span style="opacity:0.5">（空消息）</span>'}</div>
+      </div>
+
+      <div class="${CLS}-preview-footer">
+        ${matchNavHtml}
+        <div class="${CLS}-footer-actions">
+          <button type="button" class="${CLS}-btn" data-preview-action="copyText">
+            <i class="fa-regular fa-copy"></i><span>复制正文</span>
+          </button>
+          <button
+            type="button"
+            class="${CLS}-btn is-primary"
+            data-preview-action="jumpToBranch"
+            ${canJump ? '' : 'disabled'}
+            title="${escapeHtml(jumpTitle)}"
+          >
+            <i class="fa-solid fa-arrow-up-right-from-square"></i><span>${jumpLabel}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    if (totalMatches > 0) {
+      focusPreviewMatch(0, { smooth: false });
+    }
+  }
+
+  function focusPreviewMatch(idx, { smooth = true } = {}) {
+    const marks = refs.previewPane.querySelectorAll(`.${CLS}-mark[data-match-idx]`);
+    if (!marks.length) return;
+    const clamped = ((idx % marks.length) + marks.length) % marks.length;
+    state.currentMatchIdx = clamped;
+
+    marks.forEach((m, i) => m.classList.toggle('is-current-match', i === clamped));
+    const target = marks[clamped];
+    if (target) {
+      target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+    }
+    const counter = refs.previewPane.querySelector('[data-ref="matchCounter"]');
+    if (counter) {
+      counter.textContent = `${clamped + 1} / ${marks.length}`;
+    }
+  }
+
+  function stepPreviewMatch(delta) {
+    if (state.totalPreviewMatches <= 0) return;
+    focusPreviewMatch(state.currentMatchIdx + delta, { smooth: true });
+  }
+
+  function selectEntry(entryId, { openMobilePreview = false, scrollNav = false } = {}) {
+    if (!treeData?.entryById.has(entryId)) return;
+    state.selectedId = entryId;
+    if (openMobilePreview && window.innerWidth <= 820) {
+      state.mobilePreviewOpen = true;
+      modalEl.classList.add('is-mobile-preview');
+    }
+
+    // 同步左侧选中高亮，不整体重建导航 DOM（除非目标节点当前不在 DOM 中）
+    let card = refs.navScroll.querySelector(`[data-entry-id="${CSS.escape(entryId)}"]`);
+    if (!card && state.viewMode === 'tree') {
+      // 目标可能在折叠的祖先分支中：展开其祖先并重绘树
+      const entry = treeData.entryById.get(entryId);
+      if (entry) {
+        for (const t of entry.trail) {
+          state.collapsedSwipes.delete(t.nodeId);
+          state.expandedSwipes.add(t.nodeId);
+        }
+      }
+      renderNav();
+      card = refs.navScroll.querySelector(`[data-entry-id="${CSS.escape(entryId)}"]`);
+    }
+
+    refs.navScroll.querySelectorAll(`.${CLS}-node-card.is-selected`).forEach(el => {
+      el.classList.remove('is-selected');
+    });
+    if (card) {
+      card.classList.add('is-selected');
+      if (scrollNav) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+
+    renderPreview();
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      toastr.success('已复制消息正文', '分支搜索器');
+    } catch (err) {
+      console.warn('[分支搜索器] 复制失败:', err);
+      toastr.error('复制失败，请手动选中文本复制', '分支搜索器');
+    }
+  }
+
+  async function jumpToEntry(entry) {
+    const gs = ctx.getService('global-swipe');
+
+    if (entry.isOnCurrentMainline) {
+      close();
+      const ok = gs?.scrollToMessage
+        ? gs.scrollToMessage(entry.mesId, { flash: true })
+        : fallbackScrollToMessage(entry.mesId);
+      if (!ok) {
+        toastr.info(`目标楼层 #${entry.mesId} 当前未加载到视口（可能被消息懒加载折叠）`, '分支搜索器');
+      }
+      return;
+    }
+
+    if (!gs?.revealBranchPath) {
+      toastr.warning('请先启用「全局 Swipe」模块后再跳转到其他 Swipe 或隐藏分支', '分支搜索器');
+      return;
+    }
+
+    close();
+
+    // 若本节点自身不可滑（如隐藏分支中的系统提示），先按祖先路径展开分支，再滚动定位到目标楼层
+    if (!entry.swipeable) {
+      if (entry.ancestorSteps.length > 0) {
+        const ok = await gs.revealBranchPath(entry.ancestorSteps, { scroll: false, flash: false });
+        if (!ok) {
+          toastr.warning('展开目标分支失败，请检查当前是否处于生成状态', '分支搜索器');
+          return;
+        }
+      }
+      gs.scrollToMessage?.(entry.mesId, { flash: true });
+      return;
+    }
+
+    const ok = await gs.revealBranchPath(entry.steps, { scroll: true, flash: true });
+    if (!ok) {
+      toastr.warning('切换分支失败，请确认当前未处于生成或编辑状态', '分支搜索器');
+    }
+  }
+
+  function renderAll() {
+    syncToolbarUI();
+    renderNav();
+    renderPreview();
+  }
+
+  function open({ focusSearch = true } = {}) {
+    buildModalDOM();
+    isOpen = true;
+    state.mobilePreviewOpen = false;
+    modalEl.classList.remove('is-mobile-preview');
+    backdropEl.hidden = false;
+
+    rebuildIndex({ preserveSelection: true });
+    renderAll();
+
+    window.addEventListener('keydown', onGlobalKeyDown, true);
+
+    if (focusSearch) {
+      window.requestAnimationFrame(() => {
+        refs.searchInput.focus();
+        refs.searchInput.select();
+      });
+    }
+  }
+
+  function close() {
+    if (!isOpen) return;
+    isOpen = false;
+    clearTimeout(searchDebounceTimer);
+    window.removeEventListener('keydown', onGlobalKeyDown, true);
+    if (backdropEl) {
+      backdropEl.hidden = true;
+    }
+  }
+
+  function toggle() {
+    if (isOpen) close();
+    else open();
+  }
+
+  function refreshIfOpen() {
+    if (!isOpen) return;
+    rebuildIndex({ preserveSelection: true });
+    renderAll();
+  }
+
+  function destroy() {
+    close();
+    if (backdropEl) {
+      backdropEl.remove();
+      backdropEl = null;
+      modalEl = null;
+      refs = {};
+    }
+    treeData = null;
+    searchResult = null;
+  }
+
+  return {
+    open,
+    close,
+    toggle,
+    refreshIfOpen,
+    destroy,
+    isOpen: () => isOpen,
+  };
+}

@@ -450,3 +450,274 @@ export function locateBranchEndpoint(chatArray, matcher) {
 
   return null;
 }
+
+/**
+ * 判断消息对象本身是否属于可切换 Swipe 的消息（与 global-swipe 判定规则对齐）。
+ */
+function isSwipeableMsgObject(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  if (msg.extra?.isSmallSys) return false;
+  if (msg.extra?.swipeable === false) return false;
+  return true;
+}
+
+/**
+ * 提取某条消息在指定 swipeIndex 下的正文、思考过程与时间戳。
+ */
+function readSwipeContent(msg, swipeIndex, isActiveInFloor) {
+  const hasSwipes = Array.isArray(msg?.swipes) && msg.swipes.length > 0;
+  const text = hasSwipes && typeof msg.swipes[swipeIndex] === 'string'
+    ? msg.swipes[swipeIndex]
+    : (isActiveInFloor ? String(msg?.mes ?? '') : '');
+  const info = Array.isArray(msg?.swipe_info) ? msg.swipe_info[swipeIndex] : null;
+  const reasoning =
+    (typeof info?.extra?.reasoning === 'string' && info.extra.reasoning) ||
+    (isActiveInFloor && typeof msg?.extra?.reasoning === 'string' ? msg.extra.reasoning : '');
+  const sendDate =
+    info?.send_date ||
+    (isActiveInFloor ? msg?.send_date : '') ||
+    '';
+  return { text, reasoning, sendDate, info };
+}
+
+/**
+ * 将整个聊天记录（含当前可见 chat[]、每层所有 swipes[] 及嵌套在 BRANCH_TAIL_KEY 中的隐藏子树）
+ * 解析为结构对称的分支树与全量扁平索引，供分支浏览器与全树搜索使用。
+ *
+ * 树结构说明：
+ * - SegmentItem 为以下两种之一：
+ *   1. `{ kind: 'linear', entry }`：无分叉的单 Swipe 普通楼层
+ *   2. `{ kind: 'branch', mesId, name, isUser, isSystem, isSmallSys, isLiveFloor, activeSwipeId, swipes: SwipeBranchItem[] }`
+ *      其中每个 SwipeBranchItem 包含 `{ entry, children: SegmentItem[], subtreeEntryCount, subtreeBranchCount }`。
+ *
+ * @param {Array<object>} chatArray 顶层可见消息数组
+ * @returns {{
+ *   root: Array<object>,
+ *   flatEntries: Array<object>,
+ *   entryById: Map<string, object>,
+ *   floorSwipesMap: Map<string, Array<object>>,
+ *   stats: {
+ *     totalEntries: number,
+ *     mainlineFloors: number,
+ *     branchPoints: number,
+ *     hiddenEntries: number,
+ *     altSwipeEntries: number,
+ *   },
+ * }}
+ */
+export function buildChatBranchTree(chatArray) {
+  const flatEntries = [];
+  const entryById = new Map();
+  const floorSwipesMap = new Map();
+  const stats = {
+    totalEntries: 0,
+    mainlineFloors: Array.isArray(chatArray) ? chatArray.length : 0,
+    branchPoints: 0,
+    hiddenEntries: 0,
+    altSwipeEntries: 0,
+  };
+
+  if (!Array.isArray(chatArray) || chatArray.length === 0) {
+    return { root: [], flatEntries, entryById, floorSwipesMap, stats };
+  }
+
+  function makeNodeId(ancestorSteps, mesId, swipeIndex) {
+    if (!ancestorSteps.length) return `${mesId}:${swipeIndex}`;
+    const prefix = ancestorSteps.map(s => `${s.mesId}:${s.swipeIndex}`).join('/');
+    return `${prefix}/${mesId}:${swipeIndex}`;
+  }
+
+  function makeFloorKey(ancestorSteps, mesId) {
+    if (!ancestorSteps.length) return `root#${mesId}`;
+    const prefix = ancestorSteps.map(s => `${s.mesId}:${s.swipeIndex}`).join('/');
+    return `${prefix}#${mesId}`;
+  }
+
+  function walkSegment(messages, baseMesId, ancestorSteps, ancestorTrail, isLiveBranch) {
+    const items = [];
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return { items, entryCount: 0, branchCount: 0 };
+    }
+
+    let entryCount = 0;
+    let branchCount = 0;
+
+    for (let idx = 0; idx < messages.length; idx++) {
+      const msg = messages[idx];
+      if (!msg || typeof msg !== 'object') continue;
+
+      const mesId = baseMesId + idx;
+      const isUser = Boolean(msg.is_user);
+      const isSmallSys = Boolean(msg.extra?.isSmallSys);
+      const isSystem = Boolean(msg.is_system && !isSmallSys);
+      const swipeable = isSwipeableMsgObject(msg);
+      const hasSwipesArray = Array.isArray(msg.swipes) && msg.swipes.length > 0;
+      const swipeCount = hasSwipesArray ? msg.swipes.length : 1;
+      const rawSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+      const activeSwipeId = Math.max(0, Math.min(rawSwipeId, swipeCount - 1));
+
+      // 检查该楼层是否包含任意隐藏子分支或多余 1 个 swipe
+      let hasAnyBranchTail = false;
+      if (Array.isArray(msg.swipe_info)) {
+        for (let s = 0; s < swipeCount; s++) {
+          const tail = msg.swipe_info[s]?.[BRANCH_TAIL_KEY];
+          if (Array.isArray(tail) && tail.length > 0) {
+            hasAnyBranchTail = true;
+            break;
+          }
+        }
+      }
+
+      const isBranchPoint = swipeCount > 1 || hasAnyBranchTail;
+      const floorKey = makeFloorKey(ancestorSteps, mesId);
+
+      if (!isBranchPoint) {
+        const { text, reasoning, sendDate } = readSwipeContent(msg, activeSwipeId, true);
+        const id = makeNodeId(ancestorSteps, mesId, activeSwipeId);
+        const entry = {
+          id,
+          floorKey,
+          mesId,
+          swipeIndex: activeSwipeId,
+          swipeCount: 1,
+          name: msg.name || (isUser ? 'User' : 'Assistant'),
+          isUser,
+          isSystem,
+          isSmallSys,
+          swipeable,
+          isActiveInFloor: true,
+          isLiveFloor: isLiveBranch,
+          isOnCurrentMainline: isLiveBranch,
+          isSameFloorAltSwipe: false,
+          isHiddenBranch: !isLiveBranch,
+          text,
+          reasoning,
+          sendDate,
+          ancestorSteps,
+          steps: swipeable ? [...ancestorSteps, { mesId, swipeIndex: activeSwipeId }] : ancestorSteps,
+          trail: ancestorTrail,
+          childEntryCount: 0,
+        };
+
+        flatEntries.push(entry);
+        entryById.set(id, entry);
+        floorSwipesMap.set(floorKey, [entry]);
+        stats.totalEntries += 1;
+        if (!isLiveBranch) stats.hiddenEntries += 1;
+
+        items.push({ kind: 'linear', entry });
+        entryCount += 1;
+        continue;
+      }
+
+      // 分叉点：展开该楼层的所有 Swipe，激活 Swipe 承接当前数组剩余楼层，非激活 Swipe 承接各自 BRANCH_TAIL_KEY
+      stats.branchPoints += 1;
+      branchCount += 1;
+
+      const remainingAfter = messages.slice(idx + 1);
+      const swipeBranches = [];
+      const siblingEntries = [];
+
+      for (let s = 0; s < swipeCount; s++) {
+        const isActiveInFloor = s === activeSwipeId;
+        const isOnCurrentMainline = isLiveBranch && isActiveInFloor;
+        const isSameFloorAltSwipe = isLiveBranch && !isActiveInFloor;
+        const isHiddenBranch = !isLiveBranch;
+        const { text, reasoning, sendDate, info } = readSwipeContent(msg, s, isActiveInFloor);
+        const id = makeNodeId(ancestorSteps, mesId, s);
+        const nextSteps = [...ancestorSteps, { mesId, swipeIndex: s }];
+        const selfTrailItem = {
+          nodeId: id,
+          mesId,
+          swipeIndex: s,
+          swipeCount,
+          name: msg.name || (isUser ? 'User' : 'Assistant'),
+          isUser,
+          isOnCurrentMainline,
+        };
+        const nextTrail = [...ancestorTrail, selfTrailItem];
+
+        const entry = {
+          id,
+          floorKey,
+          mesId,
+          swipeIndex: s,
+          swipeCount,
+          name: msg.name || (isUser ? 'User' : 'Assistant'),
+          isUser,
+          isSystem,
+          isSmallSys,
+          swipeable,
+          isActiveInFloor,
+          isLiveFloor: isLiveBranch,
+          isOnCurrentMainline,
+          isSameFloorAltSwipe,
+          isHiddenBranch,
+          text,
+          reasoning,
+          sendDate,
+          ancestorSteps,
+          steps: swipeable ? nextSteps : ancestorSteps,
+          trail: ancestorTrail,
+          childEntryCount: 0,
+        };
+
+        flatEntries.push(entry);
+        entryById.set(id, entry);
+        siblingEntries.push(entry);
+        stats.totalEntries += 1;
+        if (isHiddenBranch) {
+          stats.hiddenEntries += 1;
+        } else if (isSameFloorAltSwipe) {
+          stats.altSwipeEntries += 1;
+        }
+
+        let childResult = { items: [], entryCount: 0, branchCount: 0 };
+        if (isActiveInFloor) {
+          if (remainingAfter.length > 0) {
+            childResult = walkSegment(remainingAfter, mesId + 1, nextSteps, nextTrail, isLiveBranch);
+          }
+        } else {
+          const tail = info?.[BRANCH_TAIL_KEY];
+          if (Array.isArray(tail) && tail.length > 0) {
+            childResult = walkSegment(tail, mesId + 1, nextSteps, nextTrail, false);
+          }
+        }
+
+        entry.childEntryCount = childResult.entryCount;
+        entryCount += 1 + childResult.entryCount;
+        branchCount += childResult.branchCount;
+
+        swipeBranches.push({
+          entry,
+          children: childResult.items,
+          subtreeEntryCount: childResult.entryCount,
+          subtreeBranchCount: childResult.branchCount,
+        });
+      }
+
+      floorSwipesMap.set(floorKey, siblingEntries);
+
+      items.push({
+        kind: 'branch',
+        floorKey,
+        mesId,
+        name: msg.name || (isUser ? 'User' : 'Assistant'),
+        isUser,
+        isSystem,
+        isSmallSys,
+        isLiveFloor: isLiveBranch,
+        activeSwipeId,
+        swipes: swipeBranches,
+      });
+
+      // 当前数组在分叉点之后的楼层已挂入激活 Swipe 的子树，结束本段循环
+      break;
+    }
+
+    return { items, entryCount, branchCount };
+  }
+
+  const { items: root } = walkSegment(chatArray, 0, [], [], true);
+  return { root, flatEntries, entryById, floorSwipesMap, stats };
+}

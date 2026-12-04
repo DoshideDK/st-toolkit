@@ -13,10 +13,12 @@ import quoteFormat from './modules/quote-format/index.js';
 import snapshotManager from './modules/snapshot-manager/index.js';
 import smartAutoScroll from './modules/smart-auto-scroll/index.js';
 import contextCompress from './modules/context-compress/index.js';
+import branchExplorer from './modules/branch-explorer/index.js';
 
 const MODULES = [
   backgroundGenerate,
   globalSwipe,
+  branchExplorer,
   messageQueue,
   fastChatManager,
   cacheUsageLog,
