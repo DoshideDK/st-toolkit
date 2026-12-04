@@ -53,6 +53,7 @@ export function loadNativeModules() {
         constMod,
         powerMod,
         bookmarksMod,
+        groupChatsMod,
       ] = await Promise.all([
         import(resolveUrl('./script.js')),
         import(resolveUrl('./scripts/openai.js')),
@@ -64,6 +65,7 @@ export function loadNativeModules() {
         import(resolveUrl('./scripts/constants.js')),
         import(resolveUrl('./scripts/power-user.js')),
         import(resolveUrl('./scripts/bookmarks.js')),
+        import(resolveUrl('./scripts/group-chats.js')),
       ]);
 
       return {
@@ -103,10 +105,11 @@ export function loadNativeModules() {
         getShouldWIAddPrompt: () => anMod.shouldWIAddPrompt,
         // extensions
         runGenerationInterceptors: extMod.runGenerationInterceptors,
-        // constants & power-user & bookmarks
+        // constants & power-user & bookmarks & group-chats
         inject_ids: constMod.inject_ids,
         persona_description_positions: powerMod.persona_description_positions,
         branchChat: bookmarksMod.branchChat,
+        saveGroupBookmarkChat: groupChatsMod.saveGroupBookmarkChat,
       };
     })().catch(err => {
       nativeModulesPromise = null;

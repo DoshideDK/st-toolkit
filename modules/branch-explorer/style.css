@@ -18,6 +18,7 @@
 }
 
 .stk-be-modal {
+  position: relative;
   width: min(1240px, 96vw);
   height: min(860px, 92vh);
   display: flex;
@@ -868,6 +869,23 @@
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
+.stk-be-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stk-be-danger-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 9px;
+  border: 1px solid rgba(248, 113, 113, 0.24);
+  background: rgba(248, 113, 113, 0.06);
+}
+
 .stk-be-footer-actions {
   display: flex;
   align-items: center;
@@ -906,6 +924,189 @@
 
 .stk-be-btn.is-primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--SmartThemeQuoteColor, #6ea8fe) 44%, rgba(59, 130, 246, 0.35));
+}
+
+.stk-be-btn.is-warn {
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(251, 191, 36, 0.12);
+  color: #fde68a;
+}
+
+.stk-be-btn.is-warn:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.22);
+}
+
+.stk-be-btn.is-danger {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+}
+
+.stk-be-btn.is-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+/* ==================== 二次确认弹窗层 ==================== */
+
+.stk-be-confirm-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+
+.stk-be-confirm-overlay[hidden] {
+  display: none !important;
+}
+
+.stk-be-confirm-dialog {
+  width: min(500px, 94vw);
+  max-height: 88%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+  background: var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.98));
+  color: var(--SmartThemeBodyColor, #e8e8ee);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+
+.stk-be-confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 70%, transparent);
+}
+
+.stk-be-confirm-icon {
+  font-size: 16px;
+}
+
+.stk-be-confirm-icon.is-warn {
+  color: #fbbf24;
+}
+
+.stk-be-confirm-icon.is-danger {
+  color: #f87171;
+}
+
+.stk-be-confirm-title {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.stk-be-confirm-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.stk-be-confirm-target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12)) 65%, transparent);
+}
+
+.stk-be-confirm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stk-be-confirm-label {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.stk-be-confirm-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+  background: rgba(0, 0, 0, 0.26);
+  color: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.stk-be-confirm-input:focus {
+  border-color: var(--SmartThemeQuoteColor, #6ea8fe);
+}
+
+.stk-be-confirm-impacts {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 0.88;
+}
+
+.stk-be-confirm-impacts code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stk-be-confirm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+}
+
+.stk-be-confirm-check.is-disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.stk-be-confirm-note {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(251, 191, 36, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.stk-be-confirm-impact-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.26);
+}
+
+.stk-be-confirm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 11px 16px;
+  border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12)) 65%, transparent);
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .stk-be-empty {

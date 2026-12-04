@@ -9,6 +9,12 @@ import { CSS_PREFIX } from '../../core/meta.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
 import { createAllChatsLoader, getActiveChatContext } from './chat-loader.js';
 import {
+  analyzeMutationImpact,
+  executeDeleteEntry,
+  executeDetachAsNewChat,
+  suggestDetachedChatName,
+} from './mutations.js';
+import {
   buildSnippetHtml,
   escapeHtml,
   highlightFullText,
@@ -79,6 +85,7 @@ export function createBranchExplorerUI(ctx) {
     currentMatchIdx: 0,
     totalPreviewMatches: 0,
     mobilePreviewOpen: false,
+    confirmModal: null, // { type: 'delete' | 'detach', entry, impact, busy, ... }
   };
 
   // DOM 引用
@@ -185,6 +192,8 @@ export function createBranchExplorerUI(ctx) {
 
           <div class="${CLS}-right" data-ref="previewPane"></div>
         </div>
+
+        <div class="${CLS}-confirm-overlay" data-ref="confirmOverlay" hidden></div>
       </div>
     `;
 
@@ -200,6 +209,7 @@ export function createBranchExplorerUI(ctx) {
       listHint: modalEl.querySelector('[data-ref="listHint"]'),
       navScroll: modalEl.querySelector('[data-ref="navScroll"]'),
       previewPane: modalEl.querySelector('[data-ref="previewPane"]'),
+      confirmOverlay: modalEl.querySelector('[data-ref="confirmOverlay"]'),
     };
 
     bindEvents();
@@ -422,6 +432,53 @@ export function createBranchExplorerUI(ctx) {
       if (action === 'jumpToBranch') {
         const entry = treeData?.entryById.get(state.selectedId);
         if (entry) jumpToEntry(entry);
+        return;
+      }
+
+      if (action === 'openDetachConfirm') {
+        const entry = treeData?.entryById.get(state.selectedId);
+        if (entry) openConfirmDialog('detach', entry);
+        return;
+      }
+
+      if (action === 'openDeleteConfirm') {
+        const entry = treeData?.entryById.get(state.selectedId);
+        if (entry) openConfirmDialog('delete', entry);
+      }
+    });
+
+    // 二次确认层事件委托
+    refs.confirmOverlay.addEventListener('click', e => {
+      if (e.target === refs.confirmOverlay && !state.confirmModal?.busy) {
+        closeConfirmDialog();
+        return;
+      }
+      const btn = e.target.closest('[data-confirm-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-confirm-action');
+      if (action === 'cancel' && !state.confirmModal?.busy) {
+        closeConfirmDialog();
+      } else if (action === 'submit') {
+        submitConfirmDialog();
+      }
+    });
+
+    refs.confirmOverlay.addEventListener('change', e => {
+      const target = e.target;
+      if (!state.confirmModal || !(target instanceof HTMLInputElement)) return;
+      if (target.dataset.confirmField === 'recursive') {
+        state.confirmModal.recursive = target.checked;
+        renderConfirmDialog();
+      } else if (target.dataset.confirmField === 'switchToNewChat') {
+        state.confirmModal.switchToNewChat = target.checked;
+      }
+    });
+
+    refs.confirmOverlay.addEventListener('input', e => {
+      const target = e.target;
+      if (!state.confirmModal || !(target instanceof HTMLInputElement)) return;
+      if (target.dataset.confirmField === 'newChatName') {
+        state.confirmModal.newChatName = target.value;
       }
     });
   }
@@ -431,6 +488,10 @@ export function createBranchExplorerUI(ctx) {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      if (state.confirmModal) {
+        if (!state.confirmModal.busy) closeConfirmDialog();
+        return;
+      }
       if (state.mobilePreviewOpen && window.innerWidth <= 820) {
         state.mobilePreviewOpen = false;
         modalEl.classList.remove('is-mobile-preview');
@@ -439,6 +500,8 @@ export function createBranchExplorerUI(ctx) {
       }
       return;
     }
+
+    if (state.confirmModal) return;
 
     // 列表模式支持上下键切换与回车跳转
     if (state.viewMode === 'list' && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter')) {
@@ -1058,7 +1121,27 @@ export function createBranchExplorerUI(ctx) {
       </div>
 
       <div class="${CLS}-preview-footer">
-        ${matchNavHtml}
+        <div class="${CLS}-footer-left">
+          ${matchNavHtml}
+          <div class="${CLS}-danger-group" aria-label="敏感操作">
+            <button
+              type="button"
+              class="${CLS}-btn is-warn"
+              data-preview-action="openDetachConfirm"
+              title="将此节点作为新聊天的开场白并迁移其完整分支树，然后原地删除（需二次确认）"
+            >
+              <i class="fa-solid fa-code-fork"></i><span>独立为分支</span>
+            </button>
+            <button
+              type="button"
+              class="${CLS}-btn is-danger"
+              data-preview-action="openDeleteConfirm"
+              title="删除此节点（可选择是否递归删除后续分支，需二次确认）"
+            >
+              <i class="fa-regular fa-trash-can"></i><span>删除</span>
+            </button>
+          </div>
+        </div>
         <div class="${CLS}-footer-actions">
           <button type="button" class="${CLS}-btn" data-preview-action="copyText">
             <i class="fa-regular fa-copy"></i><span>复制正文</span>
@@ -1222,6 +1305,256 @@ export function createBranchExplorerUI(ctx) {
     }
   }
 
+  /**
+   * 为历史聊天节点构造近似影响评估（无需阻塞等待网络；最终提交时仍会在真实文件上复检）。
+   */
+  function buildFallbackImpactForHistoryEntry(entry) {
+    const ownTailEntryCount = entry.childEntryCount || 0;
+    const isRootSingle = entry.mesId === 0 && entry.swipeCount === 1 && entry.trail.length === 0;
+    const canNonRecursive = entry.swipeCount === 1 || ownTailEntryCount === 0;
+    const nonRecursiveBlockedReason = !canNonRecursive
+      ? (entry.isActiveInFloor
+        ? '历史聊天多 Swipe 分支节点默认采用递归删除以确保分支一致性。'
+        : '该非激活 Swipe 下挂有独立子分支，删去父 Swipe 后子树无法孤立挂载，仅支持递归删除。')
+      : '';
+    const nonRecursiveDescription = entry.swipeCount === 1
+      ? (ownTailEntryCount > 0 ? `仅删除 #${entry.mesId} 本身，后续楼层自动上移衔接。` : `仅删除 #${entry.mesId} 本身。`)
+      : `删除 #${entry.mesId} 的 Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}（无后续分支）。`;
+
+    return {
+      valid: true,
+      isActiveSwipe: entry.isActiveInFloor,
+      swipeCount: entry.swipeCount,
+      ownTailFloorCount: ownTailEntryCount,
+      ownTailEntryCount,
+      recursiveDeleteCount: 1 + ownTailEntryCount,
+      detachTransferCount: 1 + ownTailEntryCount,
+      hasSelfTask: false,
+      hasSubtreeTask: false,
+      canNonRecursive,
+      nonRecursiveBlockedReason,
+      nonRecursiveDescription,
+      canDetach: !isRootSingle,
+      detachBlockedReason: isRootSingle ? '该节点已是该聊天唯一的根节点（#0 且无其他 Swipe），无需独立为新聊天。' : '',
+      affectsLiveMainline: false,
+    };
+  }
+
+  function openConfirmDialog(type, entry) {
+    const stCtx = ctx.st.getContext();
+    const impact = entry.isCurrentChat
+      ? analyzeMutationImpact(stCtx.chat, entry)
+      : buildFallbackImpactForHistoryEntry(entry);
+
+    if (!impact.valid) {
+      toastr.warning(impact.reason, '分支搜索器');
+      return;
+    }
+
+    if (type === 'detach' && !impact.canDetach) {
+      toastr.info(impact.detachBlockedReason, '分支搜索器');
+      return;
+    }
+
+    const existingNames = treeData?.isMultiChat && Array.isArray(treeData.chatTrees)
+      ? treeData.chatTrees.map(t => t.chatFile)
+      : [entry.chatFile || getActiveChatContext(ctx)?.currentFile || ''];
+
+    state.confirmModal = {
+      type,
+      entry,
+      impact,
+      busy: false,
+      recursive: true,
+      newChatName: type === 'detach' ? suggestDetachedChatName(entry.chatFile || getActiveChatContext(ctx)?.currentFile, entry, existingNames) : '',
+      switchToNewChat: false,
+    };
+
+    renderConfirmDialog();
+    refs.confirmOverlay.hidden = false;
+
+    if (type === 'detach') {
+      window.requestAnimationFrame(() => {
+        const input = refs.confirmOverlay.querySelector('[data-confirm-field="newChatName"]');
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      });
+    }
+  }
+
+  function closeConfirmDialog() {
+    state.confirmModal = null;
+    if (refs.confirmOverlay) {
+      refs.confirmOverlay.hidden = true;
+      refs.confirmOverlay.innerHTML = '';
+    }
+  }
+
+  function renderConfirmDialog() {
+    const cm = state.confirmModal;
+    if (!cm || !refs.confirmOverlay) return;
+
+    const { type, entry, impact, busy } = cm;
+    const targetDesc = `#${entry.mesId}${entry.swipeCount > 1 ? ` (Swipe ${entry.swipeIndex + 1}/${entry.swipeCount})` : ''} · ${entry.name}`;
+    const sourceChatLabel = entry.isCurrentChat ? '当前聊天' : `历史聊天「${entry.chatFile}」`;
+
+    if (type === 'detach') {
+      const originChainTip = entry.swipeCount > 1 && impact.isActiveSwipe
+        ? '原楼层将自动切换至相邻存活 Swipe 并还原其分支与前缀状态。'
+        : (entry.swipeCount > 1
+          ? '将从原楼层移除该非激活 Swipe 槽位及其子树，不影响原主线。'
+          : '原聊天将从本楼层起截断（该节点及后续分支已完整迁移至新聊天）。');
+
+      refs.confirmOverlay.innerHTML = `
+        <div class="${CLS}-confirm-dialog" role="alertdialog" aria-modal="true">
+          <div class="${CLS}-confirm-header">
+            <i class="fa-solid fa-code-fork ${CLS}-confirm-icon is-warn"></i>
+            <div class="${CLS}-confirm-title">独立为新聊天（并原地删除）</div>
+          </div>
+
+          <div class="${CLS}-confirm-body">
+            <div class="${CLS}-confirm-target">
+              <span>目标节点：<strong>${escapeHtml(targetDesc)}</strong></span>
+              <span class="${CLS}-badge">${escapeHtml(sourceChatLabel)}</span>
+            </div>
+
+            <div class="${CLS}-confirm-field">
+              <label class="${CLS}-confirm-label">新聊天名称</label>
+              <input
+                type="text"
+                class="${CLS}-confirm-input"
+                data-confirm-field="newChatName"
+                value="${escapeHtml(cm.newChatName)}"
+                placeholder="输入新聊天文件名"
+                ${busy ? 'disabled' : ''}
+              />
+            </div>
+
+            <ul class="${CLS}-confirm-impacts">
+              <li><strong>新聊天树</strong>：本节点将作为新聊天的开场白 <code>#0</code>，连同其下 <strong>${impact.ownTailEntryCount}</strong> 条后续分支条目（共 <strong>${impact.detachTransferCount}</strong> 条）完整迁移，并自动重算嵌套分支的前缀隐藏与幽灵摘要索引。</li>
+              <li><strong>原地删除</strong>：新聊天保存成功后，才会从${escapeHtml(sourceChatLabel)}中原地递归删除本节点及其后续子树；若保存失败，原聊天不受任何影响。</li>
+              <li><strong>连锁影响</strong>：${escapeHtml(originChainTip)}</li>
+            </ul>
+
+            <label class="${CLS}-confirm-check">
+              <input type="checkbox" data-confirm-field="switchToNewChat" ${cm.switchToNewChat ? 'checked' : ''} ${busy ? 'disabled' : ''} />
+              <span>独立完成后立即切换到新聊天</span>
+            </label>
+          </div>
+
+          <div class="${CLS}-confirm-footer">
+            <button type="button" class="${CLS}-btn" data-confirm-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
+            <button type="button" class="${CLS}-btn is-danger" data-confirm-action="submit" ${busy ? 'disabled' : ''}>
+              <i class="fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-code-fork'}"></i>
+              <span>${busy ? '正在独立并保存…' : '确认独立并原地删除'}</span>
+            </button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    // 删除确认弹窗
+    const recursiveChecked = impact.canNonRecursive ? cm.recursive : true;
+    const impactDesc = recursiveChecked
+      ? `将永久删除本节点及其名下 <strong>${impact.ownTailEntryCount}</strong> 条后续分支条目（共 <strong>${impact.recursiveDeleteCount}</strong> 条）。` +
+        (entry.swipeCount > 1 && impact.isActiveSwipe
+          ? '原楼层将自动切换至相邻存活 Swipe 并还原其分支。'
+          : '')
+      : escapeHtml(impact.nonRecursiveDescription);
+
+    refs.confirmOverlay.innerHTML = `
+      <div class="${CLS}-confirm-dialog" role="alertdialog" aria-modal="true">
+        <div class="${CLS}-confirm-header">
+          <i class="fa-solid fa-triangle-exclamation ${CLS}-confirm-icon is-danger"></i>
+          <div class="${CLS}-confirm-title">确认删除节点</div>
+        </div>
+
+        <div class="${CLS}-confirm-body">
+          <div class="${CLS}-confirm-target">
+            <span>目标节点：<strong>${escapeHtml(targetDesc)}</strong></span>
+            <span class="${CLS}-badge">${escapeHtml(sourceChatLabel)}</span>
+          </div>
+
+          <label class="${CLS}-confirm-check${impact.canNonRecursive ? '' : ' is-disabled'}">
+            <input
+              type="checkbox"
+              data-confirm-field="recursive"
+              ${recursiveChecked ? 'checked' : ''}
+              ${busy || !impact.canNonRecursive ? 'disabled' : ''}
+            />
+            <span>递归删除后续分支（默认开启）</span>
+          </label>
+
+          ${!impact.canNonRecursive ? `<div class="${CLS}-confirm-note">${escapeHtml(impact.nonRecursiveBlockedReason)}</div>` : ''}
+
+          <div class="${CLS}-confirm-impact-box">
+            <div>${impactDesc}</div>
+            <div style="margin-top:4px;opacity:0.72;">此操作将直接写入聊天记录文件且无法撤销，请确认后再执行。</div>
+          </div>
+        </div>
+
+        <div class="${CLS}-confirm-footer">
+          <button type="button" class="${CLS}-btn" data-confirm-action="cancel" ${busy ? 'disabled' : ''}>取消</button>
+          <button type="button" class="${CLS}-btn is-danger" data-confirm-action="submit" ${busy ? 'disabled' : ''}>
+            <i class="fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-trash-can'}"></i>
+            <span>${busy ? '正在删除…' : '确认删除'}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  async function submitConfirmDialog() {
+    const cm = state.confirmModal;
+    if (!cm || cm.busy) return;
+
+    cm.busy = true;
+    renderConfirmDialog();
+
+    try {
+      if (cm.type === 'detach') {
+        const res = await executeDetachAsNewChat(ctx, cm.entry, {
+          newChatName: cm.newChatName,
+          switchToNewChat: cm.switchToNewChat,
+        });
+        allChatsLoader.clearCache();
+        closeConfirmDialog();
+        toastr.success(
+          `已独立为新聊天「${res.newChatName}」（迁移 ${res.transferredCount} 条），并已原地删除原节点`,
+          '分支搜索器',
+        );
+        if (cm.switchToNewChat) {
+          close();
+          return;
+        }
+        rebuildIndex({ preserveSelection: false, forceRefresh: state.scope === 'all-chats' });
+        renderAll();
+        return;
+      }
+
+      // delete
+      const recursive = cm.impact.canNonRecursive ? cm.recursive : true;
+      const res = await executeDeleteEntry(ctx, cm.entry, { recursive });
+      if (!cm.entry.isCurrentChat) {
+        allChatsLoader.clearCache();
+      }
+      closeConfirmDialog();
+      toastr.success(`已删除 ${res.deletedCount} 条记录`, '分支搜索器');
+      rebuildIndex({ preserveSelection: false, forceRefresh: state.scope === 'all-chats' });
+      renderAll();
+    } catch (err) {
+      console.warn('[分支搜索器] 敏感操作失败:', err);
+      toastr.error(err?.message || '操作失败', '分支搜索器');
+      if (state.confirmModal) {
+        state.confirmModal.busy = false;
+        renderConfirmDialog();
+      }
+    }
+  }
+
   function renderAll() {
     syncToolbarUI();
     renderNav();
@@ -1251,6 +1584,7 @@ export function createBranchExplorerUI(ctx) {
   function close() {
     if (!isOpen) return;
     isOpen = false;
+    closeConfirmDialog();
     clearTimeout(searchDebounceTimer);
     allChatsLoader.abort();
     state.allChatsLoading = false;
