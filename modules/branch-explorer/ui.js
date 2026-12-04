@@ -64,7 +64,7 @@ export function createBranchExplorerUI(ctx) {
 
   // UI 状态
   const state = {
-    viewMode: 'tree', // 'tree' | 'list'
+    viewMode: 'list', // 'list' | 'tree'
     query: '',
     role: 'all', // 'all' | 'assistant' | 'user'
     scope: 'all', // 'all' | 'mainline' | 'non-mainline' | 'all-chats'
@@ -126,11 +126,11 @@ export function createBranchExplorerUI(ctx) {
 
           <div class="${CLS}-header-actions">
             <div class="${CLS}-segmented" role="tablist">
-              <button type="button" class="${CLS}-seg-btn is-active" data-view="tree" title="按时间线分叉拓扑浏览与搜索">
-                <i class="fa-solid fa-sitemap"></i><span>分支树</span>
-              </button>
-              <button type="button" class="${CLS}-seg-btn" data-view="list" title="按结果列表浏览与搜索">
+              <button type="button" class="${CLS}-seg-btn is-active" data-view="list" title="按结果列表浏览与搜索">
                 <i class="fa-solid fa-list-ul"></i><span>结果列表</span>
+              </button>
+              <button type="button" class="${CLS}-seg-btn" data-view="tree" title="按时间线分叉拓扑浏览与搜索">
+                <i class="fa-solid fa-sitemap"></i><span>分支树</span>
               </button>
             </div>
             <button type="button" class="${CLS}-icon-btn" data-ref="refreshBtn" title="重新扫描当前聊天">
