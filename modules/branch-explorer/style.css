@@ -879,11 +879,7 @@
 .stk-be-danger-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 4px;
-  border-radius: 9px;
-  border: 1px solid rgba(248, 113, 113, 0.24);
-  background: rgba(248, 113, 113, 0.06);
+  gap: 8px;
 }
 
 .stk-be-footer-actions {
@@ -1050,6 +1046,20 @@
 
 .stk-be-confirm-input:focus {
   border-color: var(--SmartThemeQuoteColor, #6ea8fe);
+}
+
+.stk-be-confirm-hint {
+  font-size: 11.5px;
+  opacity: 0.68;
+  line-height: 1.45;
+}
+
+.stk-be-confirm-hint code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .stk-be-confirm-impacts {

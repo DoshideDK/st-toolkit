@@ -609,9 +609,107 @@ async function saveRawHistoryChat(ctx, info, fileName, header, messages) {
 }
 
 /**
- * 将独立出来的新聊天写入服务端（单角色走 /api/chats/save，群组走原生 saveGroupBookmarkChat）。
+ * 解析独立分支的目标输入：
+ * - 不含 `/`：保持在当前角色/群组目录；
+ * - 含 `/`（如 `Alice/新聊天` 或 `Alice/`）：解析为目标角色文件夹 `data/<user>/chats/<folder>/`。
  */
-async function saveNewDetachedChat(ctx, info, newChatName, messages, sourceEntry) {
+export function parseDetachedTargetInput(rawInput, { fallbackChatName = '', characters = [] } = {}) {
+  const trimmed = String(rawInput ?? '').trim();
+  if (!trimmed) {
+    throw new Error('请输入有效的新聊天名称');
+  }
+
+  const slashIdx = trimmed.indexOf('/');
+  if (slashIdx === -1) {
+    const fileName = trimmed.replace(/\.jsonl$/i, '').replace(/[\\:*?"<>|]/g, '_').trim();
+    if (!fileName) {
+      throw new Error('请输入有效的新聊天名称');
+    }
+    return {
+      isCrossFolder: false,
+      targetFolder: '',
+      targetAvatarUrl: '',
+      targetCharName: '',
+      targetCharIndex: -1,
+      fileName,
+    };
+  }
+
+  if (trimmed.indexOf('/', slashIdx + 1) !== -1) {
+    throw new Error('不支持多级子目录，请使用「角色文件夹/新聊天名」格式');
+  }
+
+  const rawFolder = trimmed.slice(0, slashIdx).trim();
+  const rawFile = trimmed.slice(slashIdx + 1).trim();
+
+  if (!rawFolder || rawFolder === '.' || rawFolder === '..' || /[\\:*?"<>|]/.test(rawFolder)) {
+    throw new Error('目标文件夹名称无效，请使用「角色文件夹/新聊天名」格式');
+  }
+
+  const folderClean = rawFolder.replace(/\.png$/i, '');
+  const fallbackClean = String(fallbackChatName ?? '').replace(/\.jsonl$/i, '').replace(/[\\/:*?"<>|]/g, '_').trim();
+  const fileName = (rawFile || fallbackClean)
+    .replace(/\.jsonl$/i, '')
+    .replace(/[\\:*?"<>|]/g, '_')
+    .trim();
+
+  if (!fileName) {
+    throw new Error('请输入有效的新聊天名称');
+  }
+
+  // 在当前角色列表中按目录名（avatar 去 .png）或角色名匹配（精确优先，忽略大小写兜底）
+  const list = Array.isArray(characters) ? characters : [];
+  let matchedIdx = -1;
+  const lowerFolder = folderClean.toLowerCase();
+
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (!ch) continue;
+    const avatarBase = String(ch.avatar ?? '').replace(/\.png$/i, '');
+    if (avatarBase === folderClean || ch.name === folderClean) {
+      matchedIdx = i;
+      break;
+    }
+  }
+  if (matchedIdx === -1) {
+    for (let i = 0; i < list.length; i++) {
+      const ch = list[i];
+      if (!ch) continue;
+      const avatarBase = String(ch.avatar ?? '').replace(/\.png$/i, '').toLowerCase();
+      if (avatarBase === lowerFolder || String(ch.name ?? '').toLowerCase() === lowerFolder) {
+        matchedIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (matchedIdx >= 0) {
+    const ch = list[matchedIdx];
+    const avatarBase = String(ch.avatar ?? '').replace(/\.png$/i, '') || folderClean;
+    return {
+      isCrossFolder: true,
+      targetFolder: avatarBase,
+      targetAvatarUrl: ch.avatar || `${avatarBase}.png`,
+      targetCharName: ch.name || avatarBase,
+      targetCharIndex: matchedIdx,
+      fileName,
+    };
+  }
+
+  return {
+    isCrossFolder: true,
+    targetFolder: folderClean,
+    targetAvatarUrl: `${folderClean}.png`,
+    targetCharName: folderClean,
+    targetCharIndex: -1,
+    fileName,
+  };
+}
+
+/**
+ * 将独立出来的新聊天写入服务端（单角色/跨角色文件夹走 /api/chats/save，当前群组走原生 saveGroupBookmarkChat）。
+ */
+async function saveNewDetachedChat(ctx, info, target, messages, sourceEntry) {
   const stCtx = ctx.st.getContext();
   const integrity = typeof crypto?.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -624,18 +722,37 @@ async function saveNewDetachedChat(ctx, info, newChatName, messages, sourceEntry
     detached_swipe_id: sourceEntry.swipeIndex,
   };
 
-  if (info.isGroup) {
+  if (!target.isCrossFolder && info.isGroup) {
     const { saveGroupBookmarkChat } = await ctx.st.loadNativeModules();
     if (typeof saveGroupBookmarkChat !== 'function') {
       throw new Error('未找到群组聊天保存接口 saveGroupBookmarkChat');
     }
-    await saveGroupBookmarkChat(info.groupId, newChatName, newMetadata, undefined, messages);
+    await saveGroupBookmarkChat(info.groupId, target.fileName, newMetadata, undefined, messages);
     return;
+  }
+
+  const avatarUrl = target.isCrossFolder ? target.targetAvatarUrl : info.avatarUrl;
+  const charName = target.isCrossFolder ? target.targetCharName : (info.charName || '');
+
+  // 跨文件夹保存前，借助 /api/chats/get 空 file_name 确保目标文件夹存在（不存在时由 ST 自动 mkdirSync）
+  if (target.isCrossFolder) {
+    const ensureRes = await fetch('/api/chats/get', {
+      method: 'POST',
+      headers: stCtx.getRequestHeaders(),
+      body: JSON.stringify({
+        ch_name: charName,
+        file_name: '',
+        avatar_url: avatarUrl,
+      }),
+    });
+    if (!ensureRes.ok) {
+      throw new Error(`无法访问目标文件夹「${target.targetFolder}/」 (HTTP ${ensureRes.status})`);
+    }
   }
 
   const header = {
     user_name: stCtx.name1 || 'User',
-    character_name: info.charName || '',
+    character_name: charName,
     create_date: stCtx.humanizedDateTime?.() || new Date().toISOString(),
     chat_metadata: newMetadata,
   };
@@ -644,15 +761,16 @@ async function saveNewDetachedChat(ctx, info, newChatName, messages, sourceEntry
     method: 'POST',
     headers: stCtx.getRequestHeaders(),
     body: JSON.stringify({
-      ch_name: info.charName,
-      file_name: newChatName,
-      avatar_url: info.avatarUrl,
+      ch_name: charName,
+      file_name: target.fileName,
+      avatar_url: avatarUrl,
       chat: [header, ...messages],
       force: true,
     }),
   });
   if (!res.ok) {
-    throw new Error(`创建新聊天「${newChatName}」失败 (HTTP ${res.status})`);
+    const label = target.isCrossFolder ? `${target.targetFolder}/${target.fileName}` : target.fileName;
+    throw new Error(`创建新聊天「${label}」失败 (HTTP ${res.status})`);
   }
 }
 
@@ -721,11 +839,6 @@ export async function executeDeleteEntry(ctx, entry, { recursive = true } = {}) 
  * 严格遵循：先保存新聊天文件到服务端 -> 成功后原地删除 -> 同步 UI 与持久化。
  */
 export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchToNewChat = false } = {}) {
-  const cleanName = String(newChatName ?? '').replace(/\.jsonl$/i, '').replace(/[\\/:*?"<>|]/g, '_').trim();
-  if (!cleanName) {
-    throw new Error('请输入有效的新聊天名称');
-  }
-
   if (ctx.st.isNativeBusy()) {
     throw new Error('当前正在生成或切换回复，请稍后再执行独立分支操作');
   }
@@ -741,6 +854,30 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
   }
 
   const stCtx = ctx.st.getContext();
+  const fallbackChatName = suggestDetachedChatName(entry.chatFile || info.currentFile, entry);
+  const target = parseDetachedTargetInput(newChatName, {
+    fallbackChatName,
+    characters: stCtx.characters,
+  });
+  const displayName = target.isCrossFolder ? `${target.targetFolder}/${target.fileName}` : target.fileName;
+
+  async function maybeSwitchToDetached() {
+    if (!switchToNewChat) return { switched: false };
+    if (target.isCrossFolder) {
+      if (target.targetCharIndex >= 0 && typeof stCtx.selectCharacterById === 'function') {
+        await stCtx.selectCharacterById(target.targetCharIndex);
+        await stCtx.openCharacterChat(target.fileName);
+        return { switched: true };
+      }
+      return { switched: false, switchSkippedReason: `已保存到文件夹「${target.targetFolder}/」，未找到对应角色卡，未自动切换` };
+    }
+    if (info.isGroup) {
+      await stCtx.openGroupChat(info.groupId, target.fileName);
+    } else {
+      await stCtx.openCharacterChat(target.fileName);
+    }
+    return { switched: true };
+  }
 
   if (entry.isCurrentChat) {
     const impact = analyzeMutationImpact(stCtx.chat, entry);
@@ -752,23 +889,21 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
 
     // 1. 先构造新聊天消息树并原子写入服务端
     const { messages: detachedMessages, transferredCount } = buildDetachedChatMessages(stCtx.chat, entry);
-    await saveNewDetachedChat(ctx, info, cleanName, detachedMessages, entry);
+    await saveNewDetachedChat(ctx, info, target, detachedMessages, entry);
 
     // 2. 新聊天保存成功后，原地递归删除原节点及其子树
     const delResult = applyDeleteInChatArray(stCtx.chat, entry, { recursive: true });
     await syncLiveChatAfterMutation(ctx, delResult);
 
-    ctx.bus.emit('be:chats:changed', { newChatName: cleanName });
+    ctx.bus.emit('be:chats:changed', { newChatName: displayName });
 
-    if (switchToNewChat) {
-      if (info.isGroup) {
-        await stCtx.openGroupChat(info.groupId, cleanName);
-      } else {
-        await stCtx.openCharacterChat(cleanName);
-      }
-    }
-
-    return { newChatName: cleanName, transferredCount, deletedCount: delResult.deletedCount };
+    const sw = await maybeSwitchToDetached();
+    return {
+      newChatName: displayName,
+      transferredCount,
+      deletedCount: delResult.deletedCount,
+      ...sw,
+    };
   }
 
   // 历史聊天文件
@@ -781,20 +916,18 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
   if (!impact.canDetach) throw new Error(impact.detachBlockedReason);
 
   const { messages: detachedMessages, transferredCount } = buildDetachedChatMessages(messages, entry);
-  await saveNewDetachedChat(ctx, info, cleanName, detachedMessages, entry);
+  await saveNewDetachedChat(ctx, info, target, detachedMessages, entry);
 
   const delResult = applyDeleteInChatArray(messages, entry, { recursive: true });
   await saveRawHistoryChat(ctx, info, entry.chatFile, header, messages);
 
-  ctx.bus.emit('be:chats:changed', { newChatName: cleanName });
+  ctx.bus.emit('be:chats:changed', { newChatName: displayName });
 
-  if (switchToNewChat) {
-    if (info.isGroup) {
-      await stCtx.openGroupChat(info.groupId, cleanName);
-    } else {
-      await stCtx.openCharacterChat(cleanName);
-    }
-  }
-
-  return { newChatName: cleanName, transferredCount, deletedCount: delResult.deletedCount };
+  const sw = await maybeSwitchToDetached();
+  return {
+    newChatName: displayName,
+    transferredCount,
+    deletedCount: delResult.deletedCount,
+    ...sw,
+  };
 }

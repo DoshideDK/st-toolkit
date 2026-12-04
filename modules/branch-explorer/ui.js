@@ -1427,9 +1427,10 @@ export function createBranchExplorerUI(ctx) {
                 class="${CLS}-confirm-input"
                 data-confirm-field="newChatName"
                 value="${escapeHtml(cm.newChatName)}"
-                placeholder="输入新聊天文件名"
+                placeholder="输入新聊天名，或用 角色文件夹/新聊天名 存到其他角色目录"
                 ${busy ? 'disabled' : ''}
               />
+              <div class="${CLS}-confirm-hint">默认保存在当前角色目录；使用 <code>角色名/新聊天名</code>（或 <code>角色名/</code>）可独立到其他角色聊天目录。</div>
             </div>
 
             <ul class="${CLS}-confirm-impacts">
@@ -1526,7 +1527,10 @@ export function createBranchExplorerUI(ctx) {
           `已独立为新聊天「${res.newChatName}」（迁移 ${res.transferredCount} 条），并已原地删除原节点`,
           '分支搜索器',
         );
-        if (cm.switchToNewChat) {
+        if (res.switchSkippedReason) {
+          toastr.info(res.switchSkippedReason, '分支搜索器');
+        }
+        if (res.switched) {
           close();
           return;
         }
