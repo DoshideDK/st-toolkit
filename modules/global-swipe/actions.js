@@ -850,11 +850,46 @@ export async function revealBranchPath(
 }
 
 /**
+ * 用户消息保存为新 Swipe 后自动触发一次 AI 回复生成：
+ * - 优先通过后台生成模块（background-generate）以 skipUserMessage 模式发起；
+ * - 未启用后台生成或不满足单角色卡后台生成条件（如群聊）时，降级调用原生 generate('normal', { automatic_trigger: true })。
+ */
+export async function triggerAutoSendAfterUserSwipe(modCtx) {
+  if (!modCtx) return false;
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+
+  const bg = modCtx.getService?.('background-generate');
+  if (bg?.submitSend && st.isSingleCharChatReady()) {
+    try {
+      const started = await bg.submitSend('', { skipUserMessage: true });
+      if (started) return true;
+    } catch (err) {
+      console.warn(LOG, '保存用户新 Swipe 后触发后台生成失败，尝试降级原生发送:', err);
+    }
+  }
+
+  if (st.isNativeBusy()) return false;
+  if (typeof stCtx?.generate !== 'function') return false;
+
+  try {
+    void Promise.resolve(stCtx.generate('normal', { automatic_trigger: true })).catch(err => {
+      console.warn(LOG, '保存用户新 Swipe 后原生生成异常:', err);
+    });
+    return true;
+  } catch (err) {
+    console.warn(LOG, '保存用户新 Swipe 后触发原生生成失败:', err);
+    return false;
+  }
+}
+
+/**
  * 将当前处于编辑态的消息保存为一条新的 Swipe（同时支持用户消息与 AI 消息）：
  * - 原版本与元数据保留在原 Swipe 槽位；
  * - 依赖分支模式下自动将当前后续楼层收进原 Swipe 槽位，新 Swipe 成为干净分支；
  * - 原地替换模式下保留下方楼层；
- * - 复用原生 .mes_edit_done 完成正则、宏、Bias 渲染与内部编辑状态清理。
+ * - 复用原生 .mes_edit_done 完成正则、宏、Bias 渲染与内部编辑状态清理；
+ * - 用户消息保存为新 Swipe 且位于聊天末尾时，自动触发一次回复生成（优先后台生成）。
  */
 export async function saveEditedMessageAsNewSwipe(
   modCtx,
@@ -881,6 +916,7 @@ export async function saveEditedMessageAsNewSwipe(
   st.ensureMessageSwipesInitialized(msg);
 
   const scrollAnchor = captureMessageScrollAnchor(mesId);
+  let shouldAutoSend = false;
 
   isSwitching = true;
   try {
@@ -982,10 +1018,16 @@ export async function saveEditedMessageAsNewSwipe(
       console.warn(LOG, '保存新 Swipe 后持久化聊天失败:', err);
     }
 
-    return true;
+    shouldAutoSend = Boolean(msg.is_user && !msg.is_system && mesId === stCtx.chat.length - 1);
   } finally {
     isSwitching = false;
   }
+
+  if (shouldAutoSend) {
+    await triggerAutoSendAfterUserSwipe(modCtx);
+  }
+
+  return true;
 }
 
 /**

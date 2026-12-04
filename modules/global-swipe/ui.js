@@ -44,13 +44,23 @@ export function ensureEditSaveAsSwipeButton(mesEl) {
   const editButtons = mesEl.querySelector('.mes_edit_buttons');
   const editDone = editButtons?.querySelector('.mes_edit_done');
   if (!editButtons || !editDone) return;
-  if (editButtons.querySelector(`.${EDIT_SAVE_SWIPE_CLASS}`)) return;
+
+  const isUser = mesEl.getAttribute('is_user') === 'true';
+  const title = isUser
+    ? '保存为新 Swipe 并自动发送（保留原版本）'
+    : '保存为新 Swipe（保留原版本）';
+
+  const existing = editButtons.querySelector(`.${EDIT_SAVE_SWIPE_CLASS}`);
+  if (existing) {
+    existing.title = title;
+    return;
+  }
 
   const btn = document.createElement('div');
   btn.className = `${EDIT_SAVE_SWIPE_CLASS} menu_button fa-solid fa-code-branch`;
   btn.setAttribute('role', 'button');
   btn.tabIndex = 0;
-  btn.title = '保存为新 Swipe（保留原版本）';
+  btn.title = title;
   editDone.insertAdjacentElement('afterend', btn);
 }
 
@@ -201,7 +211,7 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
   const $right = $mes.find('.swipe_right').first();
   if ($right.length) {
     if (isAtLast && isUser) {
-      $right.attr('title', '编辑消息（可保存为新 Swipe）');
+      $right.attr('title', '编辑消息（可保存为新 Swipe 并发送）');
     } else if (isAtLast && canCreate) {
       $right.attr('title', '新建 Swipe（后台生成）');
     } else if (!isAtLast) {

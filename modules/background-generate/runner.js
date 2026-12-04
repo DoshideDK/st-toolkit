@@ -96,7 +96,13 @@ export function getInterceptableLastSwipeMesId() {
  * - swipe 模式支持传入指定 mesId（供未来 global-swipe 对任意历史 AI 楼层发起后台新 Swipe，
  *   非末层楼层在组装 prompt 时会自动临时截断其后的楼层并在 finally 中原样还原）。
  */
-export async function startBackgroundTask({ mode, userText = '', mesId = -1, allowNonLastSwipe = false }) {
+export async function startBackgroundTask({
+  mode,
+  userText = '',
+  mesId = -1,
+  allowNonLastSwipe = false,
+  skipUserMessage = false,
+}) {
   if (isPreppingPrompt()) {
     await whenPrepIdle();
   }
@@ -152,8 +158,8 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
   }
 
   const genType = mode === 'swipe' ? 'swipe' : mode === 'regenerate' ? 'regenerate' : 'normal';
-  const rawUserText = mode === 'send' ? String(userText ?? '') : '';
-  const hasUserText = mode === 'send' && Boolean(rawUserText.trim());
+  const rawUserText = mode === 'send' && !skipUserMessage ? String(userText ?? '') : '';
+  const hasUserText = mode === 'send' && !skipUserMessage && Boolean(rawUserText.trim());
   const startedAt = Date.now();
   const startedIso = new Date(startedAt).toISOString();
   const generationId = `bg_${mode}_${ctx.uuidv4()}`;
@@ -169,15 +175,17 @@ export async function startBackgroundTask({ mode, userText = '', mesId = -1, all
     runtime.isSendStarting = true;
 
     try {
-      const sendIfEmpty = String(ctx.chatCompletionSettings?.send_if_empty ?? '').trim();
-      const { messageBias } = native.getBiasStrings(rawUserText, 'normal');
+      if (!skipUserMessage) {
+        const sendIfEmpty = String(ctx.chatCompletionSettings?.send_if_empty ?? '').trim();
+        const { messageBias } = native.getBiasStrings(rawUserText, 'normal');
 
-      if (hasUserText) {
-        $ta.val('');
-        $ta[0]?.dispatchEvent(new Event('input', { bubbles: true }));
-        await native.sendMessageAsUser(rawUserText, messageBias);
-      } else if (sendIfEmpty) {
-        await native.sendMessageAsUser(sendIfEmpty, messageBias);
+        if (hasUserText) {
+          $ta.val('');
+          $ta[0]?.dispatchEvent(new Event('input', { bubbles: true }));
+          await native.sendMessageAsUser(rawUserText, messageBias);
+        } else if (sendIfEmpty) {
+          await native.sendMessageAsUser(sendIfEmpty, messageBias);
+        }
       }
 
       if (st.computeCurrentChatKey() !== chatKey) {
@@ -587,8 +595,8 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
     });
 }
 
-export function launchBackgroundSend(userText) {
-  return startBackgroundTask({ mode: 'send', userText });
+export function launchBackgroundSend(userText, { skipUserMessage = false } = {}) {
+  return startBackgroundTask({ mode: 'send', userText, skipUserMessage });
 }
 
 export function launchBackgroundSwipe(mesId, { allowNonLastSwipe = false } = {}) {

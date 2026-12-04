@@ -60,7 +60,7 @@ const service = {
   getTasksByMesId: (mesId, chatKey) => getActiveTasksByMesId(mesId, chatKey),
   isPreppingPrompt,
   whenPrepIdle,
-  submitSend: userText => launchBackgroundSend(userText),
+  submitSend: (userText, opts = {}) => launchBackgroundSend(userText, opts),
   submitSendAfterTask: (anchor, userText) => launchBackgroundSendAfterTask(anchor, userText),
   submitRegenerate: () => launchBackgroundRegenerate(),
   submitSwipe: (mesId, opts = {}) => launchBackgroundSwipe(mesId, { allowNonLastSwipe: true, ...opts }),
