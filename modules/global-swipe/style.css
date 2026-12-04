@@ -135,10 +135,10 @@ body.stk-gs-enabled #chat .mes .stk-gs-mes-actions {
   flex-direction: row;
   align-items: center;
   justify-content: flex-start;
-  gap: 4px;
+  gap: 6px;
   margin-top: 6px;
   padding-right: 96px;
-  min-height: 24px;
+  min-height: 28px;
   box-sizing: border-box;
 }
 
@@ -151,10 +151,10 @@ body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  font-size: 13px;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  font-size: 15px;
   line-height: 1;
   color: var(--SmartThemeBodyColor, inherit);
   opacity: 0.35;
