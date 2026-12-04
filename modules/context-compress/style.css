@@ -31,6 +31,12 @@
 /* ==================== 幽灵摘要卡片（独立位于两层楼之间，不占楼层） ==================== */
 
 .stk-ghost-card {
+  display: block;
+  width: calc(100% - 20px);
+  max-width: calc(100% - 20px);
+  min-width: 0;
+  align-self: center;
+  flex-shrink: 0;
   margin: 4px 10px;
   padding: 6px 10px;
   border-radius: 6px;
@@ -39,6 +45,7 @@
   font-size: 0.86em;
   line-height: 1.5;
   box-sizing: border-box;
+  overflow: hidden;
 }
 
 /* 折叠态：单行图标 + 截断预览 + 右侧操作按钮 */
@@ -46,7 +53,10 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
 }
 
 .stk-ghost-icon {
@@ -58,8 +68,9 @@
 
 .stk-ghost-content {
   order: 1;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
