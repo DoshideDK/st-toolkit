@@ -14,7 +14,9 @@ import {
   GHOST_EXT_KEY,
   bindGhostCardHandlers,
   injectGhostSummariesIntoChat,
+  migrateDeletedGhostAnchors,
   renderAllGhostSummaries,
+  syncGhostAnchors,
 } from './ghost.js';
 import { createSettingsUI } from './settings-ui.js';
 
@@ -315,7 +317,6 @@ export default {
     for (const key of [
       'MESSAGE_SENT',
       'MESSAGE_RECEIVED',
-      'MESSAGE_DELETED',
       'MESSAGE_UPDATED',
       'MESSAGE_SWIPED',
       'MORE_MESSAGES_LOADED',
@@ -323,6 +324,19 @@ export default {
       'USER_MESSAGE_RENDERED',
     ]) {
       if (ev[key]) ctx.onCleanup(ctx.st.on(ev[key], onChatMutated));
+    }
+
+    // 删楼时若被删除的楼层上挂有幽灵摘要，自动顺延迁移到紧邻楼层并重绘，保证 UI 与注入一致
+    if (ev.MESSAGE_DELETED) {
+      ctx.onCleanup(
+        ctx.st.on(ev.MESSAGE_DELETED, () => {
+          if (!activeCtx) return;
+          const curCtx = ctx.st.getContext();
+          migrateDeletedGhostAnchors(curCtx)
+            .catch(e => console.warn(LOG, '删楼迁移幽灵摘要出错：', e))
+            .finally(() => onChatMutated());
+        }),
+      );
     }
 
     if (ev.GENERATION_STARTED) {
@@ -350,6 +364,7 @@ export default {
     if (ev.CHAT_CHANGED) {
       ctx.onCleanup(
         ctx.st.on(ev.CHAT_CHANGED, () => {
+          syncGhostAnchors(ctx.st.getContext());
           setTimeout(() => {
             if (!activeCtx) return;
             renderAllGhostSummaries(ctx.st.getContext());

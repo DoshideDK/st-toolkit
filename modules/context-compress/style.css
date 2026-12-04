@@ -28,16 +28,17 @@
   display: none !important;
 }
 
-/* ==================== 幽灵摘要卡片（附着于锚点楼层底部，不占楼层） ==================== */
+/* ==================== 幽灵摘要卡片（独立位于两层楼之间，不占楼层） ==================== */
 
 .stk-ghost-card {
-  margin-top: 8px;
+  margin: 4px 10px;
   padding: 6px 10px;
   border-radius: 6px;
   border: 1px dashed var(--SmartThemeBorderColor, rgba(160, 180, 220, 0.35));
   background: var(--SmartThemeBlurTintColor, rgba(20, 24, 34, 0.35));
   font-size: 0.86em;
   line-height: 1.5;
+  box-sizing: border-box;
 }
 
 /* 折叠态：单行图标 + 截断预览 + 右侧操作按钮 */

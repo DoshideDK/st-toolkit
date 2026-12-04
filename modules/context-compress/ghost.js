@@ -15,6 +15,105 @@ export const GHOST_POOL_KEY = 'compress_ghosts';
 const EVENT_NS = `.${CSS_PREFIX}GhostCard`;
 const CARD_CLASS = `${CSS_PREFIX}-ghost-card`;
 
+// 记录当前聊天最近一次同步时的幽灵锚点快照，用于删楼时自动顺延迁移、避免幽灵摘要随锚点楼层丢失
+let trackedChatId = null;
+let trackedAnchors = []; // Array<{ msgRef: object, idx: number, ghostId: string }>
+
+function getCurrentChatId(stCtx) {
+  try {
+    return typeof stCtx?.getCurrentChatId === 'function' ? stCtx.getCurrentChatId() : stCtx?.chatId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function syncGhostAnchors(stCtx) {
+  trackedChatId = getCurrentChatId(stCtx);
+  const chat = stCtx?.chat;
+  if (!Array.isArray(chat)) {
+    trackedAnchors = [];
+    return;
+  }
+  const next = [];
+  for (let i = 0; i < chat.length; i++) {
+    const m = chat[i];
+    const ghostId = getGhostId(m);
+    if (ghostId) {
+      next.push({ msgRef: m, idx: i, ghostId });
+    }
+  }
+  trackedAnchors = next;
+}
+
+export function resetGhostAnchors() {
+  trackedChatId = null;
+  trackedAnchors = [];
+}
+
+/**
+ * 仅在 MESSAGE_DELETED 发生时调用：
+ * 若被删除的楼层上挂有幽灵摘要，自动将其顺延迁移到紧邻的前一层（删第 0 层则落到新的第 0 层），
+ * 确保摘要不会因删楼而意外丢失，且显示位置与实际注入位置保持一致。
+ * @returns {Promise<boolean>} 是否发生了顺延迁移
+ */
+export async function migrateDeletedGhostAnchors(stCtx) {
+  const curChatId = getCurrentChatId(stCtx);
+  const chat = stCtx?.chat;
+  if (!curChatId || curChatId !== trackedChatId || !Array.isArray(chat) || trackedAnchors.length === 0) {
+    syncGhostAnchors(stCtx);
+    return false;
+  }
+
+  if (chat.length === 0) {
+    trackedAnchors = [];
+    return false;
+  }
+
+  let migrated = false;
+  for (const anchor of trackedAnchors) {
+    if (chat.includes(anchor.msgRef)) continue;
+    // 该锚点楼层已被删除，但对应的幽灵正文仍在 chatMetadata 池中
+    const poolEntry = getGhostPool(stCtx, false)?.[anchor.ghostId];
+    if (!poolEntry || !String(poolEntry.text ?? '').trim()) continue;
+
+    const targetIdx = Math.min(chat.length - 1, Math.max(0, anchor.idx - 1));
+    const targetMsg = chat[targetIdx];
+    if (!targetMsg) continue;
+
+    const existingGhost = getGhostSummary(targetMsg, stCtx);
+    if (existingGhost && existingGhost.id !== anchor.ghostId) {
+      // 目标楼层上已有另一条更早的幽灵摘要：按时间顺序合并为新条目，避免覆盖丢失
+      const mergedText = `${existingGhost.text.trim()}\n\n${String(poolEntry.text).trim()}`;
+      const mergedId = putGhostSummaryToPool(
+        {
+          text: mergedText,
+          role: poolEntry.role === 'user' ? 'user' : 'assistant',
+          ts: Number(poolEntry.ts) || Date.now(),
+        },
+        stCtx,
+      );
+      if (mergedId) {
+        setGhostIdOnMessage(targetMsg, mergedId);
+        migrated = true;
+      }
+    } else if (!existingGhost) {
+      setGhostIdOnMessage(targetMsg, anchor.ghostId);
+      migrated = true;
+    }
+  }
+
+  syncGhostAnchors(stCtx);
+
+  if (migrated) {
+    try {
+      if (stCtx.saveChat) await stCtx.saveChat();
+    } catch {
+      // 忽略保存异常
+    }
+  }
+  return migrated;
+}
+
 export function getGhostPool(stCtx, create = false) {
   const meta = stCtx?.chatMetadata;
   if (!meta || typeof meta !== 'object') return null;
@@ -121,8 +220,8 @@ export function injectGhostSummariesIntoChat(chat, stCtx) {
 
 export function renderGhostSummaryForMes(mesId, stCtx) {
   const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
+  $(`#chat > .${CARD_CLASS}[data-mesid="${mesId}"]`).remove();
   if (!$mes.length) return;
-  $mes.find(`.${CARD_CLASS}`).remove();
 
   const msg = stCtx?.chat?.[mesId];
   const ghost = getGhostSummary(msg, stCtx);
@@ -152,13 +251,14 @@ export function renderGhostSummaryForMes(mesId, stCtx) {
 
   $card.find(`.${P}-ghost-content`).text(ghost.text);
 
-  const $block = $mes.find('.mes_block').first();
-  if ($block.length) $block.append($card);
-  else $mes.append($card);
+  // 直接作为独立节点插在两层 .mes 之间，与拦截器 chat.splice(i + 1, 0, ...) 的注入位置 1:1 对应
+  $mes.after($card);
 }
 
 export function renderAllGhostSummaries(stCtx) {
   try {
+    syncGhostAnchors(stCtx);
+    $(`#chat > .${CARD_CLASS}`).remove();
     $('#chat > .mes[mesid]').each(function () {
       const id = Number(this.getAttribute('mesid'));
       if (Number.isInteger(id)) renderGhostSummaryForMes(id, stCtx);
@@ -250,6 +350,7 @@ export function bindGhostCardHandlers(st, onMutated) {
     } catch {
       // 忽略保存异常
     }
+    syncGhostAnchors(stCtx);
     renderGhostSummaryForMes(mesId, stCtx);
     onMutated?.();
   });
@@ -268,6 +369,7 @@ export function bindGhostCardHandlers(st, onMutated) {
     } catch {
       // 忽略保存异常
     }
+    syncGhostAnchors(stCtx);
     renderGhostSummaryForMes(mesId, stCtx);
     onMutated?.();
   });
@@ -275,5 +377,6 @@ export function bindGhostCardHandlers(st, onMutated) {
   return () => {
     $(document).off(EVENT_NS);
     removeAllGhostSummaryCards();
+    resetGhostAnchors();
   };
 }
