@@ -129,6 +129,53 @@ body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBloc
   touch-action: manipulation;
 }
 
+/* ==================== 底行左侧快捷按钮组（编辑 / 重试 / 复制 / 删除） ==================== */
+body.stk-gs-enabled #chat .mes .stk-gs-mes-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  margin-top: 6px;
+  padding-right: 96px;
+  min-height: 24px;
+  box-sizing: border-box;
+}
+
+/* 消息处于编辑态时隐藏底行按钮组 */
+body.stk-gs-enabled #chat .mes:has(#curEditTextarea) .stk-gs-mes-actions {
+  display: none;
+}
+
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--SmartThemeBodyColor, inherit);
+  opacity: 0.35;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn:hover {
+  opacity: 0.9;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn,
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn:is(:focus, :focus-visible, :active) {
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* 后台生成点击跳转目标楼层时的短暂高亮反馈 */
 #chat .mes.stk-gs-jump-flash {
   animation: stk-gs-jump-highlight 1.3s ease-out;

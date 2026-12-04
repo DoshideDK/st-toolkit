@@ -595,6 +595,79 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
 }
 
 /**
+ * 为 AI 楼层发起后台新建 Swipe（兼容历史楼层与末层，无论当前处于第几条 Swipe）：
+ * 依赖分支模式下自动将当前后续楼层与前缀隐藏/幽灵快照收进当前 Swipe，
+ * 启动失败时自动完整回滚。
+ */
+async function createBackgroundAiSwipe(modCtx, mesId, { onAfterSwitch, onAfterBranchChange } = {}) {
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  const bg = modCtx.getService('background-generate');
+  if (!bg?.submitSwipe || !st.isSingleCharChatReady()) return false;
+
+  const msg = stCtx.chat?.[mesId];
+  if (!msg || msg.is_user) return false;
+  st.ensureMessageSwipesInitialized(msg);
+
+  const cur = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+
+  // 新建前先把当前槽位的潜在修改同步回 swipe_info
+  syncCurrentToSwipe(stCtx, msg);
+
+  // 依赖分支模式下：先将当前后续楼层与前缀隐藏状态收进当前 Swipe，再在干净的新 Swipe 分支上后台生成
+  let stashedTail = null;
+  const wasSelfHidden = Boolean(msg.is_system && !msg.extra?.isSmallSys);
+  if (isDependencyMode(modCtx)) {
+    if (hasNativeBusyConflict(modCtx)) return false;
+    stashedTail = stCtx.chat.splice(mesId + 1);
+    const curInfo = msg.swipe_info[cur] || (msg.swipe_info[cur] = {});
+    savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
+    savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
+    if (stashedTail.length > 0) {
+      curInfo[BRANCH_TAIL_KEY] = structuredClone(stashedTail);
+      await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+    } else {
+      delete curInfo[BRANCH_TAIL_KEY];
+    }
+    if (wasSelfHidden) {
+      msg.is_system = false;
+      $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'false');
+    }
+  }
+
+  const taskId = await bg.submitSwipe(mesId, { allowNonLastSwipe: true });
+  if (taskId) {
+    if (stashedTail && stashedTail.length > 0) {
+      onAfterBranchChange?.();
+      modCtx.bus.emit('gs:branch:changed', { mesId });
+    } else {
+      onAfterSwitch?.(mesId);
+    }
+    return true;
+  }
+
+  // 启动失败时还原隐藏状态与刚刚收起的后续楼层
+  const curInfo = msg.swipe_info[cur];
+  if (wasSelfHidden) {
+    msg.is_system = true;
+    $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'true');
+  }
+  if (curInfo) {
+    delete curInfo[PREFIX_HIDDEN_KEY];
+    delete curInfo[PREFIX_GHOSTS_KEY];
+  }
+  if (stashedTail && stashedTail.length > 0) {
+    if (curInfo) {
+      delete curInfo[BRANCH_TAIL_KEY];
+    }
+    stCtx.chat.push(...stashedTail);
+    await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+    onAfterBranchChange?.();
+  }
+  return false;
+}
+
+/**
  * 响应受管楼层（历史 AI 楼层 + 任意用户楼层）的左/右箭头或方向键操作。
  * @param {object} modCtx 模块上下文
  * @param {number} mesId 楼层 ID
@@ -646,59 +719,7 @@ export async function handleHistoricalSwipeClick(
   // AI 历史楼层已在最后一条 Swipe：若后台生成可用且允许新建，直接发起后台新建 Swipe
   st.ensureMessageSwipesInitialized(msg);
   if (canCreateHistoricalSwipe(modCtx, mesId)) {
-    const bg = modCtx.getService('background-generate');
-    // 新建前先把当前槽位的潜在修改同步回 swipe_info
-    syncCurrentToSwipe(stCtx, msg);
-
-    // 依赖分支模式下：先将当前后续楼层与前缀隐藏状态收进当前 Swipe，再在干净的新 Swipe 分支上后台生成
-    let stashedTail = null;
-    const wasSelfHidden = Boolean(msg.is_system && !msg.extra?.isSmallSys);
-    if (isDependencyMode(modCtx)) {
-      if (hasNativeBusyConflict(modCtx)) return;
-      stashedTail = stCtx.chat.splice(mesId + 1);
-      const curInfo = msg.swipe_info[cur] || (msg.swipe_info[cur] = {});
-      savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
-      savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
-      if (stashedTail.length > 0) {
-        curInfo[BRANCH_TAIL_KEY] = structuredClone(stashedTail);
-        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
-      } else {
-        delete curInfo[BRANCH_TAIL_KEY];
-      }
-      if (wasSelfHidden) {
-        msg.is_system = false;
-        $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'false');
-      }
-    }
-
-    const taskId = await bg.submitSwipe(mesId, { allowNonLastSwipe: true });
-    if (taskId) {
-      if (stashedTail && stashedTail.length > 0) {
-        onAfterBranchChange?.();
-        modCtx.bus.emit('gs:branch:changed', { mesId });
-      } else {
-        onAfterSwitch?.(mesId);
-      }
-    } else {
-      // 启动失败时还原隐藏状态与刚刚收起的后续楼层
-      const curInfo = msg.swipe_info[cur];
-      if (wasSelfHidden) {
-        msg.is_system = true;
-        $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'true');
-      }
-      if (curInfo) {
-        delete curInfo[PREFIX_HIDDEN_KEY];
-        delete curInfo[PREFIX_GHOSTS_KEY];
-      }
-      if (stashedTail && stashedTail.length > 0) {
-        if (curInfo) {
-          delete curInfo[BRANCH_TAIL_KEY];
-        }
-        stCtx.chat.push(...stashedTail);
-        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
-        onAfterBranchChange?.();
-      }
-    }
+    await createBackgroundAiSwipe(modCtx, mesId, { onAfterSwitch, onAfterBranchChange });
     return;
   }
 
@@ -1027,6 +1048,210 @@ export async function saveEditedMessageAsNewSwipe(
     await triggerAutoSendAfterUserSwipe(modCtx);
   }
 
+  return true;
+}
+
+/**
+ * 克隆当前用户消息为一条新的 Swipe（保留原 Swipe 与其分支），并在位于聊天末尾时自动触发回复。
+ */
+async function cloneUserMessageAsNewSwipeAndSend(
+  modCtx,
+  mesId,
+  { onAfterSwitch, onAfterBranchChange } = {},
+) {
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  const dependencyMode = isDependencyMode(modCtx);
+  if (dependencyMode && hasNativeBusyConflict(modCtx)) {
+    return false;
+  }
+
+  const msg = stCtx.chat[mesId];
+  st.ensureMessageSwipesInitialized(msg);
+
+  const scrollAnchor = captureMessageScrollAnchor(mesId);
+  let shouldAutoSend = false;
+
+  isSwitching = true;
+  try {
+    const prevSwipeId = msg.swipe_id;
+
+    // 1. 回写原槽位数据
+    syncCurrentToSwipe(stCtx, msg);
+
+    // 2. 依赖分支模式下收起后续楼层与前缀隐藏/幽灵快照到原槽位
+    let branchChanged = false;
+    if (dependencyMode) {
+      const currentTail = stCtx.chat.splice(mesId + 1);
+      const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
+      if (currentTail.length > 0) {
+        prevInfo[BRANCH_TAIL_KEY] = structuredClone(currentTail);
+        branchChanged = true;
+      } else {
+        delete prevInfo[BRANCH_TAIL_KEY];
+      }
+      savePrefixHiddenSnapshot(stCtx.chat, mesId, prevInfo);
+      savePrefixGhostsSnapshot(stCtx.chat, mesId, prevInfo);
+      if (msg.is_system && !msg.extra?.isSmallSys) {
+        msg.is_system = false;
+        $(`#chat > .mes[mesid="${mesId}"]`).attr('is_system', 'false');
+      }
+    }
+
+    // 3. 克隆当前用户消息内容与元数据到末尾新 Swipe 槽位
+    const clonedText = msg.mes ?? '';
+    const clonedExtra = structuredClone(msg.extra || {});
+    const nowDate = stCtx.humanizedDateTime?.() || msg.send_date;
+    const newSwipeId = msg.swipes.length;
+
+    msg.swipes.push(clonedText);
+    msg.swipe_info.push({
+      send_date: nowDate,
+      gen_started: undefined,
+      gen_finished: undefined,
+      extra: clonedExtra,
+    });
+    msg.swipe_id = newSwipeId;
+    msg.mes = clonedText;
+    msg.send_date = nowDate;
+    msg.extra = structuredClone(clonedExtra);
+
+    syncAuxiliaryMessageDOM(mesId, msg);
+
+    if (branchChanged) {
+      try {
+        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+      } catch (err) {
+        console.warn(LOG, `用户消息重试新 Swipe 后同步后续分支失败:`, err);
+      }
+    }
+
+    restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: branchChanged });
+
+    if (branchChanged && onAfterBranchChange) {
+      onAfterBranchChange();
+    } else {
+      onAfterSwitch?.(mesId);
+    }
+
+    if (branchChanged) {
+      modCtx.bus.emit('gs:branch:changed', { mesId });
+    }
+
+    internalSwipeEmitDepth++;
+    try {
+      await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPED, mesId);
+    } catch (err) {
+      console.warn(LOG, '派发 MESSAGE_SWIPED 事件异常:', err);
+    } finally {
+      internalSwipeEmitDepth--;
+    }
+
+    try {
+      await stCtx.saveChat();
+    } catch (err) {
+      console.warn(LOG, '用户消息重试新建 Swipe 后持久化聊天失败:', err);
+    }
+
+    shouldAutoSend = Boolean(!msg.is_system && mesId === stCtx.chat.length - 1);
+  } finally {
+    isSwitching = false;
+  }
+
+  if (shouldAutoSend) {
+    await triggerAutoSendAfterUserSwipe(modCtx);
+  }
+
+  return true;
+}
+
+/**
+ * 快捷按钮「重试」：无条件新建 Swipe 并发送生成（不要求先滑到最右侧）。
+ * - 用户消息：克隆当前用户消息开新 Swipe（依赖分支模式自动收起旧分支），然后自动回复；
+ * - AI 消息：优先走后台生成新建 Swipe（支持历史楼层与末层）；未启用后台生成时末层降级走 ST 原生新建 Swipe。
+ */
+export async function retryMessageAsNewSwipe(
+  modCtx,
+  mesId,
+  { onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx || isSwitching) return false;
+  if (!(await waitIfBgPrepping(modCtx))) return false;
+
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  if (!isSwipeableMessage(stCtx, mesId)) return false;
+
+  if ($(`#chat > .mes[mesid="${mesId}"] .mes_edit_done:visible`).length > 0) {
+    toastr.info('请先完成该楼层的消息编辑后再重试', '全局 Swipe');
+    return false;
+  }
+
+  const msg = stCtx.chat[mesId];
+  if (msg.is_user) {
+    return cloneUserMessageAsNewSwipeAndSend(modCtx, mesId, { onAfterSwitch, onAfterBranchChange });
+  }
+
+  // 开场白保护：全新聊天未互动前的第 0 楼不能由 LLM 重试生成
+  if (mesId === 0 && !stCtx.chatMetadata?.tainted) {
+    toastr.info('开场白无法直接重试生成', '全局 Swipe');
+    return false;
+  }
+
+  // AI 消息优先走后台生成（无论历史楼层还是末层、无论当前在第几条 Swipe）
+  const bg = modCtx.getService?.('background-generate');
+  if (bg?.submitSwipe && st.isSingleCharChatReady()) {
+    return createBackgroundAiSwipe(modCtx, mesId, { onAfterSwitch, onAfterBranchChange });
+  }
+
+  // 降级：未启用后台生成或非单角色卡（如群聊）
+  const isLast = mesId === stCtx.chat.length - 1;
+  if (!isLast) {
+    toastr.info('历史楼层重试需要启用「后台生成」模块', '全局 Swipe');
+    return false;
+  }
+
+  if (st.isNativeBusy()) {
+    toastr.info('当前正在生成中，请稍后再试', '全局 Swipe');
+    return false;
+  }
+
+  st.ensureMessageSwipesInitialized(msg);
+  const curId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+  syncCurrentToSwipe(stCtx, msg);
+  const curInfo = msg.swipe_info[curId] || (msg.swipe_info[curId] = { extra: {} });
+  savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
+  savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
+
+  // 将 swipe_id 指向当前最后一条，确保原生 swipe.right() 无条件新建一条 Swipe 而不是切到下一条已有 Swipe
+  msg.swipe_id = msg.swipes.length - 1;
+
+  if (typeof stCtx.swipe?.right !== 'function') return false;
+  try {
+    void Promise.resolve(stCtx.swipe.right()).catch(err => {
+      console.warn(LOG, '末层 AI 重试触发原生新建 Swipe 异常:', err);
+    });
+    return true;
+  } catch (err) {
+    console.warn(LOG, '末层 AI 重试触发原生新建 Swipe 失败:', err);
+    return false;
+  }
+}
+
+/**
+ * 快捷按钮「删除」：复用 SillyTavern 原生 deleteMessage 删除本层消息（遵循用户删除确认设置）。
+ */
+export async function deleteChatMessage(modCtx, mesId) {
+  if (!modCtx) return false;
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  if (!Array.isArray(stCtx?.chat) || !Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) {
+    return false;
+  }
+  if (typeof stCtx.deleteMessage !== 'function') return false;
+
+  const askConfirm = Boolean(stCtx.powerUserSettings?.confirm_message_delete);
+  await stCtx.deleteMessage(mesId, undefined, askConfirm);
   return true;
 }
 

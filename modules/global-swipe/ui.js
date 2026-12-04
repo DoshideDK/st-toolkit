@@ -34,6 +34,54 @@ const MES_CLASSES = [
 const PICKER_ENHANCED_ATTR = `data-${P}-enhanced`;
 const GROUPED_LEFT_ATTR = `data-${P}-grouped`;
 export const EDIT_SAVE_SWIPE_CLASS = `${P}-edit-save-swipe`;
+export const MES_ACTIONS_CLASS = `${P}-mes-actions`;
+export const MES_ACTION_BTN_CLASS = `${P}-mes-action-btn`;
+
+/**
+ * 在消息主体（.mes_block）底部注入左对齐快捷按钮组（编辑 / 重试 / 复制 / 删除），
+ * 与右侧 < 1/n > 控件位于同一底行，无条件显示。
+ */
+export function ensureMessageActionBar(mesEl, isUser) {
+  if (!(mesEl instanceof HTMLElement)) return;
+  const mesBlock = mesEl.querySelector(':scope > .mes_block');
+  if (!mesBlock) return;
+
+  const retryTitle = isUser ? '重试（复制为新 Swipe 并发送）' : '重试（新建 Swipe 并发送）';
+
+  let bar = mesBlock.querySelector(`:scope > .${MES_ACTIONS_CLASS}`);
+  if (bar) {
+    const retryBtn = bar.querySelector(`.${MES_ACTION_BTN_CLASS}[data-action="retry"]`);
+    if (retryBtn) {
+      retryBtn.title = retryTitle;
+    }
+    if (bar !== mesBlock.lastElementChild) {
+      mesBlock.appendChild(bar);
+    }
+    return;
+  }
+
+  bar = document.createElement('div');
+  bar.className = MES_ACTIONS_CLASS;
+
+  const items = [
+    { action: 'edit', icon: 'fa-pencil', title: '编辑' },
+    { action: 'retry', icon: 'fa-rotate-right', title: retryTitle },
+    { action: 'copy', icon: 'fa-copy', title: '复制' },
+    { action: 'delete', icon: 'fa-trash-can', title: '删除本层' },
+  ];
+
+  for (const item of items) {
+    const btn = document.createElement('div');
+    btn.className = `${MES_ACTION_BTN_CLASS} fa-solid ${item.icon}`;
+    btn.dataset.action = item.action;
+    btn.setAttribute('role', 'button');
+    btn.tabIndex = 0;
+    btn.title = item.title;
+    bar.appendChild(btn);
+  }
+
+  mesBlock.appendChild(bar);
+}
 
 /**
  * 在消息编辑栏的原生确认按钮（.mes_edit_done）右侧注入「保存为新 Swipe」按钮，
@@ -120,6 +168,7 @@ export function cleanupAllUI() {
     const $mes = $(this);
     $mes.find(`.${P}-gen-dot`).remove();
     $mes.find(`.${EDIT_SAVE_SWIPE_CLASS}`).remove();
+    $mes.find(`.${MES_ACTIONS_CLASS}`).remove();
     $mes.find('.swipe_right').removeAttr(`data-${P}-tip`);
   });
 }
@@ -136,11 +185,13 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
 
   const el = $mes[0];
 
-  // 所有可滑动消息（AI 与用户，含末层）均在编辑栏注入「保存为新 Swipe」按钮
+  // 所有可滑动消息（AI 与用户，含末层）均在编辑栏注入「保存为新 Swipe」按钮，并在底行左对齐注入快捷操作栏
   if (isSwipeableMessage(stCtx, mesId)) {
     ensureEditSaveAsSwipeButton(el);
+    ensureMessageActionBar(el, Boolean(stCtx.chat?.[mesId]?.is_user));
   } else {
     $mes.find(`.${EDIT_SAVE_SWIPE_CLASS}`).remove();
+    $mes.find(`.${MES_ACTIONS_CLASS}`).remove();
   }
 
   // 非受管楼层（如末层 AI 或系统消息）：清除模块 class，末层 AI 同样归位为右侧 < 1/n > 保持视觉统一

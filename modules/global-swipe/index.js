@@ -10,11 +10,13 @@
 import { CSS_PREFIX } from '../../core/meta.js';
 import { savePrefixGhostsSnapshot, savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
 import {
+  deleteChatMessage,
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
   isManagedSwipeMessage,
   isSwipeableMessage,
+  retryMessageAsNewSwipe,
   revealBranchPath,
   saveEditedMessageAsNewSwipe,
   scrollToMessage,
@@ -24,6 +26,7 @@ import {
   cleanupAllUI,
   EDIT_SAVE_SWIPE_CLASS,
   ensureEditSaveAsSwipeButton,
+  MES_ACTION_BTN_CLASS,
   observeHistoricalSwipePicker,
   openUserSwipePicker,
   refreshAllHistoricalSwipes,
@@ -239,6 +242,39 @@ function bindHistoricalSwipeClicks(modCtx) {
     const mesId = Number(mesEl.getAttribute('mesid'));
     if (Number.isInteger(mesId) && isSwipeableMessage(modCtx.st.getContext(), mesId)) {
       ensureEditSaveAsSwipeButton(mesEl);
+    }
+  });
+
+  // 底行快捷操作栏点击（编辑 / 重试 / 复制 / 删除）
+  const onMesAction = function (e) {
+    const mesEl = this.closest('.mes');
+    if (!mesEl) return;
+    const mesId = Number(mesEl.getAttribute('mesid'));
+    if (!Number.isInteger(mesId)) return;
+
+    const action = this.dataset?.action;
+    if (!action) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    if (action === 'edit') {
+      $(mesEl).find('.mes_edit').first().trigger('click');
+    } else if (action === 'copy') {
+      $(mesEl).find('.mes_copy').first().trigger('pointerup');
+    } else if (action === 'delete') {
+      deleteChatMessage(modCtx, mesId);
+    } else if (action === 'retry') {
+      retryMessageAsNewSwipe(modCtx, mesId, {
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
+    }
+  };
+  $doc.on(`click${EVENT_NS}`, `#chat .mes .${MES_ACTION_BTN_CLASS}`, onMesAction);
+  $doc.on(`keydown${EVENT_NS}`, `#chat .mes .${MES_ACTION_BTN_CLASS}`, function (e) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      onMesAction.call(this, e);
     }
   });
 
