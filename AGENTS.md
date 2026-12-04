@@ -2,15 +2,16 @@
 
 ## 一、工作流与约束
 
-1. **零构建原生 ESM**：
-   - 纯原生 JavaScript (ES Modules) + 原生 CSS，直接在浏览器运行。
-   - **禁止**引入 TypeScript、Vue、Webpack、Tailwind、npm 依赖或任何构建打包步骤。
-   - 通过 SillyTavern「扩展 -> 安装扩展」以 Git URL 安装与更新。
+1. **Git URL 直装（运行时零构建原生 ESM）**：
+   - 运行时代码采用纯原生 JavaScript (ES Modules) + 原生 CSS，直接在浏览器运行，通过 SillyTavern「扩展 -> 安装扩展」以 Git URL 直接安装与更新。
+   - 任何改动均**不得影响 Git URL 直装**（不得要求用户安装依赖或执行构建/打包步骤才能运行，禁止引入 TypeScript、Vue、Webpack、Tailwind 等构建链或运行时 npm 依赖）。
+   - 在不影响 Git URL 直装的前提下，允许保留零依赖的本地开发/测试辅助配置（如 `package.json` 中的 `npm test` 脚本）。
 2. **命名去耦合**：
    - 扩展标识、展示名、设置存储键与 CSS 前缀**仅**定义在 `manifest.json` 和 `core/meta.js`，其余代码禁止硬编码仓库名/扩展名。
 3. **验证与交付**：
    - 修改后用 `node --check <file>` 校验所有改动到的 `.js` 语法。
-   - **自动提交与推送**：完成一个明确的功能需求/修复并准备交付用户验收时，在所有改动到的 `.js` 通过 `node --check` 校验后，可直接执行 `git commit` 并 `git push` 到 `main` 分支（仅限代码改动；纯文档类修改例外，不自动推送）。
+   - **开发测试与持久化**：开发功能或修复时应编写并运行测试；有长期回归价值的测试用例应持久化到 `tests/` 目录（使用 Node 原生 `node:test`），统一通过 `npm test` 执行并保证全部通过。
+   - **自动提交与推送**：完成一个明确的功能需求/修复并准备交付用户验收时，在所有改动到的 `.js` 通过 `node --check` 校验且 `npm test` 通过后，可直接执行 `git commit` 并 `git push` 到 `main` 分支（仅限代码改动；纯文档类修改例外，不自动推送）。
 
 ---
 
@@ -18,6 +19,7 @@
 
 ```text
 ├── manifest.json        # ST 扩展清单
+├── package.json         # 零依赖本地脚本入口（npm test，不影响 Git URL 直装）
 ├── index.js             # 极薄入口：初始化 shared、注册模块、挂载设置面板
 ├── styles/panel.css     # 总设置面板样式
 ├── core/                # 基础设施层（不含业务逻辑）
@@ -30,7 +32,8 @@
 │   ├── styles.js        # 按模块动态挂载/卸载 CSS
 │   └── ui.js            # ST 扩展设置折叠面板渲染
 ├── shared/              # 跨模块共享状态与公共能力（generation.js、keep-alive.js、swipe-branch.js、floating-capsule.js 等）
-└── modules/<id>/        # 自包含业务模块（按职责拆文件 + 独立 style.css）
+├── modules/<id>/        # 自包含业务模块（按职责拆文件 + 独立 style.css）
+└── tests/               # 持久化的回归测试用例（npm test 运行）
 ```
 
 ### 模块开发约定
