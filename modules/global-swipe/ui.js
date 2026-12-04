@@ -46,7 +46,7 @@ export function ensureMessageActionBar(mesEl, isUser) {
   const mesBlock = mesEl.querySelector(':scope > .mes_block');
   if (!mesBlock) return;
 
-  const retryTitle = isUser ? '重试（复制为新 Swipe 并发送）' : '重试（新建 Swipe 并发送）';
+  const retryTitle = isUser ? '重生成（复制为新 Swipe 并发送）' : '重生成（新建 Swipe 并发送）';
 
   let bar = mesBlock.querySelector(`:scope > .${MES_ACTIONS_CLASS}`);
   if (bar) {
@@ -64,10 +64,10 @@ export function ensureMessageActionBar(mesEl, isUser) {
   bar.className = MES_ACTIONS_CLASS;
 
   const items = [
-    { action: 'edit', icon: 'fa-pencil', title: '编辑' },
-    { action: 'retry', icon: 'fa-rotate-right', title: retryTitle },
     { action: 'copy', icon: 'fa-copy', title: '复制' },
     { action: 'delete', icon: 'fa-trash-can', title: '删除本层' },
+    { action: 'retry', icon: 'fa-rotate-right', title: retryTitle },
+    { action: 'edit', icon: 'fa-pencil', title: '编辑' },
   ];
 
   for (const item of items) {
