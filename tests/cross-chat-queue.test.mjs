@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { withCrossChatMemoryContext } from '../modules/background-generate/runner.js';
 import { buildNativePrompt } from '../modules/background-generate/prompt.js';
+import { formatCapsuleBadge } from '../modules/background-generate/ui.js';
 import messageQueueModule from '../modules/message-queue/index.js';
 import { bus } from '../core/bus.js';
 
@@ -504,3 +505,145 @@ test('message-queue：切角色卡后锚定队列保持运行并真·后台续�
     }
   });
 });
+
+test('formatCapsuleBadge 与 message-queue service：胶囊第三个数字及队列快照/操作联动', async () => {
+  // 1. 胶囊数字展示规则
+  assert.deepEqual(formatCapsuleBadge({ activeCount: 2, currentPos: 1, queueCount: 3, unreadCount: 0 }), {
+    label: '后台 1/2/3',
+    state: 'active',
+  });
+  assert.deepEqual(formatCapsuleBadge({ activeCount: 2, currentPos: 1, queueCount: 0, unreadCount: 0 }), {
+    label: '后台 1/2',
+    state: 'active',
+  });
+  assert.deepEqual(formatCapsuleBadge({ activeCount: 0, currentPos: 0, queueCount: 2, unreadCount: 1 }), {
+    label: '后台 0/0/2',
+    state: 'active',
+  });
+  assert.deepEqual(formatCapsuleBadge({ activeCount: 0, currentPos: 0, queueCount: 0, unreadCount: 2 }), {
+    label: '后台 · 2完成',
+    state: 'unread',
+  });
+  assert.deepEqual(formatCapsuleBadge({ activeCount: 0, currentPos: 0, queueCount: 0, unreadCount: 0 }), {
+    label: '后台',
+    state: 'idle',
+  });
+
+  // 2. message-queue 对外 service 与 mq:state 事件
+  const mqEvents = [];
+  const offMq = bus.on('mq:state', detail => mqEvents.push(detail));
+
+  const charA = { name: 'Alice', avatar: 'alice.png', chat: 'chatA' };
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    mainApi: 'openai',
+    onlineStatus: 'connected',
+    name1: 'UserA',
+    characters: [charA],
+    chat: [{ name: 'Alice', is_user: false, mes: 'hi' }],
+    powerUserSettings: {},
+    extensionPrompts: {},
+    eventTypes: {},
+    getCurrentChatId: () => 'chatA',
+  };
+
+  const bgService = {
+    isChatBusy: () => true,
+    getActiveLiveBranchTask: () => ({ id: 'bg_q1', startedIso: '2026-12-05T09:00:00.000Z', finishedIso: '' }),
+    getActiveTasksForChat: () => [{ id: 'bg_q1' }],
+    submitSendAfterTask: async () => ({ taskId: 'bg_q2', startedIso: '2026-12-05T09:01:00.000Z' }),
+  };
+
+  const cleanupFns = [];
+  const modCtx = {
+    id: 'message-queue',
+    bus,
+    settings: { enabled: true },
+    st: {
+      getContext: () => stCtx,
+      on: () => () => {},
+      computeCurrentChatKey: () => 'char:alice.png:chatA',
+      getCurrentChatFileName: () => 'chatA',
+      makeChatKey: (a, f) => `char:${a}:${f}`,
+      isSingleCharChatReady: () => true,
+      isNativeBusy: () => false,
+      isPopupOpen: () => false,
+      shouldSendOnEnter: () => true,
+    },
+    getService: id => (id === 'background-generate' ? bgService : null),
+    loadStyle: () => {},
+    onCleanup: fn => cleanupFns.push(fn),
+  };
+
+  await withDomAndGlobals(stCtx, async ({ setTextarea }) => {
+    let keydownHandler = null;
+    globalThis.document.addEventListener = (type, fn) => {
+      if (type === 'keydown') keydownHandler = fn;
+    };
+    const fakeTa = { id: 'send_textarea' };
+    globalThis.document.getElementById = id => (id === 'send_textarea' ? fakeTa : null);
+    globalThis.document.activeElement = fakeTa;
+
+    messageQueueModule.enable(modCtx);
+    try {
+      setTextarea('第一条排队消息');
+      keydownHandler({
+        key: 'Enter',
+        isComposing: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {},
+        stopImmediatePropagation: () => {},
+      });
+      setTextarea('第二条排队消息');
+      keydownHandler({
+        key: 'Enter',
+        isComposing: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {},
+        stopImmediatePropagation: () => {},
+      });
+
+      const snap1 = messageQueueModule.service.getQueueSnapshot();
+      assert.equal(snap1.totalCount, 2);
+      assert.equal(snap1.activeCount, 2);
+      assert.equal(snap1.pausedCount, 0);
+      assert.equal(snap1.slots.length, 1);
+      assert.equal(snap1.slots[0].chName, 'Alice');
+
+      const slotKey = snap1.slots[0].slotKey;
+      const firstItemId = snap1.slots[0].items[0].id;
+
+      // 暂停槽位 -> pausedCount 变为 2
+      messageQueueModule.service.togglePauseSlot(slotKey);
+      const snap2 = messageQueueModule.service.getQueueSnapshot();
+      assert.equal(snap2.pausedCount, 2);
+      assert.equal(snap2.slots[0].paused, true);
+
+      // 删除第一条 -> totalCount 变为 1
+      messageQueueModule.service.removeItem(slotKey, firstItemId);
+      const snap3 = messageQueueModule.service.getQueueSnapshot();
+      assert.equal(snap3.totalCount, 1);
+      assert.equal(snap3.slots[0].items[0].text, '第二条排队消息');
+
+      // 清空槽位 -> totalCount 变为 0
+      messageQueueModule.service.clearSlot(slotKey);
+      const snap4 = messageQueueModule.service.getQueueSnapshot();
+      assert.equal(snap4.totalCount, 0);
+      assert.equal(snap4.slots.length, 0);
+
+      assert.ok(mqEvents.length >= 4, '应持续广播 mq:state 驱动胶囊面板刷新');
+    } finally {
+      offMq();
+      for (const fn of cleanupFns.reverse()) fn();
+      messageQueueModule.disable();
+    }
+  });
+});
+

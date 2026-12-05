@@ -249,6 +249,142 @@ function syncKeepAliveLease() {
   }
 }
 
+function resolveSlotMeta(state) {
+  if (state.target) {
+    return {
+      chName: state.target.chName || '',
+      avatarUrl: state.target.avatarUrl || '',
+      fileName: state.target.fileName || '',
+    };
+  }
+  const ctx = modCtx?.st?.getContext?.();
+  if (ctx && state.chatKey === computeChatKey()) {
+    const ch = !ctx.groupId && ctx.characterId !== undefined ? ctx.characters?.[ctx.characterId] : null;
+    if (ch) {
+      return {
+        chName: ch.name || '',
+        avatarUrl: ch.avatar || '',
+        fileName: modCtx.st.getCurrentChatFileName?.(ctx) || '',
+      };
+    }
+    if (ctx.groupId) {
+      const grp = ctx.groups?.find(g => String(g.id) === String(ctx.groupId));
+      return {
+        chName: grp?.name || '群聊',
+        avatarUrl: '',
+        fileName: ctx.getCurrentChatId?.() ?? ctx.chatId ?? '',
+      };
+    }
+  }
+  return { chName: '', avatarUrl: '', fileName: '' };
+}
+
+function getQueueSnapshot() {
+  const slots = [];
+  let totalCount = 0;
+  let activeCount = 0;
+  let pausedCount = 0;
+
+  for (const [slotKey, state] of queuesBySlot.entries()) {
+    if (!state.items || state.items.length === 0) continue;
+    const count = state.items.length;
+    totalCount += count;
+    if (state.paused) {
+      pausedCount += count;
+    } else {
+      activeCount += count;
+    }
+    const meta = resolveSlotMeta(state);
+    slots.push({
+      slotKey,
+      chatKey: state.chatKey,
+      branchKey: state.branchKey,
+      chName: meta.chName || '当前聊天',
+      avatarUrl: meta.avatarUrl,
+      fileName: meta.fileName,
+      paused: Boolean(state.paused),
+      deferred: Boolean(state.deferred),
+      dispatching: Boolean(state.dispatching),
+      anchor: state.anchor ? { ...state.anchor } : null,
+      items: state.items.map(it => ({ id: it.id, text: it.text })),
+    });
+  }
+
+  return { totalCount, activeCount, pausedCount, slots };
+}
+
+function notifyQueueState() {
+  if (!modCtx?.bus) return;
+  modCtx.bus.emit('mq:state', getQueueSnapshot());
+}
+
+function togglePauseBySlot(slotKey) {
+  const state = getStateBySlot(slotKey);
+  if (!state || !modCtx) return false;
+  state.paused = !state.paused;
+  if (state.paused) {
+    state.deferred = false;
+    if (state.chatKey === computeChatKey()) {
+      clearDispatchTimer();
+      abortActiveDispatch(true);
+    }
+  } else if (state.items.length > 0 && !state.dispatching) {
+    state.deferred = false;
+    const bgService = modCtx.getService('background-generate');
+    if (state.anchor && typeof bgService?.submitSendAfterTask === 'function') {
+      const stillRunning = (bgService.getActiveTasksForChat?.(state.chatKey) || []).some(
+        t => t.id === state.anchor.taskId,
+      );
+      if (!stillRunning) {
+        dispatchAnchoredQueue(state);
+      }
+    } else if (state.chatKey === computeChatKey() && isSendButtonReady() && !activeDispatch) {
+      scheduleDispatch(80);
+    }
+  }
+  renderBar();
+  return true;
+}
+
+function removeItemBySlot(slotKey, itemId) {
+  const state = getStateBySlot(slotKey);
+  if (!state || !modCtx) return false;
+  const idx = state.items.findIndex(x => x.id === Number(itemId));
+  if (idx === -1) return false;
+  state.items.splice(idx, 1);
+  if (state.items.length === 0) {
+    state.paused = false;
+    state.deferred = false;
+    state.anchor = null;
+    state.target = null;
+  }
+  renderBar();
+  return true;
+}
+
+function clearSlotByKey(slotKey) {
+  const state = getStateBySlot(slotKey);
+  if (!state || !modCtx) return false;
+  if (state.chatKey === computeChatKey()) {
+    clearDispatchTimer();
+    abortActiveDispatch(true);
+  }
+  state.items = [];
+  state.paused = false;
+  state.deferred = false;
+  state.anchor = null;
+  state.target = null;
+  renderBar();
+  return true;
+}
+
+const service = {
+  getQueueSnapshot,
+  togglePauseSlot: togglePauseBySlot,
+  removeItem: removeItemBySlot,
+  clearSlot: clearSlotByKey,
+};
+
 function renderBar() {
   if (!modCtx) return;
   const state = getState();
@@ -259,6 +395,7 @@ function renderBar() {
     hasActiveDispatch: Boolean(activeDispatch || state.dispatching),
     sendButtonReady: isSendButtonReady(),
   });
+  notifyQueueState();
 }
 
 function restoreDraftIfEmpty(draftInfo) {
@@ -820,6 +957,7 @@ export default {
   defaultSettings: {
     enabled: true,
   },
+  service,
 
   enable(ctx) {
     modCtx = ctx;
@@ -916,7 +1054,9 @@ export default {
   disable() {
     clearAllTimers();
     activeDispatch = null;
+    const prevBus = modCtx?.bus;
     modCtx = null;
     releaseKeepAlive(QUEUE_KEEPALIVE_LEASE, { notify: false });
+    prevBus?.emit('mq:state', { totalCount: 0, activeCount: 0, pausedCount: 0, slots: [] });
   },
 };

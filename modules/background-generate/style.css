@@ -197,3 +197,44 @@ body[data-generating="true"] #rightSendForm > #bg_stop_btn {
   opacity: 1;
   background: rgba(226, 85, 85, 0.18);
 }
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-task-item.bg-queue-item {
+  border-left: 2px solid rgba(110, 180, 255, 0.55);
+}
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-task-item.bg-queue-paused {
+  border-left-color: rgba(240, 173, 78, 0.65);
+  opacity: 0.85;
+}
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-queue-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-queue-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  font-size: 11px;
+  opacity: 0.78;
+  cursor: pointer;
+}
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-queue-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-queue-remove {
+  color: #ff7b7b;
+}
+
+.stk-cap-panel[data-cap-id="background-generate"] .bg-queue-remove:hover {
+  background: rgba(226, 85, 85, 0.18);
+}

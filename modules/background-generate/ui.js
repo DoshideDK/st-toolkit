@@ -20,8 +20,10 @@ const CAPSULE_TICK_INTERVAL_MS = 1000;
 
 let capsuleInstance = null;
 let activeExpanded = true;
+let queueExpanded = true;
 let recentExpanded = true;
 let activeShowAll = false;
+let queueShowAll = false;
 let recentShowAll = false;
 let capsuleTickTimer = null;
 
@@ -56,8 +58,10 @@ function syncCapsuleTimer(hasActive) {
 
 function resetExpandLimits() {
   activeExpanded = true;
+  queueExpanded = true;
   recentExpanded = true;
   activeShowAll = false;
+  queueShowAll = false;
   recentShowAll = false;
 }
 
@@ -86,6 +90,41 @@ function describeTaskLocation(t, currentKey, currentChat) {
   return { isVisibleHere: true, prefix: `当前 · ${floorTag} · ` };
 }
 
+function getQueueSnapshotSafe() {
+  const mqService = runtime.getService?.('message-queue');
+  if (!mqService || typeof mqService.getQueueSnapshot !== 'function') {
+    return { totalCount: 0, activeCount: 0, pausedCount: 0, slots: [] };
+  }
+  try {
+    const snap = mqService.getQueueSnapshot();
+    if (snap && Array.isArray(snap.slots)) {
+      return snap;
+    }
+  } catch (_) {
+    // 忽略跨模块异常
+  }
+  return { totalCount: 0, activeCount: 0, pausedCount: 0, slots: [] };
+}
+
+/**
+ * 计算悬浮胶囊展示文案与状态：
+ * - 存在队列项时展示三个数字「当前/进行中/队列中」（例如 后台 1/2/3、后台 0/0/2）；
+ * - 无队列项时保持原有「当前/进行中」或「N完成」或「后台」。
+ */
+export function formatCapsuleBadge({ activeCount = 0, currentPos = 0, queueCount = 0, unreadCount = 0 } = {}) {
+  if (activeCount > 0) {
+    const label = queueCount > 0 ? `后台 ${currentPos}/${activeCount}/${queueCount}` : `后台 ${currentPos}/${activeCount}`;
+    return { label, state: 'active' };
+  }
+  if (queueCount > 0) {
+    return { label: `后台 0/0/${queueCount}`, state: 'active' };
+  }
+  if (unreadCount > 0) {
+    return { label: `后台 · ${unreadCount}完成`, state: 'unread' };
+  }
+  return { label: '后台', state: 'idle' };
+}
+
 function computeSnapshot() {
   const active = getActiveTasks();
   const currentKey = st.computeCurrentChatKey();
@@ -103,7 +142,8 @@ function computeSnapshot() {
   }
 
   const unreadCount = recentTasks.filter(t => t.unread).length;
-  return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount };
+  const queueSnap = getQueueSnapshotSafe();
+  return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount, queueSnap };
 }
 
 export function applyCapsuleSettings({ resetPanelState = false } = {}) {
@@ -114,20 +154,17 @@ export function applyCapsuleSettings({ resetPanelState = false } = {}) {
 
 export function renderCapsule() {
   if (!capsuleInstance) return;
-  const { active, currentPos, unreadCount } = computeSnapshot();
+  const { active, currentPos, unreadCount, queueSnap } = computeSnapshot();
   syncCapsuleTimer(active.length > 0);
 
-  let label = '后台';
-  let state = 'idle';
-  if (active.length > 0) {
-    label = `后台 ${currentPos}/${active.length}`;
-    state = 'active';
-  } else if (unreadCount > 0) {
-    label = `后台 · ${unreadCount}完成`;
-    state = 'unread';
-  }
+  const badge = formatCapsuleBadge({
+    activeCount: active.length,
+    currentPos,
+    queueCount: queueSnap.totalCount,
+    unreadCount,
+  });
 
-  capsuleInstance.setBadge({ label, state });
+  capsuleInstance.setBadge(badge);
   capsuleInstance.render();
 }
 
@@ -157,7 +194,7 @@ export function mountUI() {
     },
     onOpen: resetExpandLimits,
     renderPanel: ({ titleEl, actionsEl, bodyEl, profile }) => {
-      const { active, currentKey, currentChat, activeLocations, unreadCount } = computeSnapshot();
+      const { active, currentKey, currentChat, activeLocations, unreadCount, queueSnap } = computeSnapshot();
       const now = Date.now();
       const activeLimit = profile.activeLimit ?? 5;
       const recentLimit = profile.recentLimit ?? 5;
@@ -180,6 +217,52 @@ export function mountUI() {
               </div>
               <span class="bg-task-stop" data-bg-id="${escapeHtml(t.id)}" title="中止该任务">
                 <i class="fa-solid fa-xmark"></i>
+              </span>
+            </div>
+          `;
+        })
+        .join('');
+
+      const flatQueueItems = [];
+      for (const slot of queueSnap.slots || []) {
+        slot.items.forEach((item, idx) => {
+          flatQueueItems.push({ slot, item, indexInSlot: idx });
+        });
+      }
+      const visibleQueue = queueShowAll ? flatQueueItems : flatQueueItems.slice(0, activeLimit);
+      const queueHtml = visibleQueue
+        .map(({ slot, item, indexInSlot }) => {
+          const isHere = slot.chatKey && slot.chatKey === currentKey;
+          const statusLabel = slot.paused
+            ? '已暂停'
+            : slot.deferred
+              ? '暂挂'
+              : slot.dispatching && indexInSlot === 0
+                ? '发送中'
+                : '排队中';
+          const preview = String(item.text ?? '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const sub = `${isHere ? '当前 · ' : ''}${statusLabel} · ${preview}`;
+          const pausedClass = slot.paused ? 'bg-queue-paused' : '';
+          const pauseIcon = slot.paused ? 'fa-play' : 'fa-pause';
+          const pauseTitle = slot.paused ? '继续该队列' : '暂停该队列';
+          const pauseBtnHtml =
+            indexInSlot === 0
+              ? `<span class="bg-queue-btn bg-queue-pause" data-mq-slot="${escapeHtml(slot.slotKey)}" title="${pauseTitle}"><i class="fa-solid ${pauseIcon}"></i></span>`
+              : '';
+          const fullTitle = `${slot.fileName ? `${slot.fileName}\n` : ''}${item.text}`;
+          return `
+            <div class="bg-task-item bg-queue-item ${pausedClass}" data-bg-kind="queue" data-mq-slot="${escapeHtml(slot.slotKey)}" data-mq-id="${item.id}" title="${escapeHtml(fullTitle)}">
+              <div class="bg-task-meta">
+                <div class="bg-task-name">${escapeHtml(slot.chName)} #${indexInSlot + 1}</div>
+                <div class="bg-task-sub">${escapeHtml(sub)}</div>
+              </div>
+              <span class="bg-queue-ops">
+                ${pauseBtnHtml}
+                <span class="bg-queue-btn bg-queue-remove" data-mq-slot="${escapeHtml(slot.slotKey)}" data-mq-id="${item.id}" title="移出队列">
+                  <i class="fa-solid fa-xmark"></i>
+                </span>
               </span>
             </div>
           `;
@@ -209,7 +292,10 @@ export function mountUI() {
         })
         .join('');
 
-      titleEl.textContent = `后台生成${sortedActive.length > 0 ? ` (${sortedActive.length})` : ''}`;
+      const countParts = [];
+      if (sortedActive.length > 0) countParts.push(`${sortedActive.length}进行中`);
+      if (flatQueueItems.length > 0) countParts.push(`${flatQueueItems.length}队列`);
+      titleEl.textContent = `后台生成${countParts.length > 0 ? ` (${countParts.join(' · ')})` : ''}`;
 
       const headActions = [];
       if (sortedActive.length > 0) {
@@ -221,7 +307,7 @@ export function mountUI() {
       actionsEl.innerHTML = headActions.join('');
 
       let bodyHtml = '';
-      if (sortedActive.length === 0 && recentTasks.length === 0) {
+      if (sortedActive.length === 0 && flatQueueItems.length === 0 && recentTasks.length === 0) {
         bodyHtml =
           '<div class="bg-empty-tip">当前无后台任务。单角色卡正常发送或末尾新建 Swipe 将自动在后台运行，可随时切分支或切卡。</div>';
       } else {
@@ -237,8 +323,22 @@ export function mountUI() {
               bodyHtml += `<div class="bg-more-toggle" data-bg-more="active" role="button" tabindex="0">${moreLabel}</div>`;
             }
           }
-        } else {
+        } else if (flatQueueItems.length === 0) {
           bodyHtml += '<div class="bg-empty-tip">当前无进行中的后台任务</div>';
+        }
+        if (flatQueueItems.length > 0) {
+          const queueArrow = queueExpanded ? '▾' : '▸';
+          const pausedHint = queueSnap.pausedCount > 0 ? ` · ${queueSnap.pausedCount}暂停` : '';
+          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="queue" role="button" tabindex="0"><span>${queueArrow} 待发队列 (${flatQueueItems.length}${pausedHint})</span></div>`;
+          if (queueExpanded) {
+            bodyHtml += `<div class="bg-task-list bg-queue-list">${queueHtml}</div>`;
+            if (flatQueueItems.length > activeLimit) {
+              const moreLabel = queueShowAll
+                ? `收起至前 ${activeLimit} 条`
+                : `展开其余 ${flatQueueItems.length - activeLimit} 条`;
+              bodyHtml += `<div class="bg-more-toggle" data-bg-more="queue" role="button" tabindex="0">${moreLabel}</div>`;
+            }
+          }
         }
         if (recentTasks.length > 0) {
           const recentArrow = recentExpanded ? '▾' : '▸';
@@ -279,8 +379,11 @@ export function mountUI() {
       if (sectionBtn) {
         e.preventDefault();
         e.stopPropagation();
-        if (sectionBtn.getAttribute('data-bg-section') === 'active') {
+        const section = sectionBtn.getAttribute('data-bg-section');
+        if (section === 'active') {
           activeExpanded = !activeExpanded;
+        } else if (section === 'queue') {
+          queueExpanded = !queueExpanded;
         } else {
           recentExpanded = !recentExpanded;
         }
@@ -291,12 +394,34 @@ export function mountUI() {
       if (moreBtn) {
         e.preventDefault();
         e.stopPropagation();
-        if (moreBtn.getAttribute('data-bg-more') === 'active') {
+        const moreKind = moreBtn.getAttribute('data-bg-more');
+        if (moreKind === 'active') {
           activeShowAll = !activeShowAll;
+        } else if (moreKind === 'queue') {
+          queueShowAll = !queueShowAll;
         } else {
           recentShowAll = !recentShowAll;
         }
         renderCapsule();
+        return;
+      }
+      const queuePauseBtn = target.closest('.bg-queue-pause');
+      if (queuePauseBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const slotKey = queuePauseBtn.getAttribute('data-mq-slot');
+        if (slotKey) runtime.getService?.('message-queue')?.togglePauseSlot?.(slotKey);
+        return;
+      }
+      const queueRemoveBtn = target.closest('.bg-queue-remove');
+      if (queueRemoveBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const slotKey = queueRemoveBtn.getAttribute('data-mq-slot');
+        const itemId = Number(queueRemoveBtn.getAttribute('data-mq-id'));
+        if (slotKey && Number.isFinite(itemId)) {
+          runtime.getService?.('message-queue')?.removeItem?.(slotKey, itemId);
+        }
         return;
       }
       const stopBtn = target.closest('.bg-task-stop');
@@ -311,6 +436,23 @@ export function mountUI() {
       if (itemEl) {
         const id = itemEl.getAttribute('data-bg-id');
         const kind = itemEl.getAttribute('data-bg-kind');
+        if (kind === 'queue') {
+          const slotKey = itemEl.getAttribute('data-mq-slot');
+          const snap = getQueueSnapshotSafe();
+          const slot = snap.slots.find(s => s.slotKey === slotKey);
+          if (slot && slot.avatarUrl) {
+            jumpToTask({
+              id: slot.anchor?.taskId || '',
+              startedIso: slot.anchor?.startedIso || '',
+              finishedIso: slot.anchor?.finishedIso || '',
+              avatarUrl: slot.avatarUrl,
+              chName: slot.chName,
+              fileName: slot.fileName,
+              chatKey: slot.chatKey,
+            });
+          }
+          return;
+        }
         if (kind === 'recent') {
           const item = recentTasks.find(x => x.id === id);
           if (item) {
@@ -329,6 +471,7 @@ export function mountUI() {
   });
 
   const offState = bus.on('bg:state', () => renderCapsule());
+  const offQueueState = bus.on('mq:state', () => renderCapsule());
   const offRefresh = bus.on('bg:ui:refresh', detail => {
     if (detail?.closePanel) {
       const cfg = ensureCapsuleSettings(runtime.settings);
@@ -344,6 +487,7 @@ export function mountUI() {
 
   return () => {
     offState();
+    offQueueState();
     offRefresh();
     if (capsuleTickTimer !== null) {
       window.clearInterval(capsuleTickTimer);
