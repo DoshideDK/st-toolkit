@@ -195,8 +195,14 @@ test('compress.js：findLastSummaryIndex、countUserTurns 与 countHistoryTokens
   assert.equal(await countHistoryTokens(stCtx), expectedText.length);
 
   // token 计数函数抛错时，退回字符估算 Math.ceil(len / 3.5)
-  stCtx.getTokenCountAsync = async () => {
-    throw new Error('tokenizer unavailable');
-  };
-  assert.equal(await countHistoryTokens(stCtx), Math.ceil(expectedText.length / 3.5));
+  const origWarn = console.warn;
+  console.warn = () => {};
+  try {
+    stCtx.getTokenCountAsync = async () => {
+      throw new Error('tokenizer unavailable');
+    };
+    assert.equal(await countHistoryTokens(stCtx), Math.ceil(expectedText.length / 3.5));
+  } finally {
+    console.warn = origWarn;
+  }
 });

@@ -12,6 +12,30 @@ import {
   releaseKeepAlive,
 } from '../shared/keep-alive.js';
 
+function withSilencedConsole(fn) {
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  const logs = { log: [], warn: [], error: [] };
+  console.log = (...args) => logs.log.push(args);
+  console.warn = (...args) => logs.warn.push(args);
+  console.error = (...args) => logs.error.push(args);
+  const restore = () => {
+    console.log = orig.log;
+    console.warn = orig.warn;
+    console.error = orig.error;
+  };
+  try {
+    const res = fn(logs);
+    if (res && typeof res.then === 'function') {
+      return res.finally(restore);
+    }
+    restore();
+    return res;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
 function withMockSillyTavern(ctx, fn) {
   const prevST = globalThis.SillyTavern;
   const prevDoc = globalThis.document;
@@ -30,52 +54,57 @@ function withMockSillyTavern(ctx, fn) {
 }
 
 test('EventBus：订阅/退订、once 单次触发与单监听器异常隔离', () => {
-  const seen = [];
-  const off1 = bus.on('test:bus:event', detail => {
-    seen.push(`h1:${detail.v}`);
-    throw new Error('listener boom');
-  });
-  const off2 = bus.on('test:bus:event', detail => {
-    seen.push(`h2:${detail.v}`);
-  });
-  const offOnce = bus.once('test:bus:event', detail => {
-    seen.push(`once:${detail.v}`);
-  });
+  withSilencedConsole(logs => {
+    const seen = [];
+    const off1 = bus.on('test:bus:event', detail => {
+      seen.push(`h1:${detail.v}`);
+      throw new Error('listener boom');
+    });
+    const off2 = bus.on('test:bus:event', detail => {
+      seen.push(`h2:${detail.v}`);
+    });
+    const offOnce = bus.once('test:bus:event', detail => {
+      seen.push(`once:${detail.v}`);
+    });
 
-  try {
-    bus.emit('test:bus:event', { v: 1 });
-    bus.emit('test:bus:event', { v: 2 });
+    try {
+      bus.emit('test:bus:event', { v: 1 });
+      bus.emit('test:bus:event', { v: 2 });
 
-    assert.deepEqual(seen, ['h1:1', 'h2:1', 'once:1', 'h1:2', 'h2:2']);
-  } finally {
-    off1();
-    off2();
-    offOnce();
-  }
+      assert.deepEqual(seen, ['h1:1', 'h2:1', 'once:1', 'h1:2', 'h2:2']);
+      assert.equal(logs.error.length, 2);
+    } finally {
+      off1();
+      off2();
+      offOnce();
+    }
 
-  bus.emit('test:bus:event', { v: 3 });
-  assert.equal(seen.length, 5);
+    bus.emit('test:bus:event', { v: 3 });
+    assert.equal(seen.length, 5);
+  });
 });
 
 test('registerGenerateInterceptor：顺序执行、异常隔离、注销幂等且不误删同名新处理器', async () => {
-  const dispatch = globalThis[INTERCEPTOR_NAME];
-  assert.equal(typeof dispatch, 'function');
+  await withSilencedConsole(async logs => {
+    const dispatch = globalThis[INTERCEPTOR_NAME];
+    assert.equal(typeof dispatch, 'function');
 
-  const trace = [];
-  const offA1 = registerGenerateInterceptor('modA', async chat => {
-    trace.push('A1');
-    chat.push('fromA1');
-    throw new Error('modA error');
-  });
-  const offB = registerGenerateInterceptor('modB', async chat => {
-    trace.push('B');
-    chat.push('fromB');
-  });
+    const trace = [];
+    const offA1 = registerGenerateInterceptor('modA', async chat => {
+      trace.push('A1');
+      chat.push('fromA1');
+      throw new Error('modA error');
+    });
+    const offB = registerGenerateInterceptor('modB', async chat => {
+      trace.push('B');
+      chat.push('fromB');
+    });
 
-  const chat = [];
-  await dispatch(chat, 4096, () => {}, 'normal');
-  assert.deepEqual(trace, ['A1', 'B']);
-  assert.deepEqual(chat, ['fromA1', 'fromB']);
+    const chat = [];
+    await dispatch(chat, 4096, () => {}, 'normal');
+    assert.deepEqual(trace, ['A1', 'B']);
+    assert.deepEqual(chat, ['fromA1', 'fromB']);
+    assert.equal(logs.error.length, 1);
 
   // 同名重新注册后，调用旧解绑函数不应误删新处理器
   const offA2 = registerGenerateInterceptor('modA', async () => {
@@ -87,11 +116,12 @@ test('registerGenerateInterceptor：顺序执行、异常隔离、注销幂等�
   await dispatch([], 4096, () => {}, 'normal');
   assert.deepEqual(trace, ['A2', 'B']);
 
-  offA2();
-  offB();
-  trace.length = 0;
-  await dispatch([], 4096, () => {}, 'normal');
-  assert.deepEqual(trace, []);
+    offA2();
+    offB();
+    trace.length = 0;
+    await dispatch([], 4096, () => {}, 'normal');
+    assert.deepEqual(trace, []);
+  });
 });
 
 test('settings：getModuleSettings 深度克隆默认值、保留已有字段并支持 saveSettings', () => {
@@ -138,7 +168,7 @@ test('ModuleRegistry：生命周期、LIFO 清理、enable 失败回滚与 getSe
     },
   };
 
-  withMockSillyTavern(ctx, () => {
+  withSilencedConsole(() => withMockSillyTavern(ctx, () => {
     assert.throws(() => registry.register({}), /缺少 id/);
 
     const cleanOrder = [];
@@ -200,7 +230,7 @@ test('ModuleRegistry：生命周期、LIFO 清理、enable 失败回滚与 getSe
     assert.equal(registry.isEnabled(failId), false);
     assert.equal(registry.getService(failId), null);
     assert.deepEqual(rollbackTrace, ['rolled-back']);
-  });
+  }));
 });
 
 test('keep-alive 租约中心：并发多租约、重复 acquire 幂等与独立 notify 事件', () => {

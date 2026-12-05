@@ -72,9 +72,13 @@ test('fast-chat-manager/cache：规范化、时间戳解析、截断与签名计
 });
 
 test('fast-chat-manager/cache：降序排序、stale 标记、localStorage 恢复与 LRU 淘汰（上限 20 个键）', () => {
-  const prevLS = globalThis.localStorage;
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const mockLS = createMockLocalStorage();
-  globalThis.localStorage = mockLS;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: mockLS,
+    configurable: true,
+    writable: true,
+  });
 
   try {
     const entry = setCached('char:alpha', [
@@ -111,7 +115,11 @@ test('fast-chat-manager/cache：降序排序、stale 标记、localStorage 恢�
     assert.equal(mockLS.getItem('fcm_chat_cache_v1:char:lru_1'), null);
     assert.notEqual(mockLS.getItem('fcm_chat_cache_v1:char:lru_21'), null);
   } finally {
-    globalThis.localStorage = prevLS;
+    if (prevDesc) {
+      Object.defineProperty(globalThis, 'localStorage', prevDesc);
+    } else {
+      delete globalThis.localStorage;
+    }
   }
 });
 
