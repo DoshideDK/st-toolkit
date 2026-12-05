@@ -3,10 +3,10 @@
  *
  * 1. AI 生成回复期间（含后台生成），仍可在输入框继续打字并按 Enter 或点击按钮加入待发队列。
  * 2. 按「聊天 + 会话树分支拓扑路径」隔离队列：
- *    - 后台生成模式下，队列直接锚定前置任务 ID，监听 bg:task:done 零延迟事件驱动续发，
- *      同聊天内切换任意 AI/User Swipe 分支均不中断，自动静默续发回原分支末端（不抢输入框、不切屏）。
- *    - 切换角色卡/聊天文件时自动暂停原聊天队列，切回后点继续仍走同一套会话树拓扑算法定位续发。
- * 3. 原生生成（群聊/非 OpenAI/未启用后台生成）保留按钮与事件降级兜底。
+ *    - 后台生成模式下，队列直接锚定前置任务 ID，监听 bg:task:done 零延迟事件驱动续发；
+ *      不仅同聊天切任意 AI/User Swipe 分支不中断，切换其他角色卡 / 聊天文件 / 主页后也继续真·后台静默续发
+ *      （不切 UI、不碰 DOM、不抢输入框）；仅当进入群聊或原生生成占用时自动暂挂，空闲/切出后自动恢复。
+ * 3. 原生生成（群聊/非 OpenAI/未启用后台生成）保留按钮与事件降级兜底，切聊天自动暂停。
  */
 import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import { computeBranchPath } from '../../shared/swipe-branch.js';
@@ -21,7 +21,7 @@ const WATCH_INTERVAL_MS = 350;
 const RETRY_INTERVAL_MS = 900;
 const MAX_RETRIES = 3;
 
-/** @type {Map<string, { chatKey: string, branchKey: string, items: Array<{ id: number, text: string }>, paused: boolean, anchor: { taskId: string, startedIso: string, finishedIso: string } | null, dispatching: boolean }>} */
+/** @type {Map<string, { chatKey: string, branchKey: string, items: Array<{ id: number, text: string }>, paused: boolean, deferred: boolean, anchor: { taskId: string, startedIso: string, finishedIso: string } | null, target: { chatKey: string, avatarUrl: string, chName: string, fileName: string, name1: string, personaSnapshot: object | null, extensionPromptsSnapshot: object | null } | null, dispatching: boolean }>} */
 const queuesBySlot = new Map();
 let nextItemId = 1;
 let lastChatKey = '';
@@ -32,6 +32,65 @@ let retryTimer = null;
 let activeDispatch = null;
 
 let modCtx = null;
+
+function isTransientExtensionPromptKey(key) {
+  return (
+    key === 'DEPTH_PROMPT' ||
+    key === 'PERSONA_DESCRIPTION' ||
+    key === '1_floating_prompt' ||
+    key === '2_floating_prompt' ||
+    key.startsWith('3_wi_') ||
+    key.startsWith('4_wi_') ||
+    key.startsWith('wi_')
+  );
+}
+
+/**
+ * 捕获当前单角色卡聊天的上下文快照（供切走角色卡/聊天后真·后台续发使用）。
+ */
+function captureCurrentChatTarget() {
+  if (!modCtx?.st?.isSingleCharChatReady?.()) return null;
+  const ctx = modCtx.st.getContext();
+  const ch = ctx.characters?.[ctx.characterId];
+  const fileName = modCtx.st.getCurrentChatFileName(ctx);
+  if (!ch || !fileName) return null;
+
+  const powerUser = ctx.powerUserSettings;
+  const personaSnapshot = powerUser
+    ? {
+        description: String(powerUser.persona_description ?? ''),
+        position: powerUser.persona_description_position,
+        depth: powerUser.persona_description_depth,
+        role: powerUser.persona_description_role,
+      }
+    : null;
+
+  let extensionPromptsSnapshot = null;
+  if (ctx.extensionPrompts && typeof ctx.extensionPrompts === 'object') {
+    const snap = {};
+    for (const [k, v] of Object.entries(ctx.extensionPrompts)) {
+      if (isTransientExtensionPromptKey(k)) continue;
+      if (v && typeof v === 'object') {
+        try {
+          snap[k] = structuredClone(v);
+        } catch (_) {
+          // 忽略不可克隆字段
+        }
+      }
+    }
+    extensionPromptsSnapshot = snap;
+  }
+
+  return {
+    chatKey: modCtx.st.makeChatKey(ch.avatar, fileName),
+    avatarUrl: ch.avatar,
+    chName: ch.name,
+    fileName,
+    name1: String(ctx.name1 ?? ''),
+    personaSnapshot,
+    extensionPromptsSnapshot,
+  };
+}
 
 function computeChatKey() {
   const singleKey = modCtx?.st?.computeCurrentChatKey?.();
@@ -65,7 +124,9 @@ function getState(chatKey = computeChatKey(), branchKey = computeBranchKey()) {
       branchKey,
       items: [],
       paused: false,
+      deferred: false,
       anchor: null,
+      target: null,
       dispatching: false,
     });
   }
@@ -254,11 +315,14 @@ function abortActiveDispatch(restoreDraft = true) {
 
 /**
  * 基于会话树拓扑锚点，直接通过后台生成引擎向原分支末端静默续发队首消息（不抢占输入框、不切屏）。
+ * 当用户已切到其他单角色卡/聊天/主页时，自动透传 state.target 走跨聊天真·后台路径。
  */
 async function dispatchAnchoredQueue(state) {
   if (!modCtx || !state) return false;
   if (state.paused || state.dispatching || state.items.length === 0) return false;
-  if (state.chatKey !== computeChatKey()) return false;
+
+  const isSameChat = state.chatKey === computeChatKey();
+  if (!isSameChat && !state.target) return false;
 
   const bgService = modCtx.getService('background-generate');
   if (!bgService || typeof bgService.submitSendAfterTask !== 'function' || !state.anchor) {
@@ -268,6 +332,7 @@ async function dispatchAnchoredQueue(state) {
   const ctx = modCtx.st.getContext();
   if (ctx.onlineStatus === 'no_connection') {
     state.paused = true;
+    state.deferred = false;
     renderBar();
     toastr.warning('当前未连接 API，待发队列已暂停', '消息队列');
     return false;
@@ -277,11 +342,23 @@ async function dispatchAnchoredQueue(state) {
   if (!item) return false;
 
   state.dispatching = true;
+  state.deferred = false;
   renderBar();
 
   try {
-    const res = await bgService.submitSendAfterTask(state.anchor, item.text);
+    const res = await bgService.submitSendAfterTask(state.anchor, item.text, isSameChat ? null : state.target);
     if (!modCtx) return false;
+
+    if (res && res.deferred) {
+      state.deferred = true;
+      if (res.reason === 'group') {
+        toastr.info(
+          `「${state.target?.chName || '后台'}」的待发队列已暂挂，切出群聊后将自动继续`,
+          '消息队列',
+        );
+      }
+      return false;
+    }
 
     if (res && res.taskId) {
       const idx = state.items.findIndex(x => x.id === item.id);
@@ -296,7 +373,9 @@ async function dispatchAnchoredQueue(state) {
         };
       } else {
         state.anchor = null;
+        state.target = null;
         state.paused = false;
+        state.deferred = false;
       }
       return true;
     }
@@ -315,6 +394,24 @@ async function dispatchAnchoredQueue(state) {
   }
 }
 
+/**
+ * 尝试恢复因群聊或原生生成占用而暂挂的跨聊天后台队列。
+ */
+function flushDeferredQueues() {
+  if (!modCtx) return;
+  const ctx = modCtx.st.getContext();
+  if (ctx.groupId || modCtx.st.isNativeBusy()) return;
+
+  for (const state of queuesBySlot.values()) {
+    if (!state.deferred || state.paused || state.dispatching || state.items.length === 0) continue;
+    if (!state.anchor) {
+      state.deferred = false;
+      continue;
+    }
+    dispatchAnchoredQueue(state);
+  }
+}
+
 function enqueueFromTextarea() {
   const $ta = $('#send_textarea');
   if (!$ta.length) return false;
@@ -330,6 +427,10 @@ function enqueueFromTextarea() {
       startedIso: liveTask.startedIso || '',
       finishedIso: liveTask.finishedIso || '',
     };
+  }
+  const targetSnapshot = captureCurrentChatTarget();
+  if (targetSnapshot) {
+    state.target = targetSnapshot;
   }
 
   state.items.push({ id: nextItemId++, text: rawText });
@@ -456,9 +557,15 @@ async function tryDispatchNext() {
             startedIso: active?.id === taskId ? active.startedIso : new Date().toISOString(),
             finishedIso: '',
           };
+          const targetSnapshot = captureCurrentChatTarget();
+          if (targetSnapshot) {
+            state.target = targetSnapshot;
+          }
         } else {
           state.anchor = null;
+          state.target = null;
           state.paused = false;
+          state.deferred = false;
         }
         return;
       }
@@ -526,9 +633,11 @@ function handleBarAction(action, id) {
     case 'toggle-pause':
       state.paused = !state.paused;
       if (state.paused) {
+        state.deferred = false;
         clearDispatchTimer();
         abortActiveDispatch(true);
       } else if (state.items.length > 0 && !state.dispatching && !activeDispatch) {
+        state.deferred = false;
         const bgService = modCtx.getService('background-generate');
         if (state.anchor && typeof bgService?.submitSendAfterTask === 'function') {
           // 若前置任务仍在跑，继续等待其 bg:task:done；若前置任务已结束，立即按拓扑续发
@@ -548,7 +657,9 @@ function handleBarAction(action, id) {
       abortActiveDispatch(true);
       state.items = [];
       state.paused = false;
+      state.deferred = false;
       state.anchor = null;
+      state.target = null;
       renderBar();
       break;
 
@@ -576,7 +687,9 @@ function handleBarAction(action, id) {
         $ta.trigger('focus');
         if (state.items.length === 0) {
           state.paused = false;
+          state.deferred = false;
           state.anchor = null;
+          state.target = null;
         }
         renderBar();
       }
@@ -587,7 +700,9 @@ function handleBarAction(action, id) {
         state.items.splice(idx, 1);
         if (state.items.length === 0) {
           state.paused = false;
+          state.deferred = false;
           state.anchor = null;
+          state.target = null;
         }
         renderBar();
       }
@@ -601,6 +716,7 @@ function handleGenerationEnded() {
   if (!state.paused && !state.anchor && state.items.length > 0 && !activeDispatch) {
     scheduleDispatch(DISPATCH_DELAY_MS);
   }
+  flushDeferredQueues();
 }
 
 function handleGenerationStopped() {
@@ -616,7 +732,8 @@ function handleGenerationStopped() {
 
 /**
  * 响应后台任务完成事件（纯事件驱动，零轮询）：
- * 无论用户当前停在哪个分支，只要仍在同一聊天，自动沿原分支拓扑末端静默续发。
+ * 无论用户当前停在哪个分支，还是已切到其他角色卡/聊天/主页，
+ * 只要该队列未暂停且具备后台续发条件，立即自动沿原分支拓扑末端真·后台静默续发。
  */
 function handleBgTaskDone(detail) {
   if (!modCtx || !detail?.id) return;
@@ -632,8 +749,8 @@ function handleBgTaskDone(detail) {
       finishedIso: detail.finishedIso || state.anchor.finishedIso || '',
     };
 
-    // 仍在同一聊天且未暂停 -> 立刻后台静默续发；已切走角色卡/聊天则保持暂停等待切回
-    if (state.chatKey === currentChatKey && !state.paused && state.items.length > 0) {
+    // 同聊天或具备跨聊天 target 快照且未暂停 -> 立刻后台静默续发
+    if (!state.paused && state.items.length > 0 && (state.chatKey === currentChatKey || state.target)) {
       dispatchAnchoredQueue(state);
     }
   }
@@ -650,6 +767,7 @@ function handleBgTaskStoppedOrError(detail, isError = false) {
     if (state.anchor?.taskId !== detail.id) continue;
     if (state.items.length > 0 && !state.paused) {
       state.paused = true;
+      state.deferred = false;
       pausedAny = true;
     }
   }
@@ -660,22 +778,31 @@ function handleBgTaskStoppedOrError(detail, isError = false) {
 }
 
 /**
- * 切换角色卡 / 聊天文件时：自动暂停原聊天的所有非空队列（与同聊天切分支的唯一区别）。
+ * 切换角色卡 / 聊天文件时：
+ * - 已锚定后台生成且具备 target 快照的单角色卡队列保持激活，继续真·后台续发；
+ * - 未锚定后台任务的原生降级队列自动暂停，等待切回后继续；
+ * - 切出群聊时自动恢复之前因群聊而暂挂的跨聊天队列。
  */
 function handleChatChanged() {
   clearAllTimers();
   abortActiveDispatch(false);
 
+  const bgService = modCtx?.getService?.('background-generate');
+  const canBgCrossChat = Boolean(bgService && typeof bgService.submitSendAfterTask === 'function');
+
   if (lastChatKey) {
     for (const state of queuesBySlot.values()) {
-      if (state.chatKey === lastChatKey && state.items.length > 0) {
-        state.paused = true;
+      if (state.chatKey !== lastChatKey || state.items.length === 0) continue;
+      if (canBgCrossChat && state.anchor && state.target) {
+        continue;
       }
+      state.paused = true;
     }
   }
 
   lastChatKey = computeChatKey();
   renderBar();
+  flushDeferredQueues();
 }
 
 /**
@@ -689,7 +816,7 @@ function handleBranchChanged() {
 export default {
   id: 'message-queue',
   name: '消息队列',
-  description: '生成回复期间可继续输入并按分支拓扑顺序排队发送，同聊天切分支自动后台续发，切聊天自动暂停。',
+  description: '生成回复期间可继续输入并按分支拓扑顺序排队发送，支持同聊天切分支与跨角色卡/聊天真·后台静默续发。',
   defaultSettings: {
     enabled: true,
   },

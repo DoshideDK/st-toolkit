@@ -61,7 +61,7 @@ const service = {
   isPreppingPrompt,
   whenPrepIdle,
   submitSend: (userText, opts = {}) => launchBackgroundSend(userText, opts),
-  submitSendAfterTask: (anchor, userText) => launchBackgroundSendAfterTask(anchor, userText),
+  submitSendAfterTask: (anchor, userText, target = null) => launchBackgroundSendAfterTask(anchor, userText, target),
   submitRegenerate: () => launchBackgroundRegenerate(),
   submitSwipe: (mesId, opts = {}) => launchBackgroundSwipe(mesId, { allowNonLastSwipe: true, ...opts }),
   stopTask: id => stopTaskById(id),

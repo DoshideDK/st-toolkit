@@ -14,47 +14,111 @@ function flushWIInjections(ctx, native) {
   }
 }
 
-function addPersonaDescriptionExtensionPrompt(ctx, native) {
+/**
+ * 跨聊天真·后台模式下，纯内存计算作者注释并写入 extensionPrompts，
+ * 不读写 DOM（#extension_floating_prompt / #extension_floating_counter）。
+ * 返回本次是否触发了作者注释（供 addPersonaDescriptionExtensionPrompt 的 TOP_AN/BOTTOM_AN 逻辑复用）。
+ */
+function applyCrossChatFloatingPrompt(ctx, native) {
+  const noteSettings = ctx.extensionSettings?.note || {};
+  const metaKeys = native.anMetadataKeys;
+  const meta = ctx.chatMetadata || {};
+
+  const rawPrompt = meta[metaKeys.prompt] ?? noteSettings.default ?? '';
+  const interval = Number(meta[metaKeys.interval] ?? noteSettings.defaultInterval ?? 1);
+  const position = meta[metaKeys.position] ?? noteSettings.defaultPosition ?? native.extension_prompt_types.IN_CHAT;
+  const depth = Number(meta[metaKeys.depth] ?? noteSettings.defaultDepth ?? 4);
+  const role = meta[metaKeys.role] ?? noteSettings.defaultRole ?? 0;
+
+  let lastMessageNumber = Array.isArray(ctx.chat) && ctx.chat.length ? ctx.chat.filter(m => m.is_user).length : 0;
+  if (interval === 1) {
+    lastMessageNumber = 1;
+  }
+
+  if (lastMessageNumber <= 0 || interval <= 0) {
+    ctx.setExtensionPrompt(native.NOTE_MODULE_NAME, '', native.extension_prompt_types.NONE, 999);
+    return false;
+  }
+
+  const messagesTillInsertion =
+    lastMessageNumber >= interval ? lastMessageNumber % interval : interval - lastMessageNumber;
+  const shouldAddPrompt = messagesTillInsertion === 0;
+  let prompt = shouldAddPrompt ? String(rawPrompt) : '';
+
+  if (shouldAddPrompt && Array.isArray(noteSettings.chara) && ctx.characterId !== undefined) {
+    const ch = ctx.characters?.[ctx.characterId];
+    const avatarBase = String(ch?.avatar || '').replace(/\.[^/.]+$/, '');
+    const charaNote = avatarBase ? noteSettings.chara.find(e => e?.name === avatarBase) : null;
+    if (charaNote && charaNote.useChara) {
+      // chara_note_position: 0 = replace, 1 = before, 2 = after
+      if (charaNote.position === 1) {
+        prompt = `${charaNote.prompt}\n${prompt}`;
+      } else if (charaNote.position === 2) {
+        prompt = `${prompt}\n${charaNote.prompt}`;
+      } else {
+        prompt = String(charaNote.prompt ?? '');
+      }
+    }
+  }
+
+  ctx.setExtensionPrompt(
+    native.NOTE_MODULE_NAME,
+    String(prompt),
+    position,
+    depth,
+    Boolean(noteSettings.allowWIScan),
+    role,
+  );
+  return shouldAddPrompt;
+}
+
+function addPersonaDescriptionExtensionPrompt(ctx, native, { personaOverride = null, shouldAddAN = null } = {}) {
   const INJECT_TAG = 'PERSONA_DESCRIPTION';
   const powerUser = ctx.powerUserSettings;
   const posEnum = native.persona_description_positions;
   ctx.setExtensionPrompt(INJECT_TAG, '', native.extension_prompt_types.IN_PROMPT, 0);
 
-  if (!powerUser?.persona_description || powerUser.persona_description_position === posEnum.NONE) {
+  const personaDesc = personaOverride ? personaOverride.description : powerUser?.persona_description;
+  const personaPos = personaOverride ? personaOverride.position : powerUser?.persona_description_position;
+  const personaDepth = personaOverride ? personaOverride.depth : powerUser?.persona_description_depth;
+  const personaRole = personaOverride ? personaOverride.role : powerUser?.persona_description_role;
+
+  if (!personaDesc || personaPos === posEnum.NONE) {
     return;
   }
 
+  const allowAN = typeof shouldAddAN === 'boolean' ? shouldAddAN : native.getShouldWIAddPrompt();
   const promptPositions = [posEnum.BOTTOM_AN, posEnum.TOP_AN];
-  if (promptPositions.includes(powerUser.persona_description_position) && native.getShouldWIAddPrompt()) {
+  if (promptPositions.includes(personaPos) && allowAN) {
     const originalAN = ctx.extensionPrompts?.[native.NOTE_MODULE_NAME]?.value ?? '';
     const anWithDesc =
-      powerUser.persona_description_position === posEnum.TOP_AN
-        ? `${powerUser.persona_description}\n${originalAN}`
-        : `${originalAN}\n${powerUser.persona_description}`;
+      personaPos === posEnum.TOP_AN ? `${personaDesc}\n${originalAN}` : `${originalAN}\n${personaDesc}`;
     const metaKeys = native.anMetadataKeys;
+    const noteSettings = ctx.extensionSettings?.note || {};
     ctx.setExtensionPrompt(
       native.NOTE_MODULE_NAME,
       anWithDesc,
-      ctx.chatMetadata[metaKeys.position],
-      ctx.chatMetadata[metaKeys.depth],
-      ctx.extensionSettings?.note?.allowWIScan,
-      ctx.chatMetadata[metaKeys.role],
+      ctx.chatMetadata[metaKeys.position] ?? noteSettings.defaultPosition ?? native.extension_prompt_types.IN_CHAT,
+      ctx.chatMetadata[metaKeys.depth] ?? noteSettings.defaultDepth ?? 4,
+      noteSettings.allowWIScan,
+      ctx.chatMetadata[metaKeys.role] ?? noteSettings.defaultRole ?? 0,
     );
   }
 
-  if (powerUser.persona_description_position === posEnum.AT_DEPTH) {
+  if (personaPos === posEnum.AT_DEPTH) {
     ctx.setExtensionPrompt(
       INJECT_TAG,
-      powerUser.persona_description,
+      personaDesc,
       native.extension_prompt_types.IN_CHAT,
-      powerUser.persona_description_depth,
+      personaDepth,
       true,
-      powerUser.persona_description_role,
+      personaRole,
     );
   }
 }
 
-export async function buildNativePrompt(ctx, native, genType, textareaText) {
+export async function buildNativePrompt(ctx, native, genType, textareaText, options = {}) {
+  const { crossChat = false, personaOverride = null } = options;
   const ch = ctx.characters[ctx.characterId];
   await ctx.eventSource.emit(ctx.eventTypes.GENERATION_STARTED, genType, {}, false);
   await ctx.eventSource.emit(ctx.eventTypes.GENERATION_AFTER_COMMANDS, genType, {}, false);
@@ -63,7 +127,7 @@ export async function buildNativePrompt(ctx, native, genType, textareaText) {
   const {
     description,
     personality,
-    persona,
+    persona: livePersona,
     scenario,
     mesExamples,
     system,
@@ -71,6 +135,9 @@ export async function buildNativePrompt(ctx, native, genType, textareaText) {
     charDepthPrompt,
     creatorNotes,
   } = ctx.getCharacterCardFields();
+  const persona = personaOverride
+    ? native.baseChatReplace(String(personaOverride.description ?? '').trim())
+    : livePersona;
 
   // 角色卡深度提示词 (DEPTH_PROMPT)
   const depthPromptText = charDepthPrompt || '';
@@ -153,7 +220,12 @@ export async function buildNativePrompt(ctx, native, genType, textareaText) {
 
   // 对话示例 + 作者注释 + 世界书扫描
   const mesExamplesArray = native.parseMesExamples(mesExamples, false);
-  native.setFloatingPrompt();
+  let shouldAddAN = null;
+  if (crossChat) {
+    shouldAddAN = applyCrossChatFloatingPrompt(ctx, native);
+  } else {
+    native.setFloatingPrompt();
+  }
 
   const includeNames = native.getWorldInfoIncludeNames();
   const chatForWI = coreChat.map(x => (includeNames ? `${x.name}: ${x.mes}` : x.mes)).reverse();
@@ -206,7 +278,7 @@ export async function buildNativePrompt(ctx, native, genType, textareaText) {
     });
   }
 
-  addPersonaDescriptionExtensionPrompt(ctx, native);
+  addPersonaDescriptionExtensionPrompt(ctx, native, { personaOverride, shouldAddAN });
 
   const oaiMessages = native.setOpenAIMessages(coreChat);
   const oaiMessageExamples = native.setOpenAIMessageExamples(mesExamplesArray);

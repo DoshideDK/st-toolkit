@@ -80,6 +80,9 @@ export function loadNativeModules() {
         getExtensionPromptRoleByName: scriptMod.getExtensionPromptRoleByName,
         extension_prompt_types: scriptMod.extension_prompt_types,
         redisplayChat: scriptMod.redisplayChat,
+        setCharacterId: scriptMod.setCharacterId,
+        setCharacterName: scriptMod.setCharacterName,
+        updateChatMetadata: scriptMod.updateChatMetadata,
         // openai.js
         setOpenAIMessages: openaiMod.setOpenAIMessages,
         setOpenAIMessageExamples: openaiMod.setOpenAIMessageExamples,
