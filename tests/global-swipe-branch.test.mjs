@@ -1,0 +1,265 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BRANCH_TAIL_KEY,
+  PREFIX_GHOSTS_KEY,
+  PREFIX_HIDDEN_KEY,
+  handleNativeSwipeRestore,
+  switchHistoricalSwipe,
+} from '../modules/global-swipe/actions.js';
+
+function installMinimalDomMocks() {
+  const prev = {
+    $: globalThis.$,
+    window: globalThis.window,
+    document: globalThis.document,
+    toastr: globalThis.toastr,
+  };
+
+  const makeEmptyJq = () => ({
+    length: 0,
+    find: () => makeEmptyJq(),
+    attr: () => makeEmptyJq(),
+    text: () => makeEmptyJq(),
+    html: () => makeEmptyJq(),
+    remove: () => makeEmptyJq(),
+    first: () => makeEmptyJq(),
+    prev: () => makeEmptyJq(),
+    next: () => makeEmptyJq(),
+  });
+  globalThis.$ = () => makeEmptyJq();
+  globalThis.window = {
+    requestAnimationFrame: cb => {
+      cb();
+      return 1;
+    },
+    setTimeout,
+    clearTimeout,
+  };
+  globalThis.document = {
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  globalThis.toastr = {
+    info: () => {},
+    warning: () => {},
+    error: () => {},
+    success: () => {},
+  };
+
+  return () => {
+    globalThis.$ = prev.$;
+    globalThis.window = prev.window;
+    globalThis.document = prev.document;
+    globalThis.toastr = prev.toastr;
+  };
+}
+
+function createModCtx(stCtx, { branchMode = 'dependency' } = {}) {
+  const busEvents = [];
+  return {
+    busEvents,
+    modCtx: {
+      settings: { branchMode },
+      bus: {
+        emit: (type, detail) => busEvents.push({ type, detail }),
+      },
+      st: {
+        getContext: () => stCtx,
+        computeCurrentChatKey: () => 'char:alice:chat1',
+        loadNativeModules: async () => ({ redisplayChat: async () => {} }),
+        refreshSwipeUI: () => {},
+        isNativeBusy: () => false,
+        ensureMessageSwipesInitialized: msg => {
+          if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
+            msg.swipes = [msg.mes ?? ''];
+            msg.swipe_id = 0;
+          }
+          if (!Array.isArray(msg.swipe_info)) {
+            msg.swipe_info = [{ send_date: msg.send_date, extra: structuredClone(msg.extra || {}) }];
+          }
+        },
+      },
+      getService: () => null,
+    },
+  };
+}
+
+test('switchHistoricalSwipe（依赖分支模式）：来回切换完整保存与还原后续楼层、前缀隐藏态与幽灵摘要', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    let saveCalls = 0;
+    const emitted = [];
+    const stCtx = {
+      chat: [
+        {
+          name: 'User',
+          is_user: true,
+          is_system: true, // 分支 S0 下第 0 层被 /hide
+          mes: '开场用户消息',
+          swipe_id: 0,
+          swipes: ['开场用户消息'],
+          swipe_info: [{ extra: { compress_cache: { ghostId: 'ghost_s0' } } }],
+          extra: { compress_cache: { ghostId: 'ghost_s0' } },
+        },
+        {
+          name: 'Alice',
+          is_user: false,
+          is_system: false,
+          mes: '回复 S0',
+          swipe_id: 0,
+          swipes: ['回复 S0', '回复 S1'],
+          swipe_info: [
+            { extra: { tag: 's0' } },
+            {
+              extra: { tag: 's1' },
+              [PREFIX_GHOSTS_KEY]: { '0': 'ghost_s1' },
+              [BRANCH_TAIL_KEY]: [
+                { name: 'User', is_user: true, is_system: false, mes: 'S1 后续用户', extra: {} },
+                { name: 'Alice', is_user: false, is_system: false, mes: 'S1 后续回复', extra: {} },
+              ],
+            },
+          ],
+          extra: { tag: 's0' },
+        },
+        { name: 'User', is_user: true, is_system: false, mes: 'S0 后续用户', extra: {} },
+      ],
+      chatMetadata: { tainted: true },
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: {
+        emit: async (ev, id) => emitted.push({ ev, id }),
+      },
+      updateMessageBlock: () => {},
+      saveChat: async () => {
+        saveCalls++;
+      },
+    };
+
+    const { modCtx, busEvents } = createModCtx(stCtx, { branchMode: 'dependency' });
+
+    // 1. 从 S0 切到 S1（传 -1 测试循环取模）
+    const ok1 = await switchHistoricalSwipe(modCtx, 1, -1);
+    assert.equal(ok1, true);
+    assert.equal(stCtx.chat[1].swipe_id, 1);
+    assert.equal(stCtx.chat[1].mes, '回复 S1');
+    assert.deepEqual(
+      stCtx.chat.map(m => m.mes),
+      ['开场用户消息', '回复 S1', 'S1 后续用户', 'S1 后续回复'],
+    );
+    // S1 缺省无 PREFIX_HIDDEN_KEY -> 第 0 层自动恢复可见；幽灵摘要切为 ghost_s1
+    assert.equal(stCtx.chat[0].is_system, false);
+    assert.equal(stCtx.chat[0].extra.compress_cache.ghostId, 'ghost_s1');
+    // S0 的后续与前缀状态已完整收起在 swipe_info[0]
+    assert.equal(stCtx.chat[1].swipe_info[0][BRANCH_TAIL_KEY].length, 1);
+    assert.equal(stCtx.chat[1].swipe_info[0][BRANCH_TAIL_KEY][0].mes, 'S0 后续用户');
+    assert.deepEqual(stCtx.chat[1].swipe_info[0][PREFIX_HIDDEN_KEY], [0]);
+    assert.deepEqual(stCtx.chat[1].swipe_info[0][PREFIX_GHOSTS_KEY], { '0': 'ghost_s0' });
+    // 目标槽位 S1 上已消费的分支字段应清理
+    assert.equal(BRANCH_TAIL_KEY in stCtx.chat[1].swipe_info[1], false);
+    assert.equal(PREFIX_GHOSTS_KEY in stCtx.chat[1].swipe_info[1], false);
+    assert.equal(busEvents.some(e => e.type === 'gs:branch:changed'), true);
+
+    // 2. 从 S1 切回 S0 -> 完整无损还原
+    const ok2 = await switchHistoricalSwipe(modCtx, 1, 0);
+    assert.equal(ok2, true);
+    assert.equal(stCtx.chat[1].swipe_id, 0);
+    assert.deepEqual(
+      stCtx.chat.map(m => m.mes),
+      ['开场用户消息', '回复 S0', 'S0 后续用户'],
+    );
+    assert.equal(stCtx.chat[0].is_system, true);
+    assert.equal(stCtx.chat[0].extra.compress_cache.ghostId, 'ghost_s0');
+    assert.equal(stCtx.chat[1].swipe_info[1][BRANCH_TAIL_KEY].length, 2);
+    assert.equal(saveCalls, 2);
+    assert.equal(emitted.length, 2);
+  } finally {
+    restoreDom();
+  }
+});
+
+test('switchHistoricalSwipe（独立模式）：仅替换当前楼层正文，保留后续对话不变', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    const stCtx = {
+      chat: [
+        {
+          name: 'Alice',
+          is_user: false,
+          is_system: false,
+          mes: 'A0',
+          swipe_id: 0,
+          swipes: ['A0', 'A1'],
+          swipe_info: [{ extra: {} }, { extra: {} }],
+          extra: {},
+        },
+        { name: 'User', is_user: true, is_system: false, mes: '后续消息不动', extra: {} },
+      ],
+      chatMetadata: { tainted: true },
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: { emit: async () => {} },
+      updateMessageBlock: () => {},
+      saveChat: async () => {},
+    };
+
+    const { modCtx } = createModCtx(stCtx, { branchMode: 'independent' });
+    const ok = await switchHistoricalSwipe(modCtx, 0, 1);
+
+    assert.equal(ok, true);
+    assert.equal(stCtx.chat.length, 2);
+    assert.equal(stCtx.chat[0].mes, 'A1');
+    assert.equal(stCtx.chat[1].mes, '后续消息不动');
+    assert.equal(BRANCH_TAIL_KEY in stCtx.chat[0].swipe_info[0], false);
+  } finally {
+    restoreDom();
+  }
+});
+
+test('handleNativeSwipeRestore：末层原生 Swipe 切回有后续分支的槽位时自动恢复楼层与隐藏态', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    let saveCalls = 0;
+    const stCtx = {
+      chat: [
+        { name: 'User', is_user: true, is_system: false, mes: 'U0', extra: {} },
+        {
+          name: 'Alice',
+          is_user: false,
+          is_system: false,
+          mes: 'A1-S1',
+          swipe_id: 1, // 原生已切到 S1
+          swipes: ['A1-S0', 'A1-S1'],
+          swipe_info: [
+            { extra: {} },
+            {
+              extra: {},
+              [PREFIX_HIDDEN_KEY]: [0],
+              [BRANCH_TAIL_KEY]: [
+                { name: 'User', is_user: true, is_system: false, mes: '恢复的后续楼层', extra: {} },
+              ],
+            },
+          ],
+          extra: {},
+        },
+      ],
+      chatMetadata: { tainted: true },
+      saveChat: async () => {
+        saveCalls++;
+      },
+    };
+
+    const { modCtx, busEvents } = createModCtx(stCtx, { branchMode: 'dependency' });
+    const restored = await handleNativeSwipeRestore(modCtx, 1);
+
+    assert.equal(restored, true);
+    assert.equal(stCtx.chat.length, 3);
+    assert.equal(stCtx.chat[2].mes, '恢复的后续楼层');
+    assert.equal(stCtx.chat[0].is_system, true);
+    assert.equal(BRANCH_TAIL_KEY in stCtx.chat[1].swipe_info[1], false);
+    assert.equal(saveCalls, 1);
+    assert.equal(busEvents.some(e => e.type === 'gs:branch:changed'), true);
+  } finally {
+    restoreDom();
+  }
+});

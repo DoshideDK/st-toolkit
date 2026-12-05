@@ -1,0 +1,369 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { BRANCH_TAIL_KEY, TASK_TRACK_KEY } from '../shared/swipe-branch.js';
+import {
+  clearRecentTasks,
+  enqueueWrite,
+  getActiveLiveBranchTask,
+  isLiveBranchBusy,
+  isPreppingPrompt,
+  markRecentReadForChat,
+  normalizeCapsuleExtra,
+  normalizeMaxRecent,
+  recentTasks,
+  recordRecentTask,
+  runtime,
+  serializePrep,
+  tasks,
+} from '../modules/background-generate/state.js';
+import { writeTaskResultToMessage } from '../modules/background-generate/render.js';
+import { persistTaskResult } from '../modules/background-generate/persist.js';
+
+function withMockEnv(stCtx, fn) {
+  const prevST = globalThis.SillyTavern;
+  const prevToastr = globalThis.toastr;
+  const prevFetch = globalThis.fetch;
+  const toasts = { success: [], error: [], info: [], warning: [] };
+
+  globalThis.SillyTavern = { getContext: () => stCtx };
+  globalThis.toastr = {
+    success: msg => toasts.success.push(msg),
+    error: msg => toasts.error.push(msg),
+    info: msg => toasts.info.push(msg),
+    warning: msg => toasts.warning.push(msg),
+  };
+
+  const restore = () => {
+    globalThis.SillyTavern = prevST;
+    globalThis.toastr = prevToastr;
+    globalThis.fetch = prevFetch;
+  };
+
+  return Promise.resolve()
+    .then(() => fn({ toasts }))
+    .finally(restore);
+}
+
+test('serializePrep 与 enqueueWrite：串行化保证、异常不卡死队列与跨 chatKey 并发', async () => {
+  const order = [];
+  const p1 = serializePrep(async () => {
+    assert.equal(isPreppingPrompt(), true);
+    order.push('prep1:start');
+    await new Promise(r => setTimeout(r, 15));
+    order.push('prep1:throw');
+    throw new Error('prep1 failed');
+  });
+  const p2 = serializePrep(async () => {
+    order.push('prep2:start');
+    order.push('prep2:end');
+    return 'ok';
+  });
+
+  await assert.rejects(p1, /prep1 failed/);
+  assert.equal(await p2, 'ok');
+  assert.equal(isPreppingPrompt(), false);
+  assert.deepEqual(order, ['prep1:start', 'prep1:throw', 'prep2:start', 'prep2:end']);
+
+  // enqueueWrite：同 chatKey 串行，不同 chatKey 并发
+  const wOrder = [];
+  const wa1 = enqueueWrite('chat:A', async () => {
+    wOrder.push('A1:start');
+    await new Promise(r => setTimeout(r, 20));
+    wOrder.push('A1:end');
+  });
+  const wa2 = enqueueWrite('chat:A', async () => {
+    wOrder.push('A2:start');
+  });
+  const wb1 = enqueueWrite('chat:B', async () => {
+    wOrder.push('B1:start');
+  });
+
+  await Promise.all([wa1, wa2, wb1]);
+  assert.ok(wOrder.indexOf('A1:end') < wOrder.indexOf('A2:start'));
+  assert.ok(wOrder.indexOf('B1:start') < wOrder.indexOf('A1:end'));
+});
+
+test('isLiveBranchBusy 与 markRecentReadForChat：隐藏分支/非激活 Swipe 不阻塞且保持未读', async () => {
+  tasks.clear();
+  recentTasks.length = 0;
+  const prevSettings = runtime.settings;
+  runtime.settings = { persistRecent: false, maxRecent: 10 };
+
+  const chat = [
+    {
+      name: 'Alice',
+      is_user: false,
+      mes: '主线S0',
+      swipe_id: 0,
+      swipes: ['主线S0', '备用S1'],
+      swipe_info: [
+        {},
+        {
+          [TASK_TRACK_KEY]: 't_alt_swipe',
+          [BRANCH_TAIL_KEY]: [
+            {
+              name: 'Alice',
+              is_user: false,
+              mes: '隐藏分支回复',
+              swipe_id: 0,
+              swipes: ['隐藏分支回复'],
+              swipe_info: [{ [TASK_TRACK_KEY]: 't_hidden' }],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat1' }],
+    chatId: 'chat1',
+    chat,
+    saveSettingsDebounced: () => {},
+  };
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      const chatKey = 'char:alice.png:chat1';
+
+      // 1. 仅存在非激活 Swipe 与隐藏分支的活跃任务 -> 不阻塞当前可见分支
+      tasks.set('t_alt_swipe', { id: 't_alt_swipe', chatKey, status: 'streaming', startedIso: '2026-01-01T00:00:00Z' });
+      tasks.set('t_hidden', { id: 't_hidden', chatKey, status: 'streaming', startedIso: '2026-01-01T00:01:00Z' });
+      assert.equal(isLiveBranchBusy(chatKey), false);
+      assert.equal(getActiveLiveBranchTask(chatKey), null);
+
+      // 2. 在当前可见激活 Swipe 上挂活跃任务 -> 立即阻塞
+      chat[0].swipe_info[0][TASK_TRACK_KEY] = 't_live';
+      tasks.set('t_live', { id: 't_live', chatKey, status: 'streaming', startedIso: '2026-01-01T00:02:00Z' });
+      assert.equal(isLiveBranchBusy(chatKey), true);
+      assert.equal(getActiveLiveBranchTask(chatKey).id, 't_live');
+
+      // 3. 记录两条未读完成记录：一条在当前激活 Swipe，一条在隐藏分支
+      recordRecentTask(
+        { id: 't_live', mode: 'send', chatKey, avatarUrl: 'alice.png', chName: 'Alice', fileName: 'chat1', targetMesId: 0, swipeIndex: 0, startedAt: Date.now(), text: 'hello' },
+        'done',
+        '',
+        { wasVisible: false },
+      );
+      recordRecentTask(
+        { id: 't_hidden', mode: 'send', chatKey, avatarUrl: 'alice.png', chName: 'Alice', fileName: 'chat1', targetMesId: 1, swipeIndex: 0, startedAt: Date.now(), text: 'hidden' },
+        'done',
+        '',
+        { wasVisible: false },
+      );
+
+      markRecentReadForChat(chatKey);
+      const liveRec = recentTasks.find(r => r.id === 't_live');
+      const hiddenRec = recentTasks.find(r => r.id === 't_hidden');
+      assert.equal(liveRec.unread, false);
+      assert.equal(hiddenRec.unread, true);
+    });
+  } finally {
+    tasks.clear();
+    clearRecentTasks();
+    runtime.settings = prevSettings;
+  }
+});
+
+test('writeTaskResultToMessage：流式更新、非激活 Swipe 隔离与最终落盘清理', () => {
+  const msg = {
+    mes: '当前激活内容',
+    swipe_id: 0,
+    swipes: ['当前激活内容', '...'],
+    swipe_info: [
+      { extra: { keep: true } },
+      { [TASK_TRACK_KEY]: 'task_bg_1', extra: {} },
+    ],
+    extra: { keep: true },
+  };
+  const task = {
+    id: 'task_bg_1',
+    text: '完整后台结果',
+    displayText: '流式片段',
+    reasoning: '完整思考',
+    displayReasoning: '流式思考',
+    reasoningStartedAt: 1000,
+    reasoningFinishedAt: 2500,
+    reasoningSignature: 'sig_123',
+    startedIso: '2026-01-01T00:00:00.000Z',
+  };
+
+  // 1. 流式写入到非激活槽位 swipeIndex=1：不能覆盖当前激活的 msg.mes / msg.extra
+  writeTaskResultToMessage(msg, 1, task, { isFinal: false });
+  assert.equal(msg.mes, '当前激活内容');
+  assert.equal(msg.extra.reasoning, undefined);
+  assert.equal(msg.swipes[1], '流式片段');
+  assert.equal(msg.swipe_info[1].extra.reasoning, '流式思考');
+  assert.equal(msg.swipe_info[1][TASK_TRACK_KEY], 'task_bg_1');
+
+  // 2. 最终落盘到非激活槽位：写入完整文本、gen_finished、reasoning_duration，并清除 TASK_TRACK_KEY
+  writeTaskResultToMessage(msg, 1, task, { isFinal: true, finishedIso: '2026-01-01T00:00:10.000Z' });
+  assert.equal(msg.swipes[1], '完整后台结果');
+  assert.equal(msg.swipe_info[1].gen_finished, '2026-01-01T00:00:10.000Z');
+  assert.equal(msg.swipe_info[1].extra.reasoning, '完整思考');
+  assert.equal(msg.swipe_info[1].extra.reasoning_duration, 1500);
+  assert.equal(msg.swipe_info[1].extra.reasoning_signature, 'sig_123');
+  assert.equal(TASK_TRACK_KEY in msg.swipe_info[1], false);
+  assert.equal(msg.mes, '当前激活内容');
+
+  // 3. 激活槽位最终落盘为空文本且无思考时，清除残留 reasoning
+  msg.swipe_id = 1;
+  msg.extra = { reasoning: '旧残留', reasoning_duration: 100, reasoning_signature: 'old' };
+  writeTaskResultToMessage(
+    msg,
+    1,
+    { id: 'task_empty', text: '', reasoning: '' },
+    { isFinal: true, finishedIso: '2026-01-01T00:01:00.000Z' },
+  );
+  assert.equal(msg.mes, '');
+  assert.equal(msg.extra.reasoning, undefined);
+  assert.equal(msg.extra.reasoning_duration, undefined);
+  assert.equal(msg.swipe_info[1].extra.reasoning, undefined);
+});
+
+test('persistTaskResult：同聊天隐藏分支静默落盘 + 跨聊天切走后 400 冲突自动重试合并', async () => {
+  // 场景 1：仍在目标聊天，但目标位于隐藏分支
+  {
+    let saveChatCalls = 0;
+    const hiddenMsg = {
+      name: 'Alice',
+      is_user: false,
+      mes: '...',
+      swipe_id: 0,
+      swipes: ['...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: 't_hidden_save', extra: {} }],
+      extra: {},
+    };
+    const stCtx = {
+      characterId: 0,
+      groupId: null,
+      characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat1' }],
+      chatId: 'chat1',
+      chat: [
+        {
+          name: 'Alice',
+          is_user: false,
+          mes: '主线',
+          swipe_id: 0,
+          swipes: ['主线', '支线'],
+          swipe_info: [{}, { [BRANCH_TAIL_KEY]: [hiddenMsg] }],
+        },
+      ],
+      saveChat: async () => {
+        saveChatCalls++;
+      },
+    };
+
+    await withMockEnv(stCtx, async ({ toasts }) => {
+      const task = {
+        id: 't_hidden_save',
+        mode: 'send',
+        chatKey: 'char:alice.png:chat1',
+        avatarUrl: 'alice.png',
+        chName: 'Alice',
+        fileName: 'chat1',
+        targetMesId: 1,
+        swipeIndex: 0,
+        startedAt: Date.now(),
+        text: '',
+        reasoning: '',
+      };
+      const res = await persistTaskResult(task, '隐藏分支最终答案', '隐藏思考');
+      assert.equal(res.wasVisible, false);
+      assert.equal(saveChatCalls, 1);
+      assert.equal(hiddenMsg.mes, '隐藏分支最终答案');
+      assert.equal(hiddenMsg.extra.reasoning, '隐藏思考');
+      assert.equal(TASK_TRACK_KEY in hiddenMsg.swipe_info[0], false);
+      assert.equal(toasts.success.length, 1);
+    });
+  }
+
+  // 场景 2：已切走到另一个聊天 -> /api/chats/get + /api/chats/save，首次 save 返回 400 时自动重试一次
+  {
+    const stCtx = {
+      characterId: 1,
+      groupId: null,
+      characters: [
+        { name: 'Alice', avatar: 'alice.png', chat: 'chat1' },
+        { name: 'Bob', avatar: 'bob.png', chat: 'chat_bob' },
+      ],
+      chatId: 'chat_bob',
+      chat: [],
+      getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+      humanizedDateTime: () => '2026-01-01 12:00',
+    };
+
+    await withMockEnv(stCtx, async ({ toasts }) => {
+      let getCount = 0;
+      let saveCount = 0;
+      let lastSavedPayload = null;
+
+      globalThis.fetch = async (url, init) => {
+        if (url === '/api/chats/get') {
+          getCount++;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              { user_name: 'User', character_name: 'Alice' },
+              {
+                name: 'Alice',
+                is_user: false,
+                mes: '...',
+                swipe_id: 0,
+                swipes: ['...'],
+                swipe_info: [{ [TASK_TRACK_KEY]: 't_remote', extra: {} }],
+                extra: {},
+              },
+            ],
+          };
+        }
+        if (url === '/api/chats/save') {
+          saveCount++;
+          lastSavedPayload = JSON.parse(init.body);
+          return {
+            ok: saveCount >= 2,
+            status: saveCount === 1 ? 400 : 200,
+          };
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      };
+
+      const task = {
+        id: 't_remote',
+        mode: 'send',
+        chatKey: 'char:alice.png:chat1',
+        avatarUrl: 'alice.png',
+        chName: 'Alice',
+        fileName: 'chat1.jsonl',
+        targetMesId: 0,
+        swipeIndex: 0,
+        startedAt: Date.now(),
+        text: '',
+        reasoning: '',
+      };
+
+      const res = await persistTaskResult(task, '跨聊天落盘内容', '');
+      assert.equal(res.wasVisible, false);
+      assert.equal(getCount, 2);
+      assert.equal(saveCount, 2);
+      assert.equal(lastSavedPayload.file_name, 'chat1');
+      assert.equal(lastSavedPayload.chat[1].mes, '跨聊天落盘内容');
+      assert.equal(TASK_TRACK_KEY in lastSavedPayload.chat[1].swipe_info[0], false);
+      assert.equal(toasts.success.length, 1);
+      assert.equal(toasts.error.length, 0);
+    });
+  }
+});
+
+test('normalizeMaxRecent 与 normalizeCapsuleExtra：非法输入与上下界夹取', () => {
+  assert.equal(normalizeMaxRecent('not-a-number', 50), 50);
+  assert.equal(normalizeMaxRecent(0), 1);
+  assert.equal(normalizeMaxRecent(999), 200);
+  assert.deepEqual(normalizeCapsuleExtra({ activeLimit: -5, recentLimit: 999 }), {
+    activeLimit: 1,
+    recentLimit: 50,
+  });
+});
