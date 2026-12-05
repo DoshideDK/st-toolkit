@@ -17,6 +17,7 @@ import { jumpToTask } from './persist.js';
 
 const STOP_BTN_ID = 'bg_stop_btn';
 const CAPSULE_TICK_INTERVAL_MS = 1000;
+const HANDOFF_HOLD_MS = 220;
 
 let capsuleInstance = null;
 let activeExpanded = true;
@@ -26,6 +27,8 @@ let activeShowAll = false;
 let queueShowAll = false;
 let recentShowAll = false;
 let capsuleTickTimer = null;
+let renderRafId = null;
+let handoffHoldTimer = null;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -107,6 +110,56 @@ function getQueueSnapshotSafe() {
 }
 
 /**
+ * 过滤掉已进入「进行中」的正在派发队首项，避免任务交接窗口内同一条消息同时出现在
+ * 「待发队列」和「进行中」导致面板重复展开/收缩。
+ *
+ * 同时返回 `hasPendingHandoff`：当某槽位正在 dispatching、但对应的新后台任务尚未注册到
+ * `active` 列表时为 true，UI 可短暂延后渲染以合并两次连续状态变更。
+ */
+export function reconcileQueueWithActive(queueSnap, activeTasks) {
+  const slots = Array.isArray(queueSnap?.slots) ? queueSnap.slots : [];
+  const activeList = Array.isArray(activeTasks) ? activeTasks : [];
+  const reconciledSlots = [];
+  let totalCount = 0;
+  let activeCount = 0;
+  let pausedCount = 0;
+  let hasPendingHandoff = false;
+
+  for (const slot of slots) {
+    let items = Array.isArray(slot.items) ? slot.items : [];
+    if (slot.dispatching && items.length > 0) {
+      const head = items[0];
+      const headText = String(head?.text ?? '');
+      const alreadyInActive = activeList.some(
+        t =>
+          t.chatKey === slot.chatKey &&
+          t.mode === 'send' &&
+          (t.status === 'preparing' || t.status === 'streaming') &&
+          String(t.userText ?? '') === headText,
+      );
+      if (alreadyInActive) {
+        items = items.slice(1);
+      } else {
+        hasPendingHandoff = true;
+      }
+    }
+    if (items.length === 0) continue;
+    totalCount += items.length;
+    if (slot.paused) {
+      pausedCount += items.length;
+    } else {
+      activeCount += items.length;
+    }
+    reconciledSlots.push({ ...slot, items });
+  }
+
+  return {
+    queueSnap: { totalCount, activeCount, pausedCount, slots: reconciledSlots },
+    hasPendingHandoff,
+  };
+}
+
+/**
  * 计算悬浮胶囊展示文案与状态：
  * - 存在队列项时展示三个数字「当前/进行中/队列中」（例如 后台 1/2/3、后台 0/0/2）；
  * - 无队列项时保持原有「当前/进行中」或「N完成」或「后台」。
@@ -142,8 +195,51 @@ function computeSnapshot() {
   }
 
   const unreadCount = recentTasks.filter(t => t.unread).length;
-  const queueSnap = getQueueSnapshotSafe();
-  return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount, queueSnap };
+  const rawQueueSnap = getQueueSnapshotSafe();
+  const { queueSnap, hasPendingHandoff } = reconcileQueueWithActive(rawQueueSnap, active);
+  return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount, queueSnap, hasPendingHandoff };
+}
+
+function clearScheduledRender() {
+  if (renderRafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(renderRafId);
+    renderRafId = null;
+  }
+  if (handoffHoldTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(handoffHoldTimer);
+    handoffHoldTimer = null;
+  }
+}
+
+function scheduleRenderCapsule() {
+  if (!capsuleInstance || runtime.destroyed) return;
+  const { hasPendingHandoff } = reconcileQueueWithActive(getQueueSnapshotSafe(), getActiveTasks());
+
+  if (hasPendingHandoff) {
+    // 前置任务刚结束、下一条排队消息正在向后台引擎交接中：短暂等待新任务注册后再合并渲染一次
+    if (handoffHoldTimer === null && typeof window !== 'undefined') {
+      handoffHoldTimer = window.setTimeout(() => {
+        handoffHoldTimer = null;
+        if (!runtime.destroyed) renderCapsule();
+      }, HANDOFF_HOLD_MS);
+    }
+    return;
+  }
+
+  if (handoffHoldTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(handoffHoldTimer);
+    handoffHoldTimer = null;
+  }
+
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    renderCapsule();
+    return;
+  }
+  if (renderRafId !== null) return;
+  renderRafId = window.requestAnimationFrame(() => {
+    renderRafId = null;
+    if (!runtime.destroyed) renderCapsule();
+  });
 }
 
 export function applyCapsuleSettings({ resetPanelState = false } = {}) {
@@ -154,6 +250,7 @@ export function applyCapsuleSettings({ resetPanelState = false } = {}) {
 
 export function renderCapsule() {
   if (!capsuleInstance) return;
+  clearScheduledRender();
   const { active, currentPos, unreadCount, queueSnap } = computeSnapshot();
   syncCapsuleTimer(active.length > 0);
 
@@ -470,8 +567,8 @@ export function mountUI() {
     },
   });
 
-  const offState = bus.on('bg:state', () => renderCapsule());
-  const offQueueState = bus.on('mq:state', () => renderCapsule());
+  const offState = bus.on('bg:state', () => scheduleRenderCapsule());
+  const offQueueState = bus.on('mq:state', () => scheduleRenderCapsule());
   const offRefresh = bus.on('bg:ui:refresh', detail => {
     if (detail?.closePanel) {
       const cfg = ensureCapsuleSettings(runtime.settings);
@@ -480,7 +577,7 @@ export function mountUI() {
         capsuleInstance?.close();
       }
     }
-    renderCapsule();
+    scheduleRenderCapsule();
   });
 
   renderCapsule();
@@ -489,6 +586,7 @@ export function mountUI() {
     offState();
     offQueueState();
     offRefresh();
+    clearScheduledRender();
     if (capsuleTickTimer !== null) {
       window.clearInterval(capsuleTickTimer);
       capsuleTickTimer = null;

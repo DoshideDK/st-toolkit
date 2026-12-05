@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { withCrossChatMemoryContext } from '../modules/background-generate/runner.js';
 import { buildNativePrompt } from '../modules/background-generate/prompt.js';
-import { formatCapsuleBadge } from '../modules/background-generate/ui.js';
+import { formatCapsuleBadge, reconcileQueueWithActive } from '../modules/background-generate/ui.js';
 import messageQueueModule from '../modules/message-queue/index.js';
 import { bus } from '../core/bus.js';
 
@@ -645,5 +645,67 @@ test('formatCapsuleBadge 与 message-queue service：胶囊第三个数字及队
       messageQueueModule.disable();
     }
   });
+});
+
+test('reconcileQueueWithActive：任务交接期去重队首并标记待交接窗口，避免面板二次抽动', () => {
+  const rawSnap = {
+    totalCount: 2,
+    activeCount: 2,
+    pausedCount: 0,
+    slots: [
+      {
+        slotKey: 'char:alice.png:chatA::root',
+        chatKey: 'char:alice.png:chatA',
+        chName: 'Alice',
+        paused: false,
+        deferred: false,
+        dispatching: true,
+        items: [
+          { id: 1, text: '第一条' },
+          { id: 2, text: '第二条' },
+        ],
+      },
+    ],
+  };
+
+  // 1. 前置任务刚结束、下一条尚未注册进 active -> hasPendingHandoff 为 true（延后渲染）
+  const phase1 = reconcileQueueWithActive(rawSnap, []);
+  assert.equal(phase1.hasPendingHandoff, true);
+  assert.equal(phase1.queueSnap.totalCount, 2);
+
+  // 2. 下一条已注册进 active（preparing），但 message-queue 尚未完成 splice -> 去重队首且不再阻塞
+  const phase2 = reconcileQueueWithActive(rawSnap, [
+    {
+      id: 'bg_next',
+      chatKey: 'char:alice.png:chatA',
+      mode: 'send',
+      status: 'preparing',
+      userText: '第一条',
+    },
+  ]);
+  assert.equal(phase2.hasPendingHandoff, false);
+  assert.equal(phase2.queueSnap.totalCount, 1);
+  assert.equal(phase2.queueSnap.slots[0].items.length, 1);
+  assert.equal(phase2.queueSnap.slots[0].items[0].text, '第二条');
+
+  // 3. 队列仅剩 1 条且已进入 active -> 待发队列视图直接清空，后续 splice 不再触发二次高度变化
+  const singleSnap = {
+    totalCount: 1,
+    activeCount: 1,
+    pausedCount: 0,
+    slots: [{ ...rawSnap.slots[0], items: [{ id: 1, text: '第一条' }] }],
+  };
+  const phase3 = reconcileQueueWithActive(singleSnap, [
+    {
+      id: 'bg_next',
+      chatKey: 'char:alice.png:chatA',
+      mode: 'send',
+      status: 'streaming',
+      userText: '第一条',
+    },
+  ]);
+  assert.equal(phase3.hasPendingHandoff, false);
+  assert.equal(phase3.queueSnap.totalCount, 0);
+  assert.equal(phase3.queueSnap.slots.length, 0);
 });
 

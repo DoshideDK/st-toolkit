@@ -160,6 +160,16 @@ export function createFloatingCapsule({
   let opened = false;
   let destroyed = false;
   let lastOpenAt = 0;
+  let heightAnimTimer = null;
+
+  function clearHeightAnimation() {
+    if (heightAnimTimer !== null) {
+      window.clearTimeout(heightAnimTimer);
+      heightAnimTimer = null;
+    }
+    panelEl.style.height = '';
+    panelEl.style.transition = '';
+  }
 
   const resolveProfile = () => {
     const custom = typeof getProfile === 'function' ? getProfile(isCapsuleMobileViewport()) : null;
@@ -303,12 +313,20 @@ export function createFloatingCapsule({
   function render() {
     if (destroyed) return;
     const profile = resolveProfile();
-    if (syncVisibility(profile)) return;
+    if (syncVisibility(profile)) {
+      clearHeightAnimation();
+      return;
+    }
 
     if (!opened) {
+      clearHeightAnimation();
       panelEl.classList.remove('is-open');
       return;
     }
+
+    const wasVisible = panelEl.classList.contains('is-open');
+    const prevHeight = wasVisible ? panelEl.getBoundingClientRect().height : 0;
+    const prevScrollTop = wasVisible ? bodyEl.scrollTop : 0;
 
     if (typeof renderPanel === 'function') {
       renderPanel({
@@ -322,6 +340,36 @@ export function createFloatingCapsule({
     }
     panelEl.classList.add('is-open');
     positionPanel();
+
+    if (wasVisible) {
+      bodyEl.scrollTop = prevScrollTop;
+    }
+
+    const reduceMotion =
+      typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (wasVisible && prevHeight > 0 && !reduceMotion) {
+      if (heightAnimTimer !== null) {
+        window.clearTimeout(heightAnimTimer);
+        heightAnimTimer = null;
+      }
+      panelEl.style.transition = 'none';
+      panelEl.style.height = '';
+      const nextHeight = panelEl.getBoundingClientRect().height;
+      if (nextHeight > 0 && Math.abs(nextHeight - prevHeight) >= 2) {
+        panelEl.style.height = `${prevHeight}px`;
+        void panelEl.offsetHeight;
+        panelEl.style.transition = 'height 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+        panelEl.style.height = `${nextHeight}px`;
+        heightAnimTimer = window.setTimeout(() => {
+          heightAnimTimer = null;
+          if (destroyed) return;
+          panelEl.style.height = '';
+          panelEl.style.transition = '';
+        }, 200);
+      } else {
+        panelEl.style.transition = '';
+      }
+    }
   }
 
   function open() {
@@ -338,6 +386,7 @@ export function createFloatingCapsule({
   function close() {
     if (destroyed || !opened) return;
     opened = false;
+    clearHeightAnimation();
     panelEl.classList.remove('is-open');
   }
 
@@ -387,7 +436,10 @@ export function createFloatingCapsule({
   document.addEventListener('click', onOutsideClick, false);
 
   const onResize = () => {
-    if (opened) positionPanel();
+    if (opened) {
+      clearHeightAnimation();
+      positionPanel();
+    }
   };
   window.addEventListener('resize', onResize);
 
@@ -401,6 +453,7 @@ export function createFloatingCapsule({
     if (destroyed) return;
     destroyed = true;
     opened = false;
+    clearHeightAnimation();
     document.removeEventListener('click', onOutsideClick, false);
     window.removeEventListener('resize', onResize);
     mq.removeEventListener?.('change', onMediaChange);
