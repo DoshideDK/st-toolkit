@@ -311,6 +311,20 @@ export function mountUI() {
         bodyHtml =
           '<div class="bg-empty-tip">当前无后台任务。单角色卡正常发送或末尾新建 Swipe 将自动在后台运行，可随时切分支或切卡。</div>';
       } else {
+        if (flatQueueItems.length > 0) {
+          const queueArrow = queueExpanded ? '▾' : '▸';
+          const pausedHint = queueSnap.pausedCount > 0 ? ` · ${queueSnap.pausedCount}暂停` : '';
+          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="queue" role="button" tabindex="0"><span>${queueArrow} 待发队列 (${flatQueueItems.length}${pausedHint})</span></div>`;
+          if (queueExpanded) {
+            bodyHtml += `<div class="bg-task-list bg-queue-list">${queueHtml}</div>`;
+            if (flatQueueItems.length > activeLimit) {
+              const moreLabel = queueShowAll
+                ? `收起至前 ${activeLimit} 条`
+                : `展开其余 ${flatQueueItems.length - activeLimit} 条`;
+              bodyHtml += `<div class="bg-more-toggle" data-bg-more="queue" role="button" tabindex="0">${moreLabel}</div>`;
+            }
+          }
+        }
         if (sortedActive.length > 0) {
           const activeArrow = activeExpanded ? '▾' : '▸';
           bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="active" role="button" tabindex="0"><span>${activeArrow} 进行中 (${sortedActive.length})</span></div>`;
@@ -325,20 +339,6 @@ export function mountUI() {
           }
         } else if (flatQueueItems.length === 0) {
           bodyHtml += '<div class="bg-empty-tip">当前无进行中的后台任务</div>';
-        }
-        if (flatQueueItems.length > 0) {
-          const queueArrow = queueExpanded ? '▾' : '▸';
-          const pausedHint = queueSnap.pausedCount > 0 ? ` · ${queueSnap.pausedCount}暂停` : '';
-          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="queue" role="button" tabindex="0"><span>${queueArrow} 待发队列 (${flatQueueItems.length}${pausedHint})</span></div>`;
-          if (queueExpanded) {
-            bodyHtml += `<div class="bg-task-list bg-queue-list">${queueHtml}</div>`;
-            if (flatQueueItems.length > activeLimit) {
-              const moreLabel = queueShowAll
-                ? `收起至前 ${activeLimit} 条`
-                : `展开其余 ${flatQueueItems.length - activeLimit} 条`;
-              bodyHtml += `<div class="bg-more-toggle" data-bg-more="queue" role="button" tabindex="0">${moreLabel}</div>`;
-            }
-          }
         }
         if (recentTasks.length > 0) {
           const recentArrow = recentExpanded ? '▾' : '▸';
