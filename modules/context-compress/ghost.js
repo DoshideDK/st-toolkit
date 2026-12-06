@@ -220,16 +220,34 @@ export function injectGhostSummariesIntoChat(chat, stCtx) {
 
 export function renderGhostSummaryForMes(mesId, stCtx) {
   const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
-  $(`#chat > .${CARD_CLASS}[data-mesid="${mesId}"]`).remove();
-  if (!$mes.length) return;
+  const $existing = $(`#chat > .${CARD_CLASS}[data-mesid="${mesId}"]`);
+  if (!$mes.length) {
+    $existing.remove();
+    return;
+  }
 
   const msg = stCtx?.chat?.[mesId];
   const ghost = getGhostSummary(msg, stCtx);
-  if (!ghost) return;
+  if (!ghost) {
+    $existing.remove();
+    return;
+  }
+
+  // 若已有卡片位置紧跟目标楼层且 ghostId 与文本均未变化，原地复用避免高度塌陷与滚动抖动
+  if (
+    $existing.length === 1 &&
+    $mes[0].nextElementSibling === $existing[0] &&
+    $existing.attr('data-ghost-id') === ghost.id &&
+    ($existing.hasClass('is-editing') || $existing.find(`.${CSS_PREFIX}-ghost-content`).text() === ghost.text)
+  ) {
+    return;
+  }
+
+  $existing.remove();
 
   const P = CSS_PREFIX;
   const $card = $(`
-    <div class="${CARD_CLASS}" data-mesid="${mesId}">
+    <div class="${CARD_CLASS}" data-mesid="${mesId}" data-ghost-id="${ghost.id}">
       <div class="${P}-ghost-main">
         <div class="${P}-ghost-actions">
           <button type="button" class="${P}-ghost-btn ${P}-ghost-toggle" title="展开/收起摘要">展开</button>
@@ -258,10 +276,19 @@ export function renderGhostSummaryForMes(mesId, stCtx) {
 export function renderAllGhostSummaries(stCtx) {
   try {
     syncGhostAnchors(stCtx);
-    $(`#chat > .${CARD_CLASS}`).remove();
+    const validIds = new Set();
     $('#chat > .mes[mesid]').each(function () {
       const id = Number(this.getAttribute('mesid'));
-      if (Number.isInteger(id)) renderGhostSummaryForMes(id, stCtx);
+      if (Number.isInteger(id)) {
+        validIds.add(id);
+        renderGhostSummaryForMes(id, stCtx);
+      }
+    });
+    $(`#chat > .${CARD_CLASS}`).each(function () {
+      const id = Number(this.getAttribute('data-mesid'));
+      if (!validIds.has(id)) {
+        $(this).remove();
+      }
     });
   } catch {
     // 忽略渲染异常

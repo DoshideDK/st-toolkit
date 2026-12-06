@@ -9,6 +9,7 @@
  * - 历史楼层末条新建 Swipe（自然通过 ctx.getService('background-generate') 委派，无服务时自然降级为循环）
  */
 
+import { bus } from '../../core/bus.js';
 import { CSS_PREFIX } from '../../core/meta.js';
 import {
   BRANCH_TAIL_KEY,
@@ -345,6 +346,7 @@ function restoreMessageScrollAnchor(mesId, anchor, { stabilize = false } = {}) {
  * 将聊天视图滚动到指定楼层，并可选高亮提示。
  */
 export function scrollToMessage(mesId, { flash = false } = {}) {
+  bus.emit('chat:explicit-scroll', { mesId });
   const apply = () => {
     const chatEl = document.getElementById('chat');
     const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);

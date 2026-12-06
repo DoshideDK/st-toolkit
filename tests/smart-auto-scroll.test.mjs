@@ -1,0 +1,218 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { bus } from '../core/bus.js';
+import smartAutoScroll, {
+  computeFocusScrollTop,
+  findLastAiMessageId,
+} from '../modules/smart-auto-scroll/index.js';
+
+function createMockChatDom({ messages, heights, viewportHeight = 800, initialScrollTop = 0 }) {
+  let scrollTop = initialScrollTop;
+  const curHeights = [...heights];
+  const listeners = new Map();
+
+  const getOffsetTop = idx => {
+    let y = 0;
+    for (let i = 0; i < idx; i++) y += curHeights[i];
+    return y;
+  };
+  const getScrollHeight = () => curHeights.reduce((a, b) => a + b, 0);
+
+  const mesEls = messages.map((_, idx) => ({
+    getAttribute(attr) {
+      return attr === 'mesid' ? String(idx) : null;
+    },
+    getBoundingClientRect() {
+      const top = getOffsetTop(idx) - scrollTop;
+      return { top, bottom: top + curHeights[idx], height: curHeights[idx] };
+    },
+  }));
+
+  const chatEl = {
+    clientHeight: viewportHeight,
+    get scrollHeight() {
+      return getScrollHeight();
+    },
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v) {
+      const maxTop = Math.max(0, getScrollHeight() - viewportHeight);
+      scrollTop = Math.min(maxTop, Math.max(0, Number(v) || 0));
+    },
+    getBoundingClientRect() {
+      return { top: 0, bottom: viewportHeight, height: viewportHeight };
+    },
+    querySelector(sel) {
+      const m = /mesid="(\d+)"/.exec(sel);
+      if (!m) return null;
+      return mesEls[Number(m[1])] || null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes('.mes[mesid]')) return mesEls;
+      return [];
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type, evt = {}) {
+      for (const fn of listeners.get(type) || []) fn(evt);
+    },
+  };
+
+  return {
+    chatEl,
+    mesEls,
+    setHeights(next) {
+      for (let i = 0; i < next.length; i++) curHeights[i] = next[i];
+    },
+    getRawScrollTop: () => chatEl.scrollTop,
+  };
+}
+
+test('findLastAiMessageId：优先找最后一条可见 AI 回复，跳过用户/小系统消息并支持降级', () => {
+  const chat = [
+    { is_user: false, is_system: false, mes: 'greeting' },
+    { is_user: true, is_system: false, mes: 'hi' },
+    { is_user: false, is_system: false, mes: 'reply 1' },
+    { is_user: false, is_system: true, mes: 'hidden ai' },
+    { is_user: false, is_system: false, mes: 'sys note', extra: { isSmallSys: true } },
+    { is_user: true, is_system: false, mes: 'pending user msg' },
+  ];
+  const { chatEl } = createMockChatDom({
+    messages: chat,
+    heights: [300, 100, 500, 400, 60, 120],
+  });
+
+  assert.equal(findLastAiMessageId(chat, chatEl), 2);
+
+  // 所有 AI 均被隐藏时降级到最后一条非 isSmallSys AI
+  const allHiddenChat = [
+    { is_user: false, is_system: true, mes: 'hidden 0' },
+    { is_user: true, is_system: false, mes: 'user 1' },
+  ];
+  const hiddenEnv = createMockChatDom({ messages: allHiddenChat, heights: [300, 100] });
+  assert.equal(findLastAiMessageId(allHiddenChat, hiddenEnv.chatEl), 0);
+
+  // 没有任何 AI 消息时降级到最后一条消息
+  const userOnlyChat = [
+    { is_user: true, is_system: false, mes: 'u0' },
+    { is_user: true, is_system: false, mes: 'u1' },
+  ];
+  const userEnv = createMockChatDom({ messages: userOnlyChat, heights: [200, 200] });
+  assert.equal(findLastAiMessageId(userOnlyChat, userEnv.chatEl), 1);
+});
+
+test('computeFocusScrollTop：长 AI 消息顶部留 16px，短 AI 末尾消息自然贴底', () => {
+  // 长 AI 消息（1400px >= 75% * 800）：应定位到 mesTop - 16
+  const longChat = [
+    { is_user: true, mes: 'u0' },
+    { is_user: false, mes: 'long ai' },
+  ];
+  const longEnv = createMockChatDom({
+    messages: longChat,
+    heights: [1000, 1400],
+    viewportHeight: 800,
+    initialScrollTop: 1600,
+  });
+  const longTop = computeFocusScrollTop(longEnv.chatEl, longEnv.mesEls[1], longEnv.chatEl.scrollTop);
+  assert.equal(longTop, 1000 - 16);
+
+  // 短 AI 消息（300px < 75% * 800）在聊天末尾：目标 1000 - 60 = 940，超过 maxScrollTop(500)，自然贴底 500
+  const shortChat = [
+    { is_user: true, mes: 'u0' },
+    { is_user: false, mes: 'short ai' },
+  ];
+  const shortEnv = createMockChatDom({
+    messages: shortChat,
+    heights: [1000, 300],
+    viewportHeight: 800,
+    initialScrollTop: 0,
+  });
+  const shortTop = computeFocusScrollTop(shortEnv.chatEl, shortEnv.mesEls[1], shortEnv.chatEl.scrollTop);
+  assert.equal(shortTop, 500);
+});
+
+test('刷新重进与切换角色卡：自动对齐最后一条 AI 回复，拦截原生滚底并抵消异步高度增长', () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+
+  const chat = [
+    { is_user: false, is_system: false, mes: 'ai 0' },
+    { is_user: true, is_system: false, mes: 'user 1' },
+    { is_user: false, is_system: false, mes: 'long ai 2' },
+  ];
+  const env = createMockChatDom({
+    messages: chat,
+    heights: [700, 300, 1500],
+    viewportHeight: 800,
+    initialScrollTop: 1700,
+  });
+  const rafQueue = [];
+  const chatChangedHandlers = new Set();
+
+  globalThis.document = {
+    getElementById: id => (id === 'chat' ? env.chatEl : null),
+  };
+  globalThis.window = {
+    innerHeight: 800,
+    requestAnimationFrame(fn) {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+  };
+
+  const cleanups = [];
+  try {
+    smartAutoScroll.enable({
+      st: {
+        getContext: () => ({
+          chat,
+          eventTypes: { CHAT_CHANGED: 'CHAT_CHANGED' },
+        }),
+        on: (ev, fn) => {
+          if (ev === 'CHAT_CHANGED') chatChangedHandlers.add(fn);
+          return () => chatChangedHandlers.delete(fn);
+        },
+      },
+      bus,
+      onCleanup: fn => cleanups.push(fn),
+    });
+
+    // 1. 刷新重进 enable 时已存在聊天 -> 立即对齐最后一条 AI (#2 起始 1000 -> 1000 - 16 = 984)
+    assert.equal(env.chatEl.scrollTop, 984);
+
+    // 2. 模拟进入新卡触发 CHAT_CHANGED，随后原生 scrollChatToBottom 试图拉到底部（scrollHeight）
+    for (const fn of chatChangedHandlers) fn();
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 984);
+
+    // 3. 模拟下一帧 global-swipe 注入底行操作栏，上方每条消息增高 40px（#2 起始变为 1080）
+    env.setHeights([740, 340, 1540]);
+    while (rafQueue.length > 0) rafQueue.shift()();
+    assert.equal(env.chatEl.scrollTop, 1080 - 16);
+
+    // 4. 模拟后台面板显式跳转到历史 #0 楼层：发出 chat:explicit-scroll 后不再强拉回 #2
+    bus.emit('chat:explicit-scroll', { mesId: 0 });
+    env.chatEl.scrollTop = 10;
+    assert.equal(env.chatEl.scrollTop, 10);
+
+    // 5. 再次切卡后，一旦用户主动滚轮介入，立即放手不抢滚轮
+    for (const fn of chatChangedHandlers) fn();
+    assert.equal(env.chatEl.scrollTop, 1080 - 16);
+    env.chatEl.dispatch('wheel', { deltaY: -120 });
+    env.chatEl.scrollTop = 300;
+    while (rafQueue.length > 0) rafQueue.shift()();
+    assert.equal(env.chatEl.scrollTop, 300);
+  } finally {
+    for (const fn of cleanups) fn();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});

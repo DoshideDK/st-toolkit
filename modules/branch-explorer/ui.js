@@ -5,6 +5,7 @@
  * - 移动端自动切换为全屏单栏 + 预览返回模式
  */
 
+import { bus } from '../../core/bus.js';
 import { CSS_PREFIX } from '../../core/meta.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
 import { createAllChatsLoader, getActiveChatContext } from './chat-loader.js';
@@ -26,6 +27,7 @@ const P = CSS_PREFIX;
 const CLS = `${P}-be`;
 
 function fallbackScrollToMessage(mesId) {
+  bus.emit('chat:explicit-scroll', { mesId });
   const chatEl = document.getElementById('chat');
   const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
   if (!chatEl || !mesEl) return false;

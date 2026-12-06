@@ -1,19 +1,22 @@
 /**
  * 智能自动滚动 (Smart Auto-Scroll)
  *
- * 根据用户当前视口位置与滚动意图（视线所在区域）动态决定是否允许「自动滚动聊天」到底部：
- * - 视线停留在底部区域时：正常跟随新消息与流式输出自动滚到底部；
- * - 用户向上翻看历史消息时：即使盲发消息、消息队列自动派发或后台生成持续输出，也绝不拉回底部；
- * - 用户重新滑回底部附近时：自动恢复吸附并重新启用自动滚动。
+ * 1. 根据用户当前视口位置与滚动意图（视线所在区域）动态决定是否允许「自动滚动聊天」到底部：
+ *    - 视线停留在底部区域时：正常跟随新消息与流式输出自动滚到底部；
+ *    - 用户向上翻看历史消息时：即使盲发消息、消息队列自动派发或后台生成持续输出，也绝不拉回底部；
+ *    - 用户重新滑回底部附近时：自动恢复吸附并重新启用自动滚动。
+ * 2. 刷新重进或切换到新角色卡/新聊天时，自动定位到刚好能完整看清最后一条 AI 回复的位置
+ *    （与后台面板跳转使用相同的楼层对齐公式），并抵消扩展 DOM 异步注入与媒体加载造成的偏移。
  *
  * 实现上仅在 #chat 节点包装 scrollTop 写入拦截，不修改 SillyTavern 原生设置值，
  * 避免污染 settings.json 持久化配置，禁用模块时可完全无痕还原。
  */
 
-const CHAT_CHANGE_ALLOW_MS = 900;
+const CHAT_ALIGN_WINDOW_MS = 900;
+const CHAT_ALIGN_CHECKPOINTS_MS = [80, 180, 380, 650];
 
 function computeThresholds(chatEl) {
-  const vh = chatEl?.clientHeight || window.innerHeight || 700;
+  const vh = chatEl?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0) || 700;
   // 脱离底部阈值较小：只要用户主动往上滚一点看前文，立刻解除吸附
   const unpinThreshold = Math.max(48, Math.min(90, Math.round(vh * 0.1)));
   // 重新吸附阈值略大（滞回区间）：滚回底部约 22% 视野内自动恢复跟随
@@ -21,36 +24,173 @@ function computeThresholds(chatEl) {
   return { unpinThreshold, repinThreshold };
 }
 
+function queryMessageEl(chatEl, mesId) {
+  if (!chatEl || typeof chatEl.querySelector !== 'function') return null;
+  try {
+    const direct = chatEl.querySelector(`:scope > .mes[mesid="${mesId}"]`);
+    if (direct) return direct;
+  } catch (_) {
+    // 兼容未实现 :scope 的轻量 DOM mock
+  }
+  return chatEl.querySelector(`.mes[mesid="${mesId}"]`);
+}
+
+/**
+ * 查找当前聊天中应当聚焦的最后一条 AI 回复楼层 ID：
+ * 1. 优先取最后一条可见的非小系统提示 AI 消息（且 DOM 存在）；
+ * 2. 若全部 AI 消息均被隐藏，退而取最后一条非小系统提示 AI 消息；
+ * 3. 若整个聊天无 AI 消息，兜底取 DOM 中最后一条 .mes。
+ */
+export function findLastAiMessageId(chat, chatEl) {
+  const hasDomFor = id => Boolean(queryMessageEl(chatEl, id));
+
+  if (Array.isArray(chat) && chat.length > 0) {
+    let hiddenAiFallback = -1;
+    for (let i = chat.length - 1; i >= 0; i--) {
+      const msg = chat[i];
+      if (!msg || msg.is_user || msg.extra?.isSmallSys) continue;
+      if (chatEl && !hasDomFor(i)) continue;
+      if (!msg.is_system) {
+        return i;
+      }
+      if (hiddenAiFallback === -1) {
+        hiddenAiFallback = i;
+      }
+    }
+    if (hiddenAiFallback !== -1) {
+      return hiddenAiFallback;
+    }
+  }
+
+  const allMes = chatEl?.querySelectorAll?.('.mes[mesid]');
+  if (allMes && allMes.length > 0) {
+    const lastEl = allMes[allMes.length - 1];
+    const lastId = Number(lastEl?.getAttribute?.('mesid'));
+    if (Number.isInteger(lastId) && lastId >= 0) {
+      return lastId;
+    }
+  }
+  return -1;
+}
+
+/**
+ * 计算将目标楼层定位到视口顶部合适阅读位置的目标 scrollTop（与后台面板跳转保持一致）：
+ * - 短消息（高度 < 75% 视口）：顶部留 min(60, 15% 视口) 间距，处于末尾时自然贴底；
+ * - 长消息（高度 >= 75% 视口）：顶部对齐到视口顶部偏下 16px，从头看清整条回复。
+ */
+export function computeFocusScrollTop(chatEl, mesEl, currentScrollTop) {
+  if (!chatEl || !mesEl) return null;
+  const chatRect = chatEl.getBoundingClientRect?.();
+  const mesRect = mesEl.getBoundingClientRect?.();
+  if (!chatRect || !mesRect) return null;
+
+  const vh = chatEl.clientHeight || chatRect.height || 0;
+  const desiredOffset = mesRect.height < vh * 0.75 ? Math.min(60, vh * 0.15) : 16;
+  const nextScrollTop = currentScrollTop + (mesRect.top - chatRect.top) - desiredOffset;
+  const maxScrollTop = Math.max(0, (chatEl.scrollHeight || 0) - vh);
+  return Math.min(maxScrollTop, Math.max(0, nextScrollTop));
+}
+
 export default {
   id: 'smart-auto-scroll',
   name: '智能自动滚动',
-  description: '根据当前视线所在位置自动控制滚底：停在底部时跟随滚动，翻看历史消息时盲发/排队/后台回复均不跳底。',
+  description:
+    '根据当前视线所在位置自动控制滚底，并在刷新或切换角色卡时自动定位到最后一条 AI 回复的开头。',
   defaultSettings: {
     enabled: true,
   },
 
-  enable({ st, onCleanup }) {
+  enable({ st, bus, onCleanup }) {
     const chatEl = document.getElementById('chat');
     if (!chatEl) return;
 
-    const protoDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
-    if (!protoDesc || typeof protoDesc.get !== 'function' || typeof protoDesc.set !== 'function') {
-      return;
-    }
+    const ownDesc = Object.getOwnPropertyDescriptor(chatEl, 'scrollTop');
+    const protoDesc =
+      typeof Element !== 'undefined' ? Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop') : null;
+    const baseDesc =
+      ownDesc && typeof ownDesc.get === 'function' && typeof ownDesc.set === 'function'
+        ? ownDesc
+        : protoDesc && typeof protoDesc.get === 'function' && typeof protoDesc.set === 'function'
+          ? protoDesc
+          : null;
+    if (!baseDesc) return;
 
-    const nativeGet = () => protoDesc.get.call(chatEl);
-    const nativeSet = val => protoDesc.set.call(chatEl, val);
+    const nativeGet = () => baseDesc.get.call(chatEl);
+    const nativeSet = val => baseDesc.set.call(chatEl, val);
 
-    const getDistanceToBottom = () => Math.max(0, chatEl.scrollHeight - chatEl.clientHeight - nativeGet());
+    const getDistanceToBottom = () => Math.max(0, (chatEl.scrollHeight || 0) - (chatEl.clientHeight || 0) - nativeGet());
 
     let lastScrollTop = nativeGet();
     let pinnedToBottom = getDistanceToBottom() <= computeThresholds(chatEl).repinThreshold;
-    let allowAutoScrollUntil = 0;
     let userInteractingUntil = 0;
     let touchStartY = null;
 
+    let chatAlignActive = false;
+    let chatAlignUntil = 0;
+    let alignTimers = [];
+    let alignRafIds = [];
+
+    const cancelChatAlign = () => {
+      chatAlignActive = false;
+      chatAlignUntil = 0;
+      for (const id of alignTimers) clearTimeout(id);
+      alignTimers = [];
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        for (const id of alignRafIds) window.cancelAnimationFrame(id);
+      }
+      alignRafIds = [];
+    };
+
+    const isAligningChat = () => chatAlignActive && Date.now() < chatAlignUntil;
+
+    const alignToLastAi = () => {
+      const curCtx = st.getContext?.();
+      const targetId = findLastAiMessageId(curCtx?.chat, chatEl);
+      if (targetId < 0) return false;
+      const mesEl = queryMessageEl(chatEl, targetId);
+      if (!mesEl) return false;
+
+      const targetTop = computeFocusScrollTop(chatEl, mesEl, nativeGet());
+      if (targetTop === null || !Number.isFinite(targetTop)) return false;
+
+      nativeSet(targetTop);
+      lastScrollTop = nativeGet();
+      const { repinThreshold } = computeThresholds(chatEl);
+      pinnedToBottom = getDistanceToBottom() <= repinThreshold;
+      return true;
+    };
+
+    const scheduleChatAlign = () => {
+      cancelChatAlign();
+      chatAlignActive = true;
+      chatAlignUntil = Date.now() + CHAT_ALIGN_WINDOW_MS;
+
+      const runIfActive = () => {
+        if (!isAligningChat()) {
+          cancelChatAlign();
+          return;
+        }
+        alignToLastAi();
+      };
+
+      runIfActive();
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        const id1 = window.requestAnimationFrame(() => {
+          runIfActive();
+          const id2 = window.requestAnimationFrame(runIfActive);
+          alignRafIds.push(id2);
+        });
+        alignRafIds.push(id1);
+      }
+      for (const delay of CHAT_ALIGN_CHECKPOINTS_MS) {
+        alignTimers.push(setTimeout(runIfActive, delay));
+      }
+      alignTimers.push(setTimeout(cancelChatAlign, CHAT_ALIGN_WINDOW_MS));
+    };
+
     const markUserInteracting = (ms = 600) => {
       userInteractingUntil = Math.max(userInteractingUntil, Date.now() + ms);
+      cancelChatAlign();
     };
 
     const onWheel = e => {
@@ -121,10 +261,22 @@ export default {
           return;
         }
 
-        const maxScrollTop = Math.max(0, chatEl.scrollHeight - chatEl.clientHeight);
+        const maxScrollTop = Math.max(0, (chatEl.scrollHeight || 0) - (chatEl.clientHeight || 0));
         const isJumpToBottom = maxScrollTop > 0 && num >= maxScrollTop - 2;
 
-        if (isJumpToBottom && !pinnedToBottom && Date.now() >= allowAutoScrollUntil) {
+        if (isAligningChat()) {
+          if (isJumpToBottom) {
+            // 进卡稳定期内拦截 ST 原生 scrollChatToBottom / scrollOnMediaLoad 拉底，改为对齐最后一条 AI 回复
+            if (alignToLastAi()) {
+              return;
+            }
+          } else {
+            // 外部模块（如后台面板 / 分支浏览）执行了显式楼层跳转，立刻交出控制权
+            cancelChatAlign();
+          }
+        }
+
+        if (isJumpToBottom && !pinnedToBottom) {
           // 视线当前停留在历史消息区，拦截自动跳底
           return;
         }
@@ -149,20 +301,37 @@ export default {
     if (ev.CHAT_CHANGED) {
       onCleanup(
         st.on(ev.CHAT_CHANGED, () => {
-          pinnedToBottom = true;
-          allowAutoScrollUntil = Date.now() + CHAT_CHANGE_ALLOW_MS;
+          scheduleChatAlign();
         }),
       );
     }
 
+    if (bus && typeof bus.on === 'function') {
+      onCleanup(
+        bus.on('chat:explicit-scroll', () => {
+          cancelChatAlign();
+        }),
+      );
+    }
+
+    // 刷新重进时若聊天已先于扩展完成渲染，补做一次自动对齐最后一条 AI 回复
+    if (Array.isArray(stCtx?.chat) && stCtx.chat.length > 0) {
+      scheduleChatAlign();
+    }
+
     onCleanup(() => {
+      cancelChatAlign();
       chatEl.removeEventListener('wheel', onWheel);
       chatEl.removeEventListener('touchstart', onTouchStart);
       chatEl.removeEventListener('touchmove', onTouchMove);
       chatEl.removeEventListener('touchend', onTouchEnd);
       chatEl.removeEventListener('pointerdown', onPointerDown);
       chatEl.removeEventListener('scroll', onScroll);
-      delete chatEl.scrollTop;
+      if (ownDesc) {
+        Object.defineProperty(chatEl, 'scrollTop', ownDesc);
+      } else {
+        delete chatEl.scrollTop;
+      }
     });
   },
 };

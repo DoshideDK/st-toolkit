@@ -13,6 +13,7 @@ import {
 import { applyTaskProgressToLiveChat, renderLiveTaskDom, writeTaskResultToMessage } from './render.js';
 
 function scrollMesIntoViewFallback(mesId) {
+  bus.emit('chat:explicit-scroll', { mesId });
   const chatEl = document.getElementById('chat');
   const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
   if (!chatEl || !mesEl) return;
