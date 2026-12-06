@@ -59,7 +59,7 @@ export function ensureMessageActionBar(mesEl) {
 
   const items = [
     { action: 'copy', icon: 'fa-copy', title: '复制' },
-    { action: 'duplicate-swipe', icon: 'fa-clone', title: '复制为新 Swipe' },
+    { action: 'duplicate-swipe', icon: 'fa-code-branch', title: '复制为新 Swipe' },
     { action: 'delete', icon: 'fa-trash-can', title: '删除本 Swipe' },
     { action: 'retry', icon: 'fa-rotate-right', title: '重生成' },
     { action: 'edit', icon: 'fa-pencil', title: '编辑' },
