@@ -1496,10 +1496,10 @@ export async function deleteMessageSwipe(
 }
 
 /**
- * 取消隐藏当前可见 Swipe 分支中的所有隐藏楼层（严格仅操作当前 chat[]，跳过 isSmallSys，不影响其他 Swipe 分支或其他聊天记录）。
- * @returns {Promise<number>} 实际取消隐藏的楼层数量
+ * 批量设置当前可见 Swipe 分支中所有非 isSmallSys 楼层的隐藏状态（严格仅操作当前 chat[]，不影响其他 Swipe 分支或其他聊天记录）。
+ * @returns {Promise<number>} 实际发生状态变更的楼层数量
  */
-export async function unhideCurrentBranchMessages(modCtx, { nameFilter = '' } = {}) {
+async function setCurrentBranchHiddenState(modCtx, hidden, { nameFilter = '' } = {}) {
   if (!modCtx) return 0;
   if (!(await waitIfBgPrepping(modCtx))) return 0;
 
@@ -1508,19 +1508,20 @@ export async function unhideCurrentBranchMessages(modCtx, { nameFilter = '' } = 
   const chat = stCtx?.chat;
   if (!Array.isArray(chat) || chat.length === 0) return 0;
 
+  const targetHidden = Boolean(hidden);
   const normalizedName = String(nameFilter ?? '').trim();
   let changedCount = 0;
 
   for (let i = 0; i < chat.length; i++) {
     const msg = chat[i];
     if (!msg || msg.extra?.isSmallSys) continue;
-    if (!msg.is_system) continue;
+    if (Boolean(msg.is_system) === targetHidden) continue;
     if (normalizedName && msg.name !== normalizedName) continue;
 
-    msg.is_system = false;
+    msg.is_system = targetHidden;
     const $mes = $(`#chat > .mes[mesid="${i}"]`);
     if ($mes.length) {
-      $mes.attr('is_system', 'false');
+      $mes.attr('is_system', String(targetHidden));
     }
     changedCount++;
   }
@@ -1530,9 +1531,25 @@ export async function unhideCurrentBranchMessages(modCtx, { nameFilter = '' } = 
     try {
       await stCtx.saveChat();
     } catch (err) {
-      console.warn(LOG, '批量取消隐藏后保存聊天失败:', err);
+      console.warn(LOG, `${targetHidden ? '批量隐藏' : '批量取消隐藏'}后保存聊天失败:`, err);
     }
   }
 
   return changedCount;
+}
+
+/**
+ * 隐藏当前可见 Swipe 分支中的所有楼层（严格仅操作当前 chat[]，跳过 isSmallSys，不影响其他 Swipe 分支或其他聊天记录）。
+ * @returns {Promise<number>} 实际隐藏的楼层数量
+ */
+export function hideCurrentBranchMessages(modCtx, { nameFilter = '' } = {}) {
+  return setCurrentBranchHiddenState(modCtx, true, { nameFilter });
+}
+
+/**
+ * 取消隐藏当前可见 Swipe 分支中的所有隐藏楼层（严格仅操作当前 chat[]，跳过 isSmallSys，不影响其他 Swipe 分支或其他聊天记录）。
+ * @returns {Promise<number>} 实际取消隐藏的楼层数量
+ */
+export function unhideCurrentBranchMessages(modCtx, { nameFilter = '' } = {}) {
+  return setCurrentBranchHiddenState(modCtx, false, { nameFilter });
 }

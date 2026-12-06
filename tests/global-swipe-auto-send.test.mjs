@@ -6,11 +6,12 @@ import {
   PREFIX_HIDDEN_KEY,
   deleteChatMessage,
   duplicateMessageAsNewSwipe,
+  hideCurrentBranchMessages,
   retryMessageAsNewSwipe,
   triggerAutoSendAfterUserSwipe,
   unhideCurrentBranchMessages,
 } from '../modules/global-swipe/actions.js';
-import { enhanceUnhideSlashCommand } from '../modules/global-swipe/index.js';
+import { enhanceHideUnhideSlashCommands } from '../modules/global-swipe/index.js';
 
 function createMockModCtx({
   bgService = null,
@@ -555,12 +556,13 @@ test('duplicateMessageAsNewSwipe：用户与 AI 消息均可复制为新 Swipe�
   }
 });
 
-test('unhideCurrentBranchMessages & enhanceUnhideSlashCommand：/unhide all 仅取消隐藏当前分支楼层，不影响其他 Swipe 分支与 isSmallSys', async () => {
+test('hide/unhideCurrentBranchMessages & enhanceHideUnhideSlashCommands：/hide all 与 /unhide all 仅操作当前分支，不影响其他 Swipe 分支与 isSmallSys', async () => {
   const env = installMinimalDomMocks();
   try {
     let saveCalls = 0;
-    let origCallbackCalls = [];
-    let afterUnhideCalls = 0;
+    const origHideCalls = [];
+    const origUnhideCalls = [];
+    let afterChangeCalls = 0;
 
     const otherSwipeTailMsg = {
       name: 'Alice',
@@ -592,25 +594,40 @@ test('unhideCurrentBranchMessages & enhanceUnhideSlashCommand：/unhide all 仅�
       { name: 'User', is_user: true, is_system: false, mes: '可见消息', extra: {} },
     ];
 
-    const origEnumProvider = () => [{ value: '0', description: 'msg 0' }];
-    const unhideCmd = {
-      name: 'unhide',
+    const origHideEnumProvider = () => [{ value: '0', description: 'msg 0' }];
+    const origUnhideEnumProvider = () => [{ value: '0', description: 'msg 0' }];
+    const hideCmd = {
+      name: 'hide',
       callback: async (args, value) => {
-        origCallbackCalls.push({ args, value });
-        return 'orig';
+        origHideCalls.push({ args, value });
+        return 'orig-hide';
       },
       unnamedArgumentList: [
         {
           description: 'message index or range',
           typeList: ['number', 'range'],
-          enumProvider: origEnumProvider,
+          enumProvider: origHideEnumProvider,
+        },
+      ],
+    };
+    const unhideCmd = {
+      name: 'unhide',
+      callback: async (args, value) => {
+        origUnhideCalls.push({ args, value });
+        return 'orig-unhide';
+      },
+      unnamedArgumentList: [
+        {
+          description: 'message index or range',
+          typeList: ['number', 'range'],
+          enumProvider: origUnhideEnumProvider,
         },
       ],
     };
 
     const stCtx = {
       chat,
-      SlashCommandParser: { commands: { unhide: unhideCmd } },
+      SlashCommandParser: { commands: { hide: hideCmd, unhide: unhideCmd } },
       ARGUMENT_TYPE: { SUBCOMMAND: 'subcommand' },
       SlashCommandEnumValue: class {
         constructor(value, description, type, typeIcon) {
@@ -634,47 +651,65 @@ test('unhideCurrentBranchMessages & enhanceUnhideSlashCommand：/unhide all 仅�
       getService: () => null,
     };
 
-    const cleanup = enhanceUnhideSlashCommand(modCtx, {
-      onAfterUnhide: () => {
-        afterUnhideCalls++;
+    const cleanup = enhanceHideUnhideSlashCommands(modCtx, {
+      onAfterChange: () => {
+        afterChangeCalls++;
       },
     });
 
-    // 1. 校验自动补全包含 all
-    const enums = unhideCmd.unnamedArgumentList[0].enumProvider();
-    assert.equal(enums[0].value, 'all');
-    assert.equal(enums[1].value, '0');
+    // 1. 校验两个命令的自动补全均包含 all
+    assert.equal(hideCmd.unnamedArgumentList[0].enumProvider()[0].value, 'all');
+    assert.equal(unhideCmd.unnamedArgumentList[0].enumProvider()[0].value, 'all');
+    assert.equal(hideCmd.unnamedArgumentList[0].typeList.includes('subcommand'), true);
     assert.equal(unhideCmd.unnamedArgumentList[0].typeList.includes('subcommand'), true);
 
     // 2. 非 all 参数透传原回调
-    const passthrough = await unhideCmd.callback({ name: '' }, '1-2');
-    assert.equal(passthrough, 'orig');
-    assert.deepEqual(origCallbackCalls, [{ args: { name: '' }, value: '1-2' }]);
+    assert.equal(await hideCmd.callback({ name: '' }, '1-2'), 'orig-hide');
+    assert.equal(await unhideCmd.callback({ name: '' }, '1-2'), 'orig-unhide');
+    assert.deepEqual(origHideCalls, [{ args: { name: '' }, value: '1-2' }]);
+    assert.deepEqual(origUnhideCalls, [{ args: { name: '' }, value: '1-2' }]);
 
     // 3. /unhide all 仅取消隐藏当前分支的非 isSmallSys 楼层
-    const res = await unhideCmd.callback({}, 'all');
-    assert.equal(res, '');
+    assert.equal(await unhideCmd.callback({}, 'all'), '');
     assert.equal(chat[0].is_system, true); // isSmallSys 保持不变
     assert.equal(chat[1].is_system, false);
     assert.equal(chat[2].is_system, false);
     assert.equal(chat[3].is_system, false);
-    // 其他 Swipe 分支的隐藏状态与子树完好无损
     assert.deepEqual(chat[2].swipe_info[1][PREFIX_HIDDEN_KEY], [1]);
     assert.equal(chat[2].swipe_info[1][BRANCH_TAIL_KEY][0].is_system, true);
     assert.equal(saveCalls, 1);
-    assert.equal(afterUnhideCalls, 1);
+    assert.equal(afterChangeCalls, 1);
 
     // 4. 再次调用 /unhide all 无变更时不重复保存
-    const changedAgain = await unhideCurrentBranchMessages(modCtx);
-    assert.equal(changedAgain, 0);
+    assert.equal(await unhideCurrentBranchMessages(modCtx), 0);
     assert.equal(saveCalls, 1);
 
-    // 5. 卸载清理后无痕还原原始命令
+    // 5. /hide all 对称隐藏当前分支所有非 isSmallSys 楼层，支持 name 过滤且不影响其他 Swipe 分支
+    assert.equal(await hideCmd.callback({ name: 'Alice' }, 'all'), '');
+    assert.equal(chat[1].is_system, false);
+    assert.equal(chat[2].is_system, true);
+    assert.equal(chat[3].is_system, false);
+    assert.equal(saveCalls, 2);
+
+    assert.equal(await hideCmd.callback({}, 'all'), '');
+    assert.equal(chat[0].is_system, true); // isSmallSys 保持不变
+    assert.equal(chat[1].is_system, true);
+    assert.equal(chat[2].is_system, true);
+    assert.equal(chat[3].is_system, true);
+    assert.deepEqual(chat[2].swipe_info[1][PREFIX_HIDDEN_KEY], [1]);
+    assert.equal(chat[2].swipe_info[1][BRANCH_TAIL_KEY][0].is_system, true);
+    assert.equal(saveCalls, 3);
+    assert.equal(await hideCurrentBranchMessages(modCtx), 0);
+    assert.equal(saveCalls, 3);
+
+    // 6. 卸载清理后无痕还原两个原始命令
     cleanup();
-    assert.equal(unhideCmd.unnamedArgumentList[0].enumProvider, origEnumProvider);
+    assert.equal(hideCmd.unnamedArgumentList[0].enumProvider, origHideEnumProvider);
+    assert.equal(unhideCmd.unnamedArgumentList[0].enumProvider, origUnhideEnumProvider);
+    assert.deepEqual(hideCmd.unnamedArgumentList[0].typeList, ['number', 'range']);
     assert.deepEqual(unhideCmd.unnamedArgumentList[0].typeList, ['number', 'range']);
-    const afterCleanup = await unhideCmd.callback({}, 'all');
-    assert.equal(afterCleanup, 'orig');
+    assert.equal(await hideCmd.callback({}, 'all'), 'orig-hide');
+    assert.equal(await unhideCmd.callback({}, 'all'), 'orig-unhide');
   } finally {
     env.restore();
   }

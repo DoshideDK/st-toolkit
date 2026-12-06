@@ -15,6 +15,7 @@ import {
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
+  hideCurrentBranchMessages,
   isManagedSwipeMessage,
   isSwipeableMessage,
   retryMessageAsNewSwipe,
@@ -496,21 +497,15 @@ function bindTouchSwipe(modCtx) {
   };
 }
 
-/**
- * 为原生 /unhide 斜杠命令扩展 `all` 子命令：
- * 仅取消隐藏当前可见 Swipe 分支中的所有隐藏楼层，不影响其他 Swipe 分支或其他聊天记录。
- * 禁用模块时无痕还原原始 /unhide 命令定义。
- */
-export function enhanceUnhideSlashCommand(modCtx, { onAfterUnhide } = {}) {
+function patchBranchVisibilityCommand(modCtx, { commandName, enumDescription, argDescriptionSuffix, runAll, onAfterChange }) {
   const stCtx = modCtx?.st?.getContext?.();
-  const parser = stCtx?.SlashCommandParser;
-  const unhideCmd = parser?.commands?.unhide;
-  if (!unhideCmd || typeof unhideCmd.callback !== 'function') {
+  const cmd = stCtx?.SlashCommandParser?.commands?.[commandName];
+  if (!cmd || typeof cmd.callback !== 'function') {
     return () => {};
   }
 
-  const origCallback = unhideCmd.callback;
-  const firstArg = Array.isArray(unhideCmd.unnamedArgumentList) ? unhideCmd.unnamedArgumentList[0] : null;
+  const origCallback = cmd.callback;
+  const firstArg = Array.isArray(cmd.unnamedArgumentList) ? cmd.unnamedArgumentList[0] : null;
   const origTypeList = firstArg && Array.isArray(firstArg.typeList) ? [...firstArg.typeList] : null;
   const origEnumProvider = firstArg ? firstArg.enumProvider : null;
   const origDescription = firstArg ? firstArg.description : null;
@@ -528,32 +523,32 @@ export function enhanceUnhideSlashCommand(modCtx, { onAfterUnhide } = {}) {
       if (hasAll) return baseList;
       const allItem =
         typeof EnumValueCtor === 'function'
-          ? new EnumValueCtor('all', '取消隐藏当前 Swipe 分支的所有楼层', 'enum', '◊')
-          : { value: 'all', description: '取消隐藏当前 Swipe 分支的所有楼层', type: 'enum', typeIcon: '◊' };
+          ? new EnumValueCtor('all', enumDescription, 'enum', '◊')
+          : { value: 'all', description: enumDescription, type: 'enum', typeIcon: '◊' };
       return [allItem, ...baseList];
     };
     if (typeof origDescription === 'string' && !origDescription.includes('all')) {
-      firstArg.description = `${origDescription} (or "all" to unhide all messages in current swipe branch)`;
+      firstArg.description = `${origDescription} ${argDescriptionSuffix}`;
     }
   }
 
   const wrappedCallback = async (args, value) => {
     if (String(value ?? '').trim().toLowerCase() === 'all') {
       const nameFilter = String(args?.name ?? '').trim();
-      const changed = await unhideCurrentBranchMessages(modCtx, { nameFilter });
+      const changed = await runAll(modCtx, { nameFilter });
       if (changed > 0) {
-        onAfterUnhide?.();
+        onAfterChange?.();
       }
       return '';
     }
     return origCallback(args, value);
   };
 
-  unhideCmd.callback = wrappedCallback;
+  cmd.callback = wrappedCallback;
 
   return () => {
-    if (unhideCmd.callback === wrappedCallback) {
-      unhideCmd.callback = origCallback;
+    if (cmd.callback === wrappedCallback) {
+      cmd.callback = origCallback;
     }
     if (firstArg) {
       if (origTypeList !== null) {
@@ -564,6 +559,32 @@ export function enhanceUnhideSlashCommand(modCtx, { onAfterUnhide } = {}) {
         firstArg.description = origDescription;
       }
     }
+  };
+}
+
+/**
+ * 为原生 /hide 与 /unhide 斜杠命令对称扩展 `all` 子命令：
+ * 仅操作当前可见 Swipe 分支中的楼层，不影响其他 Swipe 分支或其他聊天记录。
+ * 禁用模块时无痕还原原始命令定义。
+ */
+export function enhanceHideUnhideSlashCommands(modCtx, { onAfterChange } = {}) {
+  const restoreHide = patchBranchVisibilityCommand(modCtx, {
+    commandName: 'hide',
+    enumDescription: '隐藏当前 Swipe 分支的所有楼层',
+    argDescriptionSuffix: '(or "all" to hide all messages in current swipe branch)',
+    runAll: hideCurrentBranchMessages,
+    onAfterChange,
+  });
+  const restoreUnhide = patchBranchVisibilityCommand(modCtx, {
+    commandName: 'unhide',
+    enumDescription: '取消隐藏当前 Swipe 分支的所有楼层',
+    argDescriptionSuffix: '(or "all" to unhide all messages in current swipe branch)',
+    runAll: unhideCurrentBranchMessages,
+    onAfterChange,
+  });
+  return () => {
+    restoreUnhide();
+    restoreHide();
   };
 }
 
@@ -668,8 +689,8 @@ export default {
     ctx.onCleanup(bindTouchSwipe(ctx));
     ctx.onCleanup(observeHistoricalSwipePicker(ctx));
     ctx.onCleanup(
-      enhanceUnhideSlashCommand(ctx, {
-        onAfterUnhide: () => scheduleRefreshAll(ctx),
+      enhanceHideUnhideSlashCommands(ctx, {
+        onAfterChange: () => scheduleRefreshAll(ctx),
       }),
     );
 
