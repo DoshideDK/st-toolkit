@@ -1,11 +1,17 @@
 /**
- * 引号格式 (Quote Format)
+ * 自定义优化 (Custom Optimizations)
  *
  * 1. 不再把 « » 与 『 』 包裹的内容渲染为 <q> 引号高亮。
  * 2. 把魔棒菜单中的「重新生成」固定在菜单最后。
+ * 3. 编辑框（消息编辑框、思考链编辑框、幽灵摘要编辑框）按 Enter 确认、Shift+Enter 换行。
  */
 
+import { CSS_PREFIX } from '../../core/meta.js';
+
 const REGISTRY_KEY = '__stkQuoteFormatHooks';
+const GHOST_TEXTAREA_CLASS = `${CSS_PREFIX}-ghost-textarea`;
+const GHOST_EDITOR_SELECTOR = `.${CSS_PREFIX}-ghost-editor`;
+const GHOST_SAVE_SELECTOR = `.${CSS_PREFIX}-ghost-save`;
 
 const PAIRS = [
   ['\u00AB', '\uE000'], // «
@@ -92,18 +98,93 @@ function refreshDisplayed(st) {
   }
 }
 
+function isElementVisible(el) {
+  if (!el) return false;
+  if (el.hidden) return false;
+  if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      cur = cur.parentElement;
+    }
+  }
+  return true;
+}
+
+function findFirstVisible(root, selector) {
+  if (!root || typeof root.querySelectorAll !== 'function') return null;
+  const list = root.querySelectorAll(selector);
+  for (const el of list) {
+    if (isElementVisible(el)) return el;
+  }
+  return null;
+}
+
+/**
+ * 根据触发事件的编辑框节点，查找对应的可见确认按钮。
+ */
+export function findEditorConfirmButton(target) {
+  if (!target || target.tagName !== 'TEXTAREA' || !target.classList) return null;
+
+  if (target.classList.contains('edit_textarea')) {
+    const mes = target.closest?.('.mes');
+    return findFirstVisible(mes, '.mes_edit_done');
+  }
+
+  if (target.classList.contains('reasoning_edit_textarea')) {
+    const mes = target.closest?.('.mes');
+    // 单独编辑思考链时 .mes_reasoning_edit_done 可见；与正文同时编辑时由 .mes_edit_done 统一确认
+    return (
+      findFirstVisible(mes, '.mes_reasoning_edit_done') ||
+      findFirstVisible(mes, '.mes_edit_done')
+    );
+  }
+
+  if (target.classList.contains(GHOST_TEXTAREA_CLASS)) {
+    const editor = target.closest?.(GHOST_EDITOR_SELECTOR);
+    return findFirstVisible(editor, GHOST_SAVE_SELECTOR);
+  }
+
+  return null;
+}
+
+/**
+ * 编辑框按键处理：纯 Enter 确认，Shift+Enter 放行换行，输入法组合及其他修饰键放行。
+ */
+export function handleEditorEnterKeydown(e) {
+  if (!e || e.key !== 'Enter') return false;
+  if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return false;
+  if (e.isComposing || e.keyCode === 229) return false;
+
+  const confirmBtn = findEditorConfirmButton(e.target);
+  if (!confirmBtn) return false;
+
+  e.preventDefault?.();
+  e.stopPropagation?.();
+  e.stopImmediatePropagation?.();
+  confirmBtn.click?.();
+  return true;
+}
+
 export default {
   id: 'quote-format',
-  name: '引号格式',
-  description: '不再将 « » 与 『 』 高亮为引号；将魔棒菜单中的「重新生成」固定在末尾。',
+  name: '自定义优化',
+  description:
+    '不再将 « » 与 『 』 高亮为引号；将魔棒菜单中的「重新生成」固定在末尾；编辑框按 Enter 确认、Shift+Enter 换行。',
   defaultSettings: {
     enabled: true,
   },
 
-  enable({ st }) {
+  enable({ st, onCleanup }) {
     installHooks(st);
     moveRegenerate();
     refreshDisplayed(st);
+    document.addEventListener('keydown', handleEditorEnterKeydown, true);
+    onCleanup(() => {
+      document.removeEventListener('keydown', handleEditorEnterKeydown, true);
+    });
   },
 
   disable({ st }) {
