@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 
 import {
   BRANCH_TAIL_KEY,
+  PREFIX_HIDDEN_KEY,
   deleteChatMessage,
+  duplicateMessageAsNewSwipe,
   retryMessageAsNewSwipe,
   triggerAutoSendAfterUserSwipe,
+  unhideCurrentBranchMessages,
 } from '../modules/global-swipe/actions.js';
+import { enhanceUnhideSlashCommand } from '../modules/global-swipe/index.js';
 
 function createMockModCtx({
   bgService = null,
@@ -296,12 +300,12 @@ test('retryMessageAsNewSwipe：末层 AI 未启用后台生成且处于非末条
   }
 });
 
-test('deleteChatMessage：调用原生 deleteMessage 删除本层并遵循 confirm_message_delete 设置', async () => {
+test('deleteChatMessage：单条 Swipe 时退化调用原生 deleteMessage 删除本层并遵循 confirm_message_delete 设置', async () => {
   const deleted = [];
   const modCtx = {
     st: {
       getContext: () => ({
-        chat: [{ mes: 'a' }, { mes: 'b' }],
+        chat: [{ mes: 'a' }, { mes: 'b', swipes: ['b'], swipe_id: 0 }],
         powerUserSettings: { confirm_message_delete: true },
         deleteMessage: async (id, swipeIdx, askConfirm) => {
           deleted.push({ id, swipeIdx, askConfirm });
@@ -314,4 +318,364 @@ test('deleteChatMessage：调用原生 deleteMessage 删除本层并遵循 confi
 
   assert.equal(ok, true);
   assert.deepEqual(deleted, [{ id: 1, swipeIdx: undefined, askConfirm: true }]);
+});
+
+test('deleteChatMessage：多条 Swipe 时仅删除当前 Swipe（含依赖分支切换）而不删除整层', async () => {
+  const env = installMinimalDomMocks();
+  try {
+    let nativeDeleteCalls = 0;
+    let saveCalls = 0;
+    const deletedEvents = [];
+    const aiMsg = {
+      name: 'Alice',
+      is_user: false,
+      is_system: false,
+      mes: '回复 B',
+      swipe_id: 1,
+      swipes: ['回复 A', '回复 B'],
+      swipe_info: [
+        {
+          extra: { tag: 'a' },
+          [BRANCH_TAIL_KEY]: [{ name: 'User', is_user: true, is_system: false, mes: '分支 A 后续', extra: {} }],
+        },
+        { extra: { tag: 'b' } },
+      ],
+      extra: { tag: 'b' },
+    };
+    const chat = [
+      { name: 'User', is_user: true, is_system: false, mes: '你好', extra: {} },
+      aiMsg,
+      { name: 'User', is_user: true, is_system: false, mes: '分支 B 后续', extra: {} },
+    ];
+
+    const stCtx = {
+      chat,
+      chatMetadata: { tainted: false },
+      powerUserSettings: { confirm_message_delete: false },
+      eventTypes: {
+        MESSAGE_SWIPED: 'MESSAGE_SWIPED',
+        MESSAGE_SWIPE_DELETED: 'MESSAGE_SWIPE_DELETED',
+      },
+      eventSource: {
+        emit: async (ev, payload) => {
+          if (ev === 'MESSAGE_SWIPE_DELETED') deletedEvents.push(payload);
+        },
+      },
+      updateMessageBlock: () => {},
+      deleteMessage: async () => {
+        nativeDeleteCalls++;
+      },
+      saveChat: async () => {
+        saveCalls++;
+      },
+    };
+
+    const modCtx = {
+      settings: { branchMode: 'dependency' },
+      bus: { emit: () => {} },
+      st: {
+        getContext: () => stCtx,
+        computeCurrentChatKey: () => 'char:alice:chat1',
+        loadNativeModules: async () => ({ redisplayChat: async () => {} }),
+        refreshSwipeUI: () => {},
+        isNativeBusy: () => false,
+        ensureMessageSwipesInitialized: () => {},
+      },
+      getService: () => null,
+    };
+
+    const ok = await deleteChatMessage(modCtx, 1);
+
+    assert.equal(ok, true);
+    assert.equal(nativeDeleteCalls, 0);
+    assert.equal(aiMsg.swipes.length, 1);
+    assert.deepEqual(aiMsg.swipes, ['回复 A']);
+    assert.equal(aiMsg.swipe_id, 0);
+    assert.equal(aiMsg.mes, '回复 A');
+    assert.deepEqual(
+      chat.map(m => m.mes),
+      ['你好', '回复 A', '分支 A 后续'],
+    );
+    assert.equal(stCtx.chatMetadata.tainted, true);
+    assert.equal(deletedEvents.length, 1);
+    assert.deepEqual(deletedEvents[0], { messageId: 1, swipeId: 1, newSwipeId: 0 });
+    assert.ok(saveCalls >= 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test('deleteChatMessage：多条 Swipe 且开启删除确认时，用户取消则不删除', async () => {
+  const env = installMinimalDomMocks();
+  try {
+    let popupCalls = 0;
+    const msg = {
+      is_user: true,
+      is_system: false,
+      mes: 'U1',
+      swipe_id: 0,
+      swipes: ['U1', 'U2'],
+      swipe_info: [{ extra: {} }, { extra: {} }],
+      extra: {},
+    };
+    const modCtx = {
+      settings: { branchMode: 'dependency' },
+      bus: { emit: () => {} },
+      st: {
+        getContext: () => ({
+          chat: [msg],
+          powerUserSettings: { confirm_message_delete: true },
+          POPUP_TYPE: { CONFIRM: 'confirm' },
+          POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0 },
+          callGenericPopup: async () => {
+            popupCalls++;
+            return 0;
+          },
+        }),
+      },
+    };
+
+    const ok = await deleteChatMessage(modCtx, 0);
+
+    assert.equal(ok, false);
+    assert.equal(popupCalls, 1);
+    assert.equal(msg.swipes.length, 2);
+  } finally {
+    env.restore();
+  }
+});
+
+test('duplicateMessageAsNewSwipe：用户与 AI 消息均可复制为新 Swipe、收起原分支且不自动触发生成', async () => {
+  const env = installMinimalDomMocks();
+  try {
+    let bgCalls = 0;
+    let nativeGenCalls = 0;
+    let saveCalls = 0;
+
+    const userMsg = {
+      is_user: true,
+      is_system: false,
+      mes: '用户原句',
+      send_date: '2026-01-01 10:00',
+      extra: { k: 'u' },
+    };
+    const aiMsg = {
+      is_user: false,
+      is_system: false,
+      mes: 'AI 原回复',
+      send_date: '2026-01-01 10:01',
+      gen_started: '2026-01-01T10:00:50.000Z',
+      gen_finished: '2026-01-01T10:01:00.000Z',
+      extra: { k: 'a' },
+    };
+    const chat = [userMsg, aiMsg];
+
+    const stCtx = {
+      chat,
+      chatMetadata: { tainted: false },
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: { emit: async () => {} },
+      humanizedDateTime: () => '2026-01-01 10:10',
+      generate: () => {
+        nativeGenCalls++;
+      },
+      saveChat: async () => {
+        saveCalls++;
+      },
+    };
+
+    const modCtx = {
+      settings: { branchMode: 'dependency' },
+      bus: { emit: () => {} },
+      st: {
+        getContext: () => stCtx,
+        computeCurrentChatKey: () => 'char:test:chat1',
+        loadNativeModules: async () => ({ redisplayChat: async () => {} }),
+        refreshSwipeUI: () => {},
+        isSingleCharChatReady: () => true,
+        isNativeBusy: () => false,
+        ensureMessageSwipesInitialized: msg => {
+          if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
+            msg.swipes = [msg.mes ?? ''];
+            msg.swipe_id = 0;
+          }
+          if (!Array.isArray(msg.swipe_info)) {
+            msg.swipe_info = [
+              {
+                send_date: msg.send_date,
+                gen_started: msg.gen_started,
+                gen_finished: msg.gen_finished,
+                extra: structuredClone(msg.extra || {}),
+              },
+            ];
+          }
+        },
+      },
+      getService: id => {
+        if (id !== 'background-generate') return null;
+        return {
+          isPreppingPrompt: () => false,
+          submitSend: async () => {
+            bgCalls++;
+            return { taskId: 'unexpected' };
+          },
+          submitSwipe: async () => {
+            bgCalls++;
+            return 'unexpected';
+          },
+        };
+      },
+    };
+
+    // 1. 复制 AI 消息为新 Swipe
+    const okAi = await duplicateMessageAsNewSwipe(modCtx, 1);
+    assert.equal(okAi, true);
+    assert.equal(aiMsg.swipes.length, 2);
+    assert.equal(aiMsg.swipe_id, 1);
+    assert.deepEqual(aiMsg.swipes, ['AI 原回复', 'AI 原回复']);
+    assert.equal(aiMsg.gen_started, undefined);
+    assert.equal(aiMsg.swipe_info[0].gen_started, '2026-01-01T10:00:50.000Z');
+    assert.equal(bgCalls, 0);
+    assert.equal(nativeGenCalls, 0);
+
+    // 2. 复制用户消息为新 Swipe（依赖分支模式下自动收起后面的 AI 楼层）
+    const okUser = await duplicateMessageAsNewSwipe(modCtx, 0);
+    assert.equal(okUser, true);
+    assert.equal(chat.length, 1);
+    assert.equal(userMsg.swipes.length, 2);
+    assert.equal(userMsg.swipe_id, 1);
+    assert.deepEqual(userMsg.swipes, ['用户原句', '用户原句']);
+    assert.equal(userMsg.swipe_info[0][BRANCH_TAIL_KEY].length, 1);
+    assert.equal(userMsg.swipe_info[0][BRANCH_TAIL_KEY][0].mes, 'AI 原回复');
+    assert.equal(bgCalls, 0);
+    assert.equal(nativeGenCalls, 0);
+    assert.equal(saveCalls, 2);
+  } finally {
+    env.restore();
+  }
+});
+
+test('unhideCurrentBranchMessages & enhanceUnhideSlashCommand：/unhide all 仅取消隐藏当前分支楼层，不影响其他 Swipe 分支与 isSmallSys', async () => {
+  const env = installMinimalDomMocks();
+  try {
+    let saveCalls = 0;
+    let origCallbackCalls = [];
+    let afterUnhideCalls = 0;
+
+    const otherSwipeTailMsg = {
+      name: 'Alice',
+      is_user: false,
+      is_system: true,
+      mes: '其他 Swipe 分支里的隐藏楼层',
+      extra: {},
+    };
+    const chat = [
+      { name: 'System', is_user: false, is_system: true, mes: '小系统提示', extra: { isSmallSys: true } },
+      { name: 'User', is_user: true, is_system: true, mes: '隐藏的用户消息', extra: {} },
+      {
+        name: 'Alice',
+        is_user: false,
+        is_system: true,
+        mes: '隐藏的 AI 消息',
+        swipe_id: 0,
+        swipes: ['隐藏的 AI 消息', '另一分支 AI'],
+        swipe_info: [
+          { extra: {} },
+          {
+            extra: {},
+            [PREFIX_HIDDEN_KEY]: [1],
+            [BRANCH_TAIL_KEY]: [otherSwipeTailMsg],
+          },
+        ],
+        extra: {},
+      },
+      { name: 'User', is_user: true, is_system: false, mes: '可见消息', extra: {} },
+    ];
+
+    const origEnumProvider = () => [{ value: '0', description: 'msg 0' }];
+    const unhideCmd = {
+      name: 'unhide',
+      callback: async (args, value) => {
+        origCallbackCalls.push({ args, value });
+        return 'orig';
+      },
+      unnamedArgumentList: [
+        {
+          description: 'message index or range',
+          typeList: ['number', 'range'],
+          enumProvider: origEnumProvider,
+        },
+      ],
+    };
+
+    const stCtx = {
+      chat,
+      SlashCommandParser: { commands: { unhide: unhideCmd } },
+      ARGUMENT_TYPE: { SUBCOMMAND: 'subcommand' },
+      SlashCommandEnumValue: class {
+        constructor(value, description, type, typeIcon) {
+          this.value = value;
+          this.description = description;
+          this.type = type;
+          this.typeIcon = typeIcon;
+        }
+      },
+      saveChat: async () => {
+        saveCalls++;
+      },
+    };
+
+    const modCtx = {
+      st: {
+        getContext: () => stCtx,
+        computeCurrentChatKey: () => 'char:alice:chat1',
+        refreshSwipeUI: () => {},
+      },
+      getService: () => null,
+    };
+
+    const cleanup = enhanceUnhideSlashCommand(modCtx, {
+      onAfterUnhide: () => {
+        afterUnhideCalls++;
+      },
+    });
+
+    // 1. 校验自动补全包含 all
+    const enums = unhideCmd.unnamedArgumentList[0].enumProvider();
+    assert.equal(enums[0].value, 'all');
+    assert.equal(enums[1].value, '0');
+    assert.equal(unhideCmd.unnamedArgumentList[0].typeList.includes('subcommand'), true);
+
+    // 2. 非 all 参数透传原回调
+    const passthrough = await unhideCmd.callback({ name: '' }, '1-2');
+    assert.equal(passthrough, 'orig');
+    assert.deepEqual(origCallbackCalls, [{ args: { name: '' }, value: '1-2' }]);
+
+    // 3. /unhide all 仅取消隐藏当前分支的非 isSmallSys 楼层
+    const res = await unhideCmd.callback({}, 'all');
+    assert.equal(res, '');
+    assert.equal(chat[0].is_system, true); // isSmallSys 保持不变
+    assert.equal(chat[1].is_system, false);
+    assert.equal(chat[2].is_system, false);
+    assert.equal(chat[3].is_system, false);
+    // 其他 Swipe 分支的隐藏状态与子树完好无损
+    assert.deepEqual(chat[2].swipe_info[1][PREFIX_HIDDEN_KEY], [1]);
+    assert.equal(chat[2].swipe_info[1][BRANCH_TAIL_KEY][0].is_system, true);
+    assert.equal(saveCalls, 1);
+    assert.equal(afterUnhideCalls, 1);
+
+    // 4. 再次调用 /unhide all 无变更时不重复保存
+    const changedAgain = await unhideCurrentBranchMessages(modCtx);
+    assert.equal(changedAgain, 0);
+    assert.equal(saveCalls, 1);
+
+    // 5. 卸载清理后无痕还原原始命令
+    cleanup();
+    assert.equal(unhideCmd.unnamedArgumentList[0].enumProvider, origEnumProvider);
+    assert.deepEqual(unhideCmd.unnamedArgumentList[0].typeList, ['number', 'range']);
+    const afterCleanup = await unhideCmd.callback({}, 'all');
+    assert.equal(afterCleanup, 'orig');
+  } finally {
+    env.restore();
+  }
 });

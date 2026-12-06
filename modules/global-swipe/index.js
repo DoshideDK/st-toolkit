@@ -11,6 +11,7 @@ import { CSS_PREFIX } from '../../core/meta.js';
 import { savePrefixGhostsSnapshot, savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
 import {
   deleteChatMessage,
+  duplicateMessageAsNewSwipe,
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
@@ -21,6 +22,7 @@ import {
   saveEditedMessageAsNewSwipe,
   scrollToMessage,
   switchHistoricalSwipe,
+  unhideCurrentBranchMessages,
 } from './actions.js';
 import {
   cleanupAllUI,
@@ -262,8 +264,16 @@ function bindHistoricalSwipeClicks(modCtx) {
       $(mesEl).find('.mes_edit').first().trigger('click');
     } else if (action === 'copy') {
       $(mesEl).find('.mes_copy').first().trigger('pointerup');
+    } else if (action === 'duplicate-swipe') {
+      duplicateMessageAsNewSwipe(modCtx, mesId, {
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
     } else if (action === 'delete') {
-      deleteChatMessage(modCtx, mesId);
+      deleteChatMessage(modCtx, mesId, {
+        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+      });
     } else if (action === 'retry') {
       retryMessageAsNewSwipe(modCtx, mesId, {
         onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
@@ -486,6 +496,77 @@ function bindTouchSwipe(modCtx) {
   };
 }
 
+/**
+ * 为原生 /unhide 斜杠命令扩展 `all` 子命令：
+ * 仅取消隐藏当前可见 Swipe 分支中的所有隐藏楼层，不影响其他 Swipe 分支或其他聊天记录。
+ * 禁用模块时无痕还原原始 /unhide 命令定义。
+ */
+export function enhanceUnhideSlashCommand(modCtx, { onAfterUnhide } = {}) {
+  const stCtx = modCtx?.st?.getContext?.();
+  const parser = stCtx?.SlashCommandParser;
+  const unhideCmd = parser?.commands?.unhide;
+  if (!unhideCmd || typeof unhideCmd.callback !== 'function') {
+    return () => {};
+  }
+
+  const origCallback = unhideCmd.callback;
+  const firstArg = Array.isArray(unhideCmd.unnamedArgumentList) ? unhideCmd.unnamedArgumentList[0] : null;
+  const origTypeList = firstArg && Array.isArray(firstArg.typeList) ? [...firstArg.typeList] : null;
+  const origEnumProvider = firstArg ? firstArg.enumProvider : null;
+  const origDescription = firstArg ? firstArg.description : null;
+
+  const EnumValueCtor = stCtx?.SlashCommandEnumValue;
+  const subcommandType = stCtx?.ARGUMENT_TYPE?.SUBCOMMAND || 'subcommand';
+
+  if (firstArg) {
+    if (Array.isArray(firstArg.typeList) && !firstArg.typeList.includes(subcommandType)) {
+      firstArg.typeList = [...firstArg.typeList, subcommandType];
+    }
+    firstArg.enumProvider = (executor, scope) => {
+      const baseList = typeof origEnumProvider === 'function' ? origEnumProvider(executor, scope) || [] : [];
+      const hasAll = baseList.some(item => (typeof item === 'string' ? item : item?.value) === 'all');
+      if (hasAll) return baseList;
+      const allItem =
+        typeof EnumValueCtor === 'function'
+          ? new EnumValueCtor('all', '取消隐藏当前 Swipe 分支的所有楼层', 'enum', '◊')
+          : { value: 'all', description: '取消隐藏当前 Swipe 分支的所有楼层', type: 'enum', typeIcon: '◊' };
+      return [allItem, ...baseList];
+    };
+    if (typeof origDescription === 'string' && !origDescription.includes('all')) {
+      firstArg.description = `${origDescription} (or "all" to unhide all messages in current swipe branch)`;
+    }
+  }
+
+  const wrappedCallback = async (args, value) => {
+    if (String(value ?? '').trim().toLowerCase() === 'all') {
+      const nameFilter = String(args?.name ?? '').trim();
+      const changed = await unhideCurrentBranchMessages(modCtx, { nameFilter });
+      if (changed > 0) {
+        onAfterUnhide?.();
+      }
+      return '';
+    }
+    return origCallback(args, value);
+  };
+
+  unhideCmd.callback = wrappedCallback;
+
+  return () => {
+    if (unhideCmd.callback === wrappedCallback) {
+      unhideCmd.callback = origCallback;
+    }
+    if (firstArg) {
+      if (origTypeList !== null) {
+        firstArg.typeList = origTypeList;
+      }
+      firstArg.enumProvider = origEnumProvider;
+      if (origDescription !== null) {
+        firstArg.description = origDescription;
+      }
+    }
+  };
+}
+
 const service = {
   revealBranchPath: (steps, opts = {}) => {
     if (!activeCtx) return Promise.resolve(false);
@@ -586,6 +667,11 @@ export default {
     ctx.onCleanup(bindHoverKeyboardSwipe(ctx));
     ctx.onCleanup(bindTouchSwipe(ctx));
     ctx.onCleanup(observeHistoricalSwipePicker(ctx));
+    ctx.onCleanup(
+      enhanceUnhideSlashCommand(ctx, {
+        onAfterUnhide: () => scheduleRefreshAll(ctx),
+      }),
+    );
 
     // 监听楼层 is_system 属性变化（如点小眼睛隐藏/取消隐藏、/hide、/unhide），即时刷新 Swipe 控件
     const chatEl = document.getElementById('chat');
