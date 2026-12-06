@@ -85,6 +85,7 @@ export function createBranchExplorerUI(ctx) {
     currentMatchIdx: 0,
     totalPreviewMatches: 0,
     mobilePreviewOpen: false,
+    moreMenuOpen: false,
     confirmModal: null, // { type: 'delete' | 'detach', entry, impact, busy, ... }
   };
 
@@ -393,19 +394,34 @@ export function createBranchExplorerUI(ctx) {
       }
     });
 
+    // 点击弹窗空白或非菜单区域时自动收起「更多操作」浮层
+    modalEl.addEventListener('click', e => {
+      if (state.moreMenuOpen && !e.target.closest(`.${CLS}-more-wrap`)) {
+        setMoreMenuOpen(false);
+      }
+    });
+
     // 右侧预览区事件委托
     refs.previewPane.addEventListener('click', e => {
       const target = e.target.closest('[data-preview-action]');
       if (!target) return;
       const action = target.getAttribute('data-preview-action');
 
+      if (action === 'toggleMoreMenu') {
+        e.stopPropagation();
+        setMoreMenuOpen(!state.moreMenuOpen);
+        return;
+      }
+
       if (action === 'mobileBack') {
+        setMoreMenuOpen(false);
         state.mobilePreviewOpen = false;
         modalEl.classList.remove('is-mobile-preview');
         return;
       }
 
       if (action === 'selectEntry') {
+        setMoreMenuOpen(false);
         const entryId = target.getAttribute('data-entry-id');
         if (entryId) {
           selectEntry(entryId, { openMobilePreview: true, scrollNav: true });
@@ -424,24 +440,28 @@ export function createBranchExplorerUI(ctx) {
       }
 
       if (action === 'copyText') {
+        setMoreMenuOpen(false);
         const entry = treeData?.entryById.get(state.selectedId);
         if (entry) copyToClipboard(entry.text);
         return;
       }
 
       if (action === 'jumpToBranch') {
+        setMoreMenuOpen(false);
         const entry = treeData?.entryById.get(state.selectedId);
         if (entry) jumpToEntry(entry);
         return;
       }
 
       if (action === 'openDetachConfirm') {
+        setMoreMenuOpen(false);
         const entry = treeData?.entryById.get(state.selectedId);
         if (entry) openConfirmDialog('detach', entry);
         return;
       }
 
       if (action === 'openDeleteConfirm') {
+        setMoreMenuOpen(false);
         const entry = treeData?.entryById.get(state.selectedId);
         if (entry) openConfirmDialog('delete', entry);
       }
@@ -483,6 +503,17 @@ export function createBranchExplorerUI(ctx) {
     });
   }
 
+  function setMoreMenuOpen(open) {
+    state.moreMenuOpen = Boolean(open);
+    const wrap = refs.previewPane?.querySelector(`.${CLS}-more-wrap`);
+    if (!wrap) return;
+    wrap.classList.toggle('is-open', state.moreMenuOpen);
+    const trigger = wrap.querySelector('[data-preview-action="toggleMoreMenu"]');
+    if (trigger) trigger.setAttribute('aria-expanded', String(state.moreMenuOpen));
+    const menu = wrap.querySelector(`.${CLS}-more-menu`);
+    if (menu) menu.hidden = !state.moreMenuOpen;
+  }
+
   function onGlobalKeyDown(e) {
     if (!isOpen) return;
     if (e.key === 'Escape') {
@@ -490,6 +521,10 @@ export function createBranchExplorerUI(ctx) {
       e.stopPropagation();
       if (state.confirmModal) {
         if (!state.confirmModal.busy) closeConfirmDialog();
+        return;
+      }
+      if (state.moreMenuOpen) {
+        setMoreMenuOpen(false);
         return;
       }
       if (state.mobilePreviewOpen && window.innerWidth <= 820) {
@@ -978,6 +1013,7 @@ export function createBranchExplorerUI(ctx) {
   }
 
   function renderPreview() {
+    state.moreMenuOpen = false;
     const entry = state.selectedId ? treeData?.entryById.get(state.selectedId) : null;
     if (!entry) {
       refs.previewPane.innerHTML = `
@@ -1122,25 +1158,42 @@ export function createBranchExplorerUI(ctx) {
 
       <div class="${CLS}-preview-footer">
         <div class="${CLS}-footer-left">
-          ${matchNavHtml}
-          <div class="${CLS}-danger-group" aria-label="敏感操作">
+          <div class="${CLS}-more-wrap">
             <button
               type="button"
-              class="${CLS}-btn is-warn"
-              data-preview-action="openDetachConfirm"
-              title="将此节点作为新聊天的开场白并迁移其完整分支树，然后原地删除（需二次确认）"
+              class="${CLS}-more-trigger"
+              data-preview-action="toggleMoreMenu"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              title="更多节点操作"
             >
-              <i class="fa-solid fa-code-fork"></i><span>独立为分支</span>
+              <i class="fa-solid fa-ellipsis"></i>
             </button>
-            <button
-              type="button"
-              class="${CLS}-btn is-danger"
-              data-preview-action="openDeleteConfirm"
-              title="删除此节点（可选择是否递归删除后续分支，需二次确认）"
-            >
-              <i class="fa-regular fa-trash-can"></i><span>删除</span>
-            </button>
+            <div class="${CLS}-more-menu" role="menu" hidden>
+              <div class="${CLS}-more-menu-title">节点管理</div>
+              <button
+                type="button"
+                class="${CLS}-more-item is-warn-item"
+                role="menuitem"
+                data-preview-action="openDetachConfirm"
+                title="将此节点作为新聊天的开场白并迁移其完整分支树，然后原地删除（需二次确认）"
+              >
+                <i class="fa-solid fa-code-fork"></i>
+                <span>独立为新聊天…</span>
+              </button>
+              <button
+                type="button"
+                class="${CLS}-more-item is-danger-item"
+                role="menuitem"
+                data-preview-action="openDeleteConfirm"
+                title="删除此节点（可选择是否递归删除后续分支，需二次确认）"
+              >
+                <i class="fa-regular fa-trash-can"></i>
+                <span>删除节点…</span>
+              </button>
+            </div>
           </div>
+          ${matchNavHtml}
         </div>
         <div class="${CLS}-footer-actions">
           <button type="button" class="${CLS}-btn" data-preview-action="copyText">
