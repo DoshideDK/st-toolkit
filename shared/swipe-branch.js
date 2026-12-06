@@ -18,6 +18,9 @@ export const PREFIX_GHOSTS_KEY = `${CSS_PREFIX}_prefix_ghosts`;
 /** 存于 msg.swipe_info[swipeId] 上，标记正在执行的后台生成任务 ID（落盘完成后清除） */
 export const TASK_TRACK_KEY = `${CSS_PREFIX}_bg_task_id`;
 
+/** 存于 msg.swipe_info[swipeId] 上，永久标识生成该 Swipe 的后台任务 ID（落盘后保留，使每条 Swipe 作为独立单位可精确追踪） */
+export const SWIPE_ORIGIN_KEY = `${CSS_PREFIX}_bg_origin_id`;
+
 const GHOST_EXT_KEY = 'compress_cache';
 
 /**
@@ -204,10 +207,11 @@ function findPathInBranchArray(messages, matcher, baseMesId, prefixSteps) {
   return null;
 }
 
-function matchSwipeInfo(info, { taskId, startedIso, finishedIso }) {
+function matchSwipeInfo(info, { taskId, startedIso, finishedIso, includeOrigin = true }) {
   if (!info) return false;
-  if (taskId && info[TASK_TRACK_KEY] === taskId) {
-    return true;
+  if (taskId) {
+    if (info[TASK_TRACK_KEY] === taskId) return true;
+    if (includeOrigin && info[SWIPE_ORIGIN_KEY] === taskId) return true;
   }
   if (!taskId && startedIso && info.gen_started === startedIso) {
     if (!finishedIso || !info.gen_finished || info.gen_finished === finishedIso) {
@@ -219,10 +223,11 @@ function matchSwipeInfo(info, { taskId, startedIso, finishedIso }) {
 
 /**
  * 在整棵聊天消息树（含当前可见 chat[] 与所有隐藏分支）中查找目标任务对应的完整分支切换路径。
- * 优先按 taskId（进行中任务）匹配；若已落盘清除，则回退按 startedIso（gen_started）+ finishedIso 匹配。
+ * 优先按 taskId（进行中 TASK_TRACK_KEY 或落盘后永久保留的 SWIPE_ORIGIN_KEY）匹配；
+ * 仅对旧历史记录回退按 startedIso（gen_started）+ finishedIso 匹配。
  *
  * @param {Array<object>} chatArray 顶层可见消息数组
- * @param {{ taskId?: string, startedIso?: string, finishedIso?: string }} matcher
+ * @param {{ taskId?: string, startedIso?: string, finishedIso?: string, includeOrigin?: boolean }} matcher
  * @returns {{
  *   msg: object,
  *   swipeIndex: number,
@@ -232,7 +237,7 @@ function matchSwipeInfo(info, { taskId, startedIso, finishedIso }) {
  *   steps: Array<{ mesId: number, swipeIndex: number }>,
  * } | null}
  */
-export function findTaskPath(chatArray, { taskId = '', startedIso = '', finishedIso = '' } = {}) {
+export function findTaskPath(chatArray, { taskId = '', startedIso = '', finishedIso = '', includeOrigin = true } = {}) {
   if (!Array.isArray(chatArray)) return null;
 
   const trySearch = matcher => {
@@ -271,7 +276,7 @@ export function findTaskPath(chatArray, { taskId = '', startedIso = '', finished
   };
 
   if (taskId) {
-    const byId = trySearch({ taskId });
+    const byId = trySearch({ taskId, includeOrigin });
     if (byId) return byId;
   }
   if (startedIso) {
@@ -287,14 +292,14 @@ export function findTaskPath(chatArray, { taskId = '', startedIso = '', finished
 }
 
 /**
- * 在整棵聊天消息树（含当前可见 chat[] 与所有隐藏分支）中按 taskId 精准定位目标消息与 swipe 槽位。
+ * 在整棵聊天消息树（含当前可见 chat[] 与所有隐藏分支）中按进行中的 taskId（TASK_TRACK_KEY）精准定位目标消息与 swipe 槽位。
  * @param {Array<object>} chatArray 顶层可见消息数组
  * @param {string} taskId 后台任务 ID
  * @returns {{ msg: object, swipeIndex: number, isLive: boolean, mesId: number } | null}
  */
 export function findMessageByTaskId(chatArray, taskId) {
   if (!taskId) return null;
-  return findTaskPath(chatArray, { taskId });
+  return findTaskPath(chatArray, { taskId, includeOrigin: false });
 }
 
 /**

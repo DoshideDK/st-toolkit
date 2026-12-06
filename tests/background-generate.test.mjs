@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BRANCH_TAIL_KEY, TASK_TRACK_KEY } from '../shared/swipe-branch.js';
+import { BRANCH_TAIL_KEY, SWIPE_ORIGIN_KEY, TASK_TRACK_KEY } from '../shared/swipe-branch.js';
 import {
   clearRecentTasks,
   enqueueWrite,
@@ -206,6 +206,7 @@ test('writeTaskResultToMessage：流式更新、非激活 Swipe 隔离与最终�
   assert.equal(msg.swipe_info[1].extra.reasoning_duration, 1500);
   assert.equal(msg.swipe_info[1].extra.reasoning_signature, 'sig_123');
   assert.equal(TASK_TRACK_KEY in msg.swipe_info[1], false);
+  assert.equal(msg.swipe_info[1][SWIPE_ORIGIN_KEY], 'task_bg_1');
   assert.equal(msg.mes, '当前激活内容');
 
   // 3. 激活槽位最终落盘为空文本且无思考时，清除残留 reasoning
@@ -366,4 +367,101 @@ test('normalizeMaxRecent 与 normalizeCapsuleExtra：非法输入与上下界夹
     activeLimit: 1,
     recentLimit: 50,
   });
+});
+
+test('markRecentReadForChat：以单条 Swipe 为独立单位，读某 Swipe 不连带误清同层/跨层/未命中/切走时的其他 Swipe 未读', async () => {
+  recentTasks.length = 0;
+  const prevSettings = runtime.settings;
+  runtime.settings = { persistRecent: false, maxRecent: 20 };
+
+  const chatKey = 'char:alice.png:chat1';
+  const chat = [
+    {
+      name: 'Alice',
+      is_user: false,
+      mes: 'F0-S0',
+      swipe_id: 0,
+      swipes: ['F0-S0', 'F0-S1'],
+      // 模拟已完成落盘（TASK_TRACK_KEY 已清除且时间戳缺失/被覆盖），仅凭永久 SWIPE_ORIGIN_KEY 精确识别
+      swipe_info: [
+        { [SWIPE_ORIGIN_KEY]: 't_f0_s0' },
+        { [SWIPE_ORIGIN_KEY]: 't_f0_s1' },
+      ],
+    },
+    {
+      name: 'Alice',
+      is_user: false,
+      mes: 'F1-S0',
+      swipe_id: 0,
+      swipes: ['F1-S0', 'F1-S1'],
+      swipe_info: [
+        { [SWIPE_ORIGIN_KEY]: 't_f1_s0' },
+        { [SWIPE_ORIGIN_KEY]: 't_f1_s1' },
+      ],
+    },
+  ];
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat1' }],
+    chatId: 'chat1',
+    chat,
+    saveSettingsDebounced: () => {},
+  };
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      for (const [id, mesId, swipeIndex] of [
+        ['t_f0_s0', 0, 0],
+        ['t_f0_s1', 0, 1],
+        ['t_f1_s0', 1, 0],
+        ['t_f1_s1', 1, 1],
+        ['t_unmatched', 9, 0],
+      ]) {
+        recordRecentTask(
+          { id, mode: 'swipe', chatKey, avatarUrl: 'alice.png', chName: 'Alice', fileName: 'chat1', targetMesId: mesId, swipeIndex, startedAt: Date.now(), text: id },
+          'done',
+          '',
+          { wasVisible: false },
+        );
+      }
+
+      const isUnread = id => recentTasks.find(r => r.id === id)?.unread;
+
+      // 1. 仅切换第 0 层（mesId: 0）时，只标第 0 层当前激活的 S0 已读；同层 S1、第 1 层 S0/S1、未命中项均保持未读
+      markRecentReadForChat(chatKey, { mesId: 0 });
+      assert.equal(isUnread('t_f0_s0'), false);
+      assert.equal(isUnread('t_f0_s1'), true);
+      assert.equal(isUnread('t_f1_s0'), true);
+      assert.equal(isUnread('t_f1_s1'), true);
+      assert.equal(isUnread('t_unmatched'), true);
+
+      // 2. 全量刷新当前聊天时，仅当前各层激活 Swipe（F1-S0）已读；同层非激活（F0-S1、F1-S1）与未命中项绝不被误清
+      markRecentReadForChat(chatKey);
+      assert.equal(isUnread('t_f1_s0'), false);
+      assert.equal(isUnread('t_f0_s1'), true);
+      assert.equal(isUnread('t_f1_s1'), true);
+      assert.equal(isUnread('t_unmatched'), true);
+
+      // 3. 切到第 0 层 S1 后，再触发 mesId: 0，仅 F0-S1 变已读，F1-S1 仍未读
+      chat[0].swipe_id = 1;
+      markRecentReadForChat(chatKey, { mesId: 0 });
+      assert.equal(isUnread('t_f0_s1'), false);
+      assert.equal(isUnread('t_f1_s1'), true);
+
+      // 4. chat 为空或当前不在目标聊天时，绝不误清任何未读
+      stCtx.chat = [];
+      markRecentReadForChat(chatKey);
+      assert.equal(isUnread('t_f1_s1'), true);
+      assert.equal(isUnread('t_unmatched'), true);
+
+      stCtx.chatId = 'other_chat';
+      markRecentReadForChat(chatKey);
+      assert.equal(isUnread('t_f1_s1'), true);
+      assert.equal(isUnread('t_unmatched'), true);
+    });
+  } finally {
+    clearRecentTasks();
+    runtime.settings = prevSettings;
+  }
 });

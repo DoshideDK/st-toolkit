@@ -4,6 +4,7 @@ import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import {
   PREFIX_GHOSTS_KEY,
   PREFIX_HIDDEN_KEY,
+  SWIPE_ORIGIN_KEY,
   TASK_TRACK_KEY,
   clearTaskTrack,
   findMessageByTaskId,
@@ -241,6 +242,7 @@ export async function startBackgroundTask({
       gen_started: genStarted,
       gen_finished: null,
       [TASK_TRACK_KEY]: generationId,
+      [SWIPE_ORIGIN_KEY]: generationId,
       extra: structuredClone(freshExtra),
     };
     msg.swipe_id = curSwipeId;
@@ -277,6 +279,7 @@ export async function startBackgroundTask({
       gen_started: genStarted,
       gen_finished: null,
       [TASK_TRACK_KEY]: generationId,
+      [SWIPE_ORIGIN_KEY]: generationId,
       extra: {
         api: ctx.mainApi,
         model: ctx.getChatCompletionModel?.() || '',

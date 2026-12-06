@@ -229,7 +229,7 @@ export default {
     onCleanup(mountUI());
     onCleanup(installInterceptors());
 
-    const syncStreamingTasksInCurrentChat = () => {
+    const syncStreamingTasksInCurrentChat = ({ mesId = null } = {}) => {
       const currentKey = st.computeCurrentChatKey();
       const activeHere = getActiveTasksForChat(currentKey);
       for (const task of activeHere) {
@@ -237,7 +237,7 @@ export default {
           applyTaskProgressToLiveChat(task, { isFinal: false });
         }
       }
-      markRecentReadForChat(currentKey);
+      markRecentReadForChat(currentKey, { mesId });
       notifyState(currentKey);
       renderCapsule();
     };
@@ -246,7 +246,14 @@ export default {
     const ev = ctx.eventTypes || {};
 
     if (ev.MESSAGE_SWIPED) {
-      onCleanup(st.on(ev.MESSAGE_SWIPED, () => syncStreamingTasksInCurrentChat()));
+      onCleanup(
+        st.on(ev.MESSAGE_SWIPED, swipedMesId => {
+          const parsedId = Number(swipedMesId);
+          syncStreamingTasksInCurrentChat({
+            mesId: Number.isInteger(parsedId) && parsedId >= 0 ? parsedId : null,
+          });
+        }),
+      );
     }
 
     if (modBus) {

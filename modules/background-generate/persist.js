@@ -5,7 +5,6 @@ import {
   LOG,
   enqueueWrite,
   isPreppingPrompt,
-  markRecentReadForChat,
   markRecentReadForTask,
   runtime,
   tasks,
@@ -114,7 +113,6 @@ export async function jumpToTask(task) {
   }
 
   markRecentReadForTask(task.id);
-  markRecentReadForChat(task.chatKey);
   bus.emit('bg:ui:refresh', { closePanel: true });
 }
 

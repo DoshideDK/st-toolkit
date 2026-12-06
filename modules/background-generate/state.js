@@ -317,25 +317,32 @@ export function markRecentReadForTask(taskId) {
   if (changed) persistRecentTasks();
 }
 
-export function markRecentReadForChat(chatKey) {
+/**
+ * 以单条 Swipe 为独立单位将当前正被展示的未读记录标为已读：
+ * - 必须先确认当前正处于目标 chatKey 且 chat[] 已就绪；
+ * - 必须精确命中目标 Swipe（优先凭永久 SWIPE_ORIGIN_KEY / 活跃 TASK_TRACK_KEY），找不到时绝不误清未读；
+ * - 仅当命中且该 Swipe 位于当前可见分支并正处于激活态（hit.isLive && hit.msg.swipe_id === hit.swipeIndex）时才标为已读；
+ * - 若指定了 mesId（如 MESSAGE_SWIPED 事件），则只检查该楼层当前激活的 Swipe，绝不连带影响其他楼层或其他 Swipe。
+ */
+export function markRecentReadForChat(chatKey, { mesId = null } = {}) {
   if (!chatKey) return;
-  const isCurrent = st.computeCurrentChatKey() === chatKey;
-  const chat = isCurrent ? st.getContext()?.chat : null;
+  if (st.computeCurrentChatKey() !== chatKey) return;
+  const chat = st.getContext()?.chat;
+  if (!Array.isArray(chat) || chat.length === 0) return;
+
+  const filterMesId = Number.isInteger(mesId) && mesId >= 0 ? mesId : null;
   let changed = false;
+
   for (const item of recentTasks) {
     if (item.chatKey !== chatKey || !item.unread) continue;
-    if (!chat) {
-      item.unread = false;
-      changed = true;
-      continue;
-    }
     const hit = findTaskPath(chat, {
       taskId: item.id,
       startedIso: item.startedIso,
       finishedIso: item.finishedIso,
     });
-    // 仅当目标确实位于当前可见楼层且当前正停在该 Swipe 上时标为已读；隐藏分支/其他 Swipe 保持未读以便一键切回
-    if (!hit || (hit.isLive && hit.msg?.swipe_id === hit.swipeIndex)) {
+    if (!hit || !hit.isLive) continue;
+    if (filterMesId !== null && hit.mesId !== filterMesId) continue;
+    if (hit.msg?.swipe_id === hit.swipeIndex) {
       item.unread = false;
       changed = true;
     }

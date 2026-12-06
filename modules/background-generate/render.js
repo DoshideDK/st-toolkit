@@ -1,5 +1,5 @@
 import { st } from '../../core/st-bridge.js';
-import { TASK_TRACK_KEY, clearTaskTrack, findMessageByTaskId } from '../../shared/swipe-branch.js';
+import { SWIPE_ORIGIN_KEY, TASK_TRACK_KEY, clearTaskTrack, findMessageByTaskId } from '../../shared/swipe-branch.js';
 import { LOG } from './state.js';
 
 const STREAM_RENDER_INTERVAL_MS = 60;
@@ -15,6 +15,7 @@ export function buildAiPlaceholder(ctx, ch, startedIso, taskId = null) {
   };
   if (taskId) {
     swipeInfoItem[TASK_TRACK_KEY] = taskId;
+    swipeInfoItem[SWIPE_ORIGIN_KEY] = taskId;
   }
   return {
     name: ch.name,
@@ -57,6 +58,9 @@ export function writeTaskResultToMessage(msg, swipeIndex, task, { isFinal = fals
 
   msg.swipes[swipeIndex] = displayText;
   const swipeInfo = msg.swipe_info[swipeIndex] || (msg.swipe_info[swipeIndex] = {});
+  if (task.id) {
+    swipeInfo[SWIPE_ORIGIN_KEY] = task.id;
+  }
   if (!swipeInfo.gen_started && task.startedIso) {
     swipeInfo.gen_started = task.startedIso;
   }
