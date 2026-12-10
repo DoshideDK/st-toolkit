@@ -1,0 +1,467 @@
+/**
+ * TTS Gateway 播放器（支持流式 WAV 边下边播、Blob 降级、倍速播放与 AbortController 立即打断）。
+ *
+ * 纯原生 ESM + Web Audio API（无 AudioWorklet Blob URL，避免 CSP 限制）。
+ */
+
+const DEFAULT_SAMPLE_RATE = 24000;
+const DEFAULT_NUM_CHANNELS = 1;
+const DEFAULT_BITS_PER_SAMPLE = 16;
+const DEFAULT_AUDIO_FORMAT = 1;
+const MAX_HEADER_PROBE_BYTES = 4096;
+
+function readAscii(bytes, offset, length) {
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += String.fromCharCode(bytes[offset + i]);
+  }
+  return out;
+}
+
+function concatBytes(a, b) {
+  if (!a || a.byteLength === 0) return b;
+  if (!b || b.byteLength === 0) return a;
+  const merged = new Uint8Array(a.byteLength + b.byteLength);
+  merged.set(a, 0);
+  merged.set(b, a.byteLength);
+  return merged;
+}
+
+/**
+ * 解析 RIFF/WAVE 文件头直至 `data` 块起点。未收齐头部时返回 null。
+ * @param {Uint8Array} bytes
+ */
+export function parseWavHeader(bytes) {
+  if (!bytes || bytes.byteLength < 12) return null;
+  if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WAVE') {
+    return null;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  let audioFormat = DEFAULT_AUDIO_FORMAT;
+  let sampleRate = 0;
+  let numChannels = 0;
+  let bitsPerSample = 0;
+  let foundFmt = false;
+
+  while (offset + 8 <= bytes.byteLength) {
+    const chunkId = readAscii(bytes, offset, 4);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const bodyStart = offset + 8;
+
+    if (chunkId === 'fmt ') {
+      if (bodyStart + 16 > bytes.byteLength) return null;
+      audioFormat = view.getUint16(bodyStart, true) || DEFAULT_AUDIO_FORMAT;
+      numChannels = view.getUint16(bodyStart + 2, true);
+      sampleRate = view.getUint32(bodyStart + 4, true);
+      bitsPerSample = view.getUint16(bodyStart + 14, true);
+      foundFmt = true;
+    } else if (chunkId === 'data') {
+      if (!foundFmt) return null;
+      return {
+        audioFormat,
+        sampleRate: sampleRate || DEFAULT_SAMPLE_RATE,
+        numChannels: numChannels || DEFAULT_NUM_CHANNELS,
+        bitsPerSample: bitsPerSample || DEFAULT_BITS_PER_SAMPLE,
+        dataOffset: bodyStart,
+      };
+    }
+
+    const padded = chunkSize + (chunkSize % 2);
+    const nextOffset = bodyStart + padded;
+    if (nextOffset <= offset) return null;
+    offset = nextOffset;
+  }
+
+  return null;
+}
+
+export function int16BytesToFloat32(bytes) {
+  const count = Math.floor(bytes.byteLength / 2);
+  const out = new Float32Array(count);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  for (let i = 0; i < count; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
+function float32BytesToFloat32(bytes) {
+  const count = Math.floor(bytes.byteLength / 4);
+  const out = new Float32Array(count);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 4);
+  for (let i = 0; i < count; i++) {
+    out[i] = view.getFloat32(i * 4, true);
+  }
+  return out;
+}
+
+function defaultCreateAudioContext(sampleRate) {
+  if (typeof window === 'undefined') return null;
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return null;
+  if (Number.isFinite(sampleRate) && sampleRate > 0) {
+    try {
+      return new Ctor({ sampleRate });
+    } catch (_) {
+      // 回退系统默认采样率
+    }
+  }
+  try {
+    return new Ctor();
+  } catch (_) {
+    return null;
+  }
+}
+
+function isWavContentType(contentType) {
+  const ct = String(contentType || '').toLowerCase();
+  return ct.includes('audio/wav') || ct.includes('audio/x-wav') || ct.includes('audio/wave');
+}
+
+/**
+ * 创建网关音频队列播放器。
+ */
+export function createGatewayPlayer({
+  createAudio = () => new Audio(),
+  createAudioContext = defaultCreateAudioContext,
+  createObjectURL = blob => URL.createObjectURL(blob),
+  revokeObjectURL = url => URL.revokeObjectURL(url),
+} = {}) {
+  let queue = [];
+  let playing = false;
+  let runToken = 0;
+  let activeAbort = null;
+  let activeCleanup = null;
+
+  function cleanupActive() {
+    if (activeAbort) {
+      try {
+        activeAbort.abort();
+      } catch (_) {
+        // 忽略
+      }
+      activeAbort = null;
+    }
+    if (activeCleanup) {
+      const fn = activeCleanup;
+      activeCleanup = null;
+      try {
+        fn();
+      } catch (_) {
+        // 忽略
+      }
+    }
+  }
+
+  function stop() {
+    runToken++;
+    queue = [];
+    playing = false;
+    cleanupActive();
+  }
+
+  function playBlobAudio(blob, playbackRate, token) {
+    return new Promise(resolve => {
+      if (token !== runToken || !blob || blob.size === 0) {
+        resolve();
+        return;
+      }
+
+      const url = createObjectURL(blob);
+      const audio = createAudio();
+      let settled = false;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          audio.onended = null;
+          audio.onerror = null;
+          audio.pause?.();
+          audio.src = '';
+        } catch (_) {
+          // 忽略
+        }
+        try {
+          revokeObjectURL(url);
+        } catch (_) {
+          // 忽略
+        }
+        if (activeCleanup === finish) {
+          activeCleanup = null;
+        }
+        resolve();
+      };
+
+      activeCleanup = finish;
+      audio.onended = finish;
+      audio.onerror = err => {
+        console.warn('[tts] Blob 音频播放失败:', err);
+        finish();
+      };
+
+      if (Number.isFinite(playbackRate) && playbackRate > 0) {
+        audio.playbackRate = playbackRate;
+      }
+      audio.src = url;
+
+      try {
+        const p = audio.play?.();
+        if (p && typeof p.catch === 'function') {
+          p.catch(err => {
+            console.warn('[tts] audio.play() 被拒绝:', err);
+            finish();
+          });
+        }
+      } catch (err) {
+        console.warn('[tts] audio.play() 异常:', err);
+        finish();
+      }
+    });
+  }
+
+  async function playProgressiveWav(response, playbackRate, token) {
+    const reader = response.body.getReader();
+    const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+
+    let ctx = null;
+    let headerParsed = false;
+    let headerBuf = new Uint8Array(0);
+    let leftover = new Uint8Array(0);
+    let audioFormat = DEFAULT_AUDIO_FORMAT;
+    let sampleRate = DEFAULT_SAMPLE_RATE;
+    let numChannels = DEFAULT_NUM_CHANNELS;
+    let bitsPerSample = DEFAULT_BITS_PER_SAMPLE;
+    let nextStartTime = 0;
+    let streamDone = false;
+    let closed = false;
+    const sources = new Set();
+
+    let resolveEnded;
+    const endedPromise = new Promise(r => {
+      resolveEnded = r;
+    });
+
+    const teardown = () => {
+      if (closed) return;
+      closed = true;
+      void reader.cancel().catch(() => {});
+      for (const src of sources) {
+        try {
+          src.onended = null;
+          src.stop();
+          src.disconnect();
+        } catch (_) {
+          // 忽略
+        }
+      }
+      sources.clear();
+      if (ctx) {
+        const toClose = ctx;
+        ctx = null;
+        if (typeof toClose.close === 'function') {
+          void toClose.close().catch(() => {});
+        }
+      }
+      if (activeCleanup === teardown) {
+        activeCleanup = null;
+      }
+      resolveEnded();
+    };
+
+    activeCleanup = teardown;
+
+    const schedulePcm = rawPcm => {
+      if (closed || token !== runToken || rawPcm.byteLength === 0) return;
+
+      const combined = concatBytes(leftover, rawPcm);
+      const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
+      const frameBytes = Math.max(2, bytesPerSample * Math.max(1, numChannels));
+      const alignedLen = Math.floor(combined.byteLength / frameBytes) * frameBytes;
+      if (alignedLen === 0) {
+        leftover = combined;
+        return;
+      }
+
+      const aligned = combined.slice(0, alignedLen);
+      leftover = combined.slice(alignedLen);
+
+      let samples = null;
+      if (audioFormat === 1 && bitsPerSample === 16) {
+        samples = int16BytesToFloat32(aligned);
+      } else if (audioFormat === 3 && bitsPerSample === 32) {
+        samples = float32BytesToFloat32(aligned);
+      }
+      if (!samples || samples.length === 0) return;
+
+      if (!ctx) {
+        ctx = createAudioContext(sampleRate);
+        if (!ctx) return;
+      }
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        void ctx.resume().catch(() => {});
+      }
+
+      const channels = Math.max(1, numChannels);
+      const frameCount = Math.floor(samples.length / channels);
+      if (frameCount <= 0) return;
+
+      const buffer = ctx.createBuffer(channels, frameCount, sampleRate);
+      if (channels === 1) {
+        buffer.getChannelData(0).set(samples.subarray(0, frameCount));
+      } else {
+        for (let ch = 0; ch < channels; ch++) {
+          const chData = buffer.getChannelData(ch);
+          for (let i = 0; i < frameCount; i++) {
+            chData[i] = samples[i * channels + ch];
+          }
+        }
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      if (src.playbackRate && typeof src.playbackRate === 'object') {
+        src.playbackRate.value = rate;
+      }
+      src.connect(ctx.destination);
+
+      const startAt = Math.max(ctx.currentTime, nextStartTime);
+      nextStartTime = startAt + buffer.duration / rate;
+      sources.add(src);
+      src.onended = () => {
+        sources.delete(src);
+        if (streamDone && sources.size === 0) {
+          teardown();
+        }
+      };
+      src.start(startAt);
+    };
+
+    try {
+      while (!closed && token === runToken) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        if (!headerParsed) {
+          headerBuf = concatBytes(headerBuf, value);
+          const parsed = parseWavHeader(headerBuf);
+          if (parsed) {
+            headerParsed = true;
+            audioFormat = parsed.audioFormat;
+            sampleRate = parsed.sampleRate;
+            numChannels = parsed.numChannels;
+            bitsPerSample = parsed.bitsPerSample;
+            const rem = headerBuf.slice(parsed.dataOffset);
+            headerBuf = new Uint8Array(0);
+            if (rem.byteLength > 0) schedulePcm(rem);
+          } else if (
+            (headerBuf.byteLength >= 4 && readAscii(headerBuf, 0, 4) !== 'RIFF') ||
+            headerBuf.byteLength >= MAX_HEADER_PROBE_BYTES
+          ) {
+            headerParsed = true;
+            const raw = headerBuf;
+            headerBuf = new Uint8Array(0);
+            schedulePcm(raw);
+          }
+        } else {
+          schedulePcm(value);
+        }
+      }
+
+      streamDone = true;
+      if (sources.size === 0) {
+        teardown();
+      } else {
+        await endedPromise;
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('[tts] 流式 WAV 播放异常:', err);
+      }
+      teardown();
+    }
+  }
+
+  async function drainQueue(token) {
+    while (token === runToken && queue.length > 0) {
+      const job = queue.shift();
+      playing = true;
+
+      const controller = new AbortController();
+      activeAbort = controller;
+
+      let response = null;
+      try {
+        response = await job.request(controller.signal);
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          console.warn('[tts] 请求网关音频失败:', err);
+        }
+        continue;
+      }
+
+      if (token !== runToken || !response || response.status === 204) {
+        continue;
+      }
+
+      const contentType = response.headers?.get?.('content-type') || '';
+      const canStreamWav =
+        job.stream &&
+        isWavContentType(contentType) &&
+        response.body &&
+        typeof response.body.getReader === 'function' &&
+        typeof createAudioContext === 'function';
+
+      if (canStreamWav) {
+        // 探测是否具备 AudioContext（无 Web Audio 环境回退 Blob）
+        const probeCtx = createAudioContext(DEFAULT_SAMPLE_RATE);
+        if (probeCtx) {
+          if (typeof probeCtx.close === 'function') {
+            void probeCtx.close().catch(() => {});
+          }
+          await playProgressiveWav(response, job.playbackRate, token);
+          continue;
+        }
+      }
+
+      try {
+        const blob = await response.blob();
+        if (token !== runToken) break;
+        await playBlobAudio(blob, job.playbackRate, token);
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          console.warn('[tts] 读取音频 Blob 失败:', err);
+        }
+      }
+    }
+
+    if (token === runToken) {
+      playing = false;
+      activeAbort = null;
+    }
+  }
+
+  function enqueue(request, { playbackRate = 1, stream = true, interrupt = false } = {}) {
+    if (typeof request !== 'function') return false;
+    if (interrupt) {
+      stop();
+    }
+    const token = runToken;
+    queue.push({ request, playbackRate, stream });
+    if (!playing) {
+      playing = true;
+      void drainQueue(token);
+    }
+    return true;
+  }
+
+  return {
+    enqueue,
+    stop,
+    isPlaying: () => playing,
+    getQueueLength: () => queue.length,
+  };
+}
