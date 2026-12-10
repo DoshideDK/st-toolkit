@@ -22,10 +22,19 @@ import {
   parseWavHeader,
 } from '../modules/tts/player.js';
 import { st } from '../core/st-bridge.js';
+import { bus } from '../core/bus.js';
+import {
+  acquireKeepAlive,
+  getActiveKeepAliveCount,
+  hasActiveKeepAliveAudio,
+  releaseKeepAlive,
+} from '../shared/keep-alive.js';
+import iosKeepAliveModule from '../modules/ios-keep-alive/index.js';
 import ttsModule, {
   getChatPresetId,
   handleNarrateButtonClickCapture,
   resolveEffectivePresetId,
+  resolveInterrupt,
   setChatPresetId,
 } from '../modules/tts/index.js';
 
@@ -468,4 +477,376 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
   assert.equal(seen[1].body.preset_id, 'chat_p');
   assert.deepEqual(seen[1].body.role_voices, { 张三: { backend: 'cosyvoice3', voice: 'v_cosy' } });
   ttsModule.service.stop();
+});
+
+test('shared/keep-alive 与 ios-keep-alive：真实音频无缝接管保活，静音音频兜底切换', async () => {
+  const states = [];
+  const unsub = bus.on('keepalive:state', detail => states.push(detail));
+
+  // 1. 纯租约层 providesAudio 状态流转
+  acquireKeepAlive('test:bg');
+  assert.equal(getActiveKeepAliveCount(), 1);
+  assert.equal(hasActiveKeepAliveAudio(), false);
+
+  acquireKeepAlive('test:tts', { providesAudio: false });
+  assert.equal(hasActiveKeepAliveAudio(), false);
+
+  acquireKeepAlive('test:tts', { providesAudio: true });
+  assert.equal(hasActiveKeepAliveAudio(), true);
+  assert.equal(states.at(-1).hasActiveAudio, true);
+
+  acquireKeepAlive('test:tts', { providesAudio: false });
+  assert.equal(hasActiveKeepAliveAudio(), false);
+  assert.equal(states.at(-1).hasActiveAudio, false);
+
+  releaseKeepAlive('test:tts', { notify: false });
+  releaseKeepAlive('test:bg', { notify: false });
+  assert.equal(getActiveKeepAliveCount(), 0);
+  unsub();
+
+  // 2. ios-keep-alive 模块在 iOS 模拟环境下的静音 <-> 真实音频无缝切换
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origMediaMetadata = globalThis.MediaMetadata;
+
+  const createdAudios = [];
+  const metadataHistory = [];
+  const docListeners = new Map();
+
+  const makeMockAudio = () => {
+    const el = {
+      src: '',
+      loop: false,
+      preload: '',
+      paused: true,
+      currentTime: 0,
+      style: {},
+      playCalls: 0,
+      pauseCalls: 0,
+      setAttribute() {},
+      addEventListener() {},
+      removeEventListener() {},
+      load() {},
+      remove() {},
+      play() {
+        this.playCalls++;
+        this.paused = false;
+        return Promise.resolve();
+      },
+      pause() {
+        this.pauseCalls++;
+        this.paused = true;
+      },
+    };
+    createdAudios.push(el);
+    return el;
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+      mediaSession: {
+        set metadata(val) {
+          metadataHistory.push(val?.title || '');
+        },
+      },
+    },
+  });
+  globalThis.MediaMetadata = class MediaMetadata {
+    constructor(init) {
+      this.title = init?.title || '';
+      this.artist = init?.artist || '';
+    }
+  };
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      hidden: true,
+      visibilityState: 'hidden',
+      body: { appendChild() {} },
+      createElement: tag => (tag === 'audio' ? makeMockAudio() : {}),
+      addEventListener: (ev, fn) => docListeners.set(ev, fn),
+      removeEventListener: ev => docListeners.delete(ev),
+    },
+  });
+
+  const cleanups = [];
+  try {
+    iosKeepAliveModule.enable({
+      bus,
+      onCleanup: fn => cleanups.push(fn),
+    });
+    const [silenceAudio, chimeAudio] = createdAudios;
+    assert.ok(silenceAudio && chimeAudio);
+
+    // 后台生成开始 -> 静音保活启动
+    acquireKeepAlive('test:bg2');
+    assert.equal(silenceAudio.paused, false);
+    assert.equal(metadataHistory.at(-1), 'AI 正在生成回复…');
+
+    // TTS 请求等待阶段（providesAudio: false）-> 静音继续兜底
+    acquireKeepAlive('test:tts2', { providesAudio: false });
+    assert.equal(silenceAudio.paused, false);
+
+    // TTS 真正出声（providesAudio: true）-> 静音暂停让位，无缝切到 TTS 保活
+    acquireKeepAlive('test:tts2', { providesAudio: true });
+    assert.equal(silenceAudio.paused, true);
+
+    // 正在播 TTS 时收到后台生成完成通知 -> 不播提示音也不覆盖 MediaSession
+    const metaCountBeforeNotify = metadataHistory.length;
+    const chimeCallsBefore = chimeAudio.playCalls;
+    releaseKeepAlive('test:bg2', { notify: true, body: '后台已完成' });
+    assert.equal(chimeAudio.playCalls, chimeCallsBefore);
+    assert.equal(metadataHistory.length, metaCountBeforeNotify);
+
+    // TTS 回到等待下一句（providesAudio: false）-> 静音立即无缝切回兜底
+    acquireKeepAlive('test:tts2', { providesAudio: false });
+    assert.equal(silenceAudio.paused, false);
+
+    // 全部租约释放
+    releaseKeepAlive('test:tts2', { notify: false });
+  } finally {
+    for (const fn of cleanups) fn();
+    releaseKeepAlive('test:bg2', { notify: false });
+    releaseKeepAlive('test:tts2', { notify: false });
+    if (origNavigator) Object.defineProperty(globalThis, 'navigator', origNavigator);
+    else delete globalThis.navigator;
+    if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
+    else delete globalThis.document;
+    if (origMediaMetadata === undefined) delete globalThis.MediaMetadata;
+    else globalThis.MediaMetadata = origMediaMetadata;
+  }
+});
+
+test('createGatewayPlayer：后台优先 <audio> 通道、状态钩子、pause/resume/skip 与排队播报', async () => {
+  const wav = makeWavBytes([0, 12000, -12000, 6000], 24000, 1);
+  const stateLog = [];
+  const audioInstances = [];
+  let audioCtxCreated = 0;
+
+  const player = createGatewayPlayer({
+    preferAudioElement: () => true,
+    createAudioContext: () => {
+      audioCtxCreated++;
+      return null;
+    },
+    createObjectURL: () => 'blob:mock-audio',
+    revokeObjectURL: () => {},
+    createAudio: () => {
+      const a = {
+        src: '',
+        playbackRate: 1,
+        onended: null,
+        onerror: null,
+        paused: true,
+        play() {
+          this.paused = false;
+          return Promise.resolve();
+        },
+        pause() {
+          this.paused = true;
+        },
+      };
+      audioInstances.push(a);
+      return a;
+    },
+    onStateChange: st => stateLog.push(st),
+  });
+
+  // 排队两条（interrupt: false）
+  player.enqueue(
+    async () => new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+    { stream: true, interrupt: false, title: '角色一' },
+  );
+  player.enqueue(
+    async () => new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+    { stream: true, interrupt: false, title: '角色二' },
+  );
+
+  await new Promise(r => setTimeout(r, 25));
+  // preferAudioElement 为 true 时不走 AudioContext，直接走 <audio>
+  assert.equal(audioCtxCreated, 0);
+  assert.equal(audioInstances.length, 1);
+  assert.equal(player.isPlaying(), true);
+  assert.equal(player.isAudioActive(), true);
+  assert.equal(player.getQueueLength(), 1);
+
+  // pause -> audioActive 变 false；resume -> audioActive 恢复 true
+  player.pause();
+  assert.equal(player.isPaused(), true);
+  assert.equal(player.isAudioActive(), false);
+  assert.equal(audioInstances[0].paused, true);
+
+  player.resume();
+  assert.equal(player.isPaused(), false);
+  assert.equal(player.isAudioActive(), true);
+  assert.equal(audioInstances[0].paused, false);
+
+  // skip 跳过第一条，自动播第二条
+  player.skip();
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(audioInstances.length, 2);
+  assert.equal(player.getQueueLength(), 0);
+
+  // 结束第二条
+  audioInstances[1].onended?.();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(player.isPlaying(), false);
+  assert.equal(player.isAudioActive(), false);
+
+  // 状态流转包含：等待(active=true,audioActive=false) -> 发声(audioActive=true) -> 暂停 -> 恢复 -> 空闲(active=false)
+  assert.equal(stateLog[0].active, true);
+  assert.equal(stateLog[0].audioActive, false);
+  assert.ok(stateLog.some(s => s.active && s.audioActive && s.title === '角色一'));
+  assert.ok(stateLog.some(s => s.active && s.paused && !s.audioActive));
+  assert.ok(stateLog.some(s => s.active && s.audioActive && s.title === '角色二'));
+  assert.equal(stateLog.at(-1).active, false);
+});
+
+test('tts 模块：切聊天不中断、排队/插队策略、bg:task:done 自动朗读与去重', async () => {
+  assert.equal(ttsModule.defaultSettings.queueMode, 'interrupt');
+  assert.equal(resolveInterrupt(undefined, { queueMode: 'interrupt' }), true);
+  assert.equal(resolveInterrupt(undefined, { queueMode: 'queue' }), false);
+  assert.equal(resolveInterrupt(false, { queueMode: 'interrupt' }), false);
+
+  const origFetch = globalThis.fetch;
+  const stHandlers = new Map();
+  const requests = [];
+  let releaseFirstFetch = null;
+
+  globalThis.fetch = (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url, body, signal: init.signal });
+    if (requests.length === 1) {
+      return new Promise((resolve, reject) => {
+        releaseFirstFetch = () => resolve(new Response(null, { status: 204 }));
+        init.signal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    }
+    return Promise.resolve(new Response(null, { status: 204 }));
+  };
+
+  const mockSt = {
+    getContext: () => ({
+      chat: [],
+      chatMetadata: {},
+      extensionSettings: { tts: { playback_rate: 1 } },
+      eventTypes: {
+        CHARACTER_MESSAGE_RENDERED: 'CHARACTER_MESSAGE_RENDERED',
+        USER_MESSAGE_RENDERED: 'USER_MESSAGE_RENDERED',
+        CHAT_CHANGED: 'CHAT_CHANGED',
+        MESSAGE_SWIPED: 'MESSAGE_SWIPED',
+      },
+    }),
+    on: (ev, fn) => {
+      stHandlers.set(ev, fn);
+      return () => stHandlers.delete(ev);
+    },
+  };
+
+  const settings = {
+    ...ttsModule.defaultSettings,
+    endpoint: 'http://gw.local:8000',
+    listenMode: true,
+    autoPlay: true,
+    queueMode: 'queue',
+    stream: false,
+  };
+
+  const cleanups = [];
+  try {
+    ttsModule.enable({
+      st: mockSt,
+      bus,
+      settings,
+      saveSettings: () => {},
+      loadStyle: () => {},
+      onCleanup: fn => cleanups.push(fn),
+    });
+
+    // 1. 后台生成完成（跨聊天/隐藏分支，emittedRendered=false）-> 自动朗读且持有保活租约
+    bus.emit('bg:task:done', {
+      id: 't1',
+      chName: '林黛玉',
+      text: '第一条后台回复',
+      emittedRendered: false,
+    });
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].body.text, '第一条后台回复');
+    assert.equal(ttsModule.service.isPlaying(), true);
+    assert.equal(getActiveKeepAliveCount() > 0, true);
+
+    // 2. 切换聊天（CHAT_CHANGED）不中断正在进行的朗读
+    stHandlers.get('CHAT_CHANGED')?.();
+    assert.equal(requests[0].signal.aborted, false);
+    assert.equal(ttsModule.service.isPlaying(), true);
+    assert.equal(stHandlers.has('MESSAGE_SWIPED'), false);
+
+    // 3. emittedRendered=true 时去重，不重复发请求
+    bus.emit('bg:task:done', {
+      id: 't_dup',
+      chName: '林黛玉',
+      text: '已在当前聊天渲染过的回复',
+      emittedRendered: true,
+    });
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(requests.length, 1);
+
+    // 4. queueMode === 'queue' 时，第二条后台回复排队而非打断第一条
+    bus.emit('bg:task:done', {
+      id: 't2',
+      chName: '薛宝钗',
+      text: '第二条排队回复',
+      emittedRendered: false,
+    });
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(requests[0].signal.aborted, false);
+    assert.equal(requests.length, 1);
+
+    // 放行第一条后，第二条自动顺序播放，全部播完释放保活租约
+    releaseFirstFetch?.();
+    await new Promise(r => setTimeout(r, 25));
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].body.text, '第二条排队回复');
+    assert.equal(ttsModule.service.isPlaying(), false);
+    assert.equal(getActiveKeepAliveCount(), 0);
+
+    // 5. 切回默认插队模式（queueMode === 'interrupt'）时，新回复直接打断旧请求
+    settings.queueMode = 'interrupt';
+    let firstAborted = false;
+    globalThis.fetch = (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ url, body, signal: init.signal });
+      if (body.text === '旧回复') {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            firstAborted = true;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    };
+
+    bus.emit('bg:task:done', { id: 't3', chName: '甲', text: '旧回复', emittedRendered: false });
+    await new Promise(r => setTimeout(r, 10));
+    bus.emit('bg:task:done', { id: 't4', chName: '乙', text: '新插队回复', emittedRendered: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(firstAborted, true);
+    assert.equal(requests.at(-1).body.text, '新插队回复');
+    assert.equal(ttsModule.service.isPlaying(), false);
+  } finally {
+    for (const fn of cleanups) fn();
+    globalThis.fetch = origFetch;
+  }
 });
