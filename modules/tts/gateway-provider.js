@@ -40,6 +40,13 @@ function createSilentWavResponse() {
   });
 }
 
+const FALLBACK_VOICE = Object.freeze({
+  name: 'Managed by TTS Gateway',
+  voice_id: 'default',
+  preview_url: false,
+  lang: 'zh-CN',
+});
+
 /**
  * 创建注册到 SillyTavern TTS 扩展的极简 TTS Gateway Provider 类。
  */
@@ -86,14 +93,20 @@ export function createGatewayTtsProviderClass({
     }
 
     async fetchVoices() {
-      const list = await fetchGatewayVoices(this.getGatewayConfig(), { fetchImpl });
-      this.voices = list;
-      this.ready = true;
-      return list;
+      try {
+        const list = await fetchGatewayVoices(this.getGatewayConfig(), { fetchImpl });
+        this.voices = list;
+        this.ready = true;
+        return list;
+      } catch (_) {
+        this.voices = [];
+        this.ready = false;
+        return [];
+      }
     }
 
     async checkReady() {
-      await Promise.allSettled([this.fetchVoices()]);
+      await this.fetchVoices();
     }
 
     async onRefreshClick() {
@@ -104,7 +117,7 @@ export function createGatewayTtsProviderClass({
       if (this.voices.length === 0) {
         await this.fetchVoices();
       }
-      return this.voices;
+      return this.voices.length > 0 ? this.voices : [{ ...FALLBACK_VOICE }];
     }
 
     async getVoice(voiceName) {
@@ -118,7 +131,7 @@ export function createGatewayTtsProviderClass({
       if (voiceName) {
         return { name: voiceName, voice_id: voiceName, preview_url: false, lang: 'zh-CN' };
       }
-      throw new Error(`TTS Voice name ${voiceName} not found`);
+      return { ...FALLBACK_VOICE };
     }
 
     async generateTts(text, voiceId) {

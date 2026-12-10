@@ -274,9 +274,32 @@ export default {
     });
   },
 
-  enable({ st, settings, loadStyle, onCleanup }) {
+  enable({ st, settings, saveSettings, loadStyle, onCleanup }) {
     activeSt = st;
     activeSettings = settings;
+
+    // 若用户之前在 ST 原生 TTS 面板里填过端点/Token，自动无感迁移到工具箱统一配置
+    const legacyProvider = st?.getContext?.()?.extensionSettings?.tts?.[TTS_GATEWAY_PROVIDER_NAME];
+    if (legacyProvider && typeof legacyProvider === 'object') {
+      let migrated = false;
+      if (
+        settings.endpoint === DEFAULT_GATEWAY_SETTINGS.endpoint &&
+        legacyProvider.endpoint &&
+        legacyProvider.endpoint !== DEFAULT_GATEWAY_SETTINGS.endpoint
+      ) {
+        settings.endpoint = String(legacyProvider.endpoint).trim();
+        migrated = true;
+      }
+      if (!settings.auth_token && legacyProvider.auth_token) {
+        settings.auth_token = String(legacyProvider.auth_token).trim();
+        migrated = true;
+      }
+      if (!settings.backend && legacyProvider.backend) {
+        settings.backend = String(legacyProvider.backend).trim();
+        migrated = true;
+      }
+      if (migrated) saveSettings?.();
+    }
 
     loadStyle?.(new URL('./style.css', import.meta.url).href);
     ensureProviderRegistered(st);

@@ -198,6 +198,18 @@ test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端
   await provider.checkReady();
   assert.equal(provider.voices[0].voice_id, 'v1');
   assert.doesNotMatch(provider.settingsHtml, /<input|<select/);
+
+  // 网关离线或请求失败时，fetchTtsVoiceObjects 返回兜底项，不触发 ST 原生 "failed to return voice ids" 报错
+  const OfflineProvider = createGatewayTtsProviderClass({
+    getModuleSettings: () => ({ endpoint: 'http://offline.invalid' }),
+    fetchImpl: async () => {
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  const offline = new OfflineProvider();
+  const fallbackVoices = await offline.fetchTtsVoiceObjects();
+  assert.equal(fallbackVoices.length, 1);
+  assert.equal(fallbackVoices[0].voice_id, 'default');
 });
 
 test('GatewayTtsProvider：单角色走 SpeechIR，开启仅标准双引号走 /api/listening 并处理 204 静默', async () => {
