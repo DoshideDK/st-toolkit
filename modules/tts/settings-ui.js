@@ -478,16 +478,14 @@ export function renderGatewayTtsSettings(
   $langSpeedPair.append(langPicker.el, speedStepper);
 
   // 全局预设 + 当前聊天预设
+  const presetOptions = () => cachedPresets.map(p => ({ value: p.id, label: p.name }));
+
   const globalPresetPicker = createStudioPicker({
     value: s.presetId || '',
     emptyOptionLabel: '全局：不用预设',
     searchable: true,
     searchPlaceholder: '搜索预设...',
-    getOptions: () =>
-      cachedPresets.map(p => ({
-        value: p.id,
-        label: p.roleCount > 0 ? `${p.name} (${p.roleCount})` : p.name,
-      })),
+    getOptions: presetOptions,
     onSelect: nextId => {
       s.presetId = nextId;
       ctx.saveSettings();
@@ -500,11 +498,7 @@ export function renderGatewayTtsSettings(
     searchable: true,
     searchPlaceholder: '搜索预设...',
     alignRight: true,
-    getOptions: () =>
-      cachedPresets.map(p => ({
-        value: p.id,
-        label: p.roleCount > 0 ? `${p.name} (${p.roleCount})` : p.name,
-      })),
+    getOptions: presetOptions,
     onSelect: nextId => {
       setChatPresetId?.(ctx.st, nextId);
     },
