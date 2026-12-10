@@ -32,7 +32,7 @@ export function mountQueueUI({ onAction, onEnqueue }) {
 
   if (!$(`#${ENQUEUE_BTN_ID}`).length && $('#mes_stop').length) {
     const $btn = $(`
-      <div id="${ENQUEUE_BTN_ID}" class="interactable" title="加入待发队列（生成完后按顺序发送）" tabindex="0">
+      <div id="${ENQUEUE_BTN_ID}" class="interactable" title="加入待发队列，生成完成后按顺序发送" tabindex="0">
         <i class="fa-solid fa-paper-plane"></i>
         <span class="mq-badge"></span>
       </div>
@@ -117,7 +117,7 @@ export function renderQueueBar({ state, hasActiveDispatch, sendButtonReady }) {
     <div class="mq-header">
       <div class="mq-title">
         <i class="fa-solid fa-list-ol"></i>
-        <span>待发队列 (${count})</span>
+        <span>待发队列 ${count}</span>
         <span class="mq-status ${statusClass}">${statusText}</span>
       </div>
       <div class="mq-actions">

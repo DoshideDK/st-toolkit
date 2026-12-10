@@ -62,7 +62,7 @@ export default {
       <div class="${P}-form">
         <label class="${P}-row" for="${ID}_show_qr">
           <span class="${P}-row-text">
-            <span class="${P}-row-title">在快捷回复栏 (QR) 显示入口</span>
+            <span class="${P}-row-title">在快捷回复栏显示入口</span>
             <span class="${P}-hint">默认关闭；也可随时在扩展菜单中打开「分支搜索器」。</span>
           </span>
           <span class="${P}-switch is-sm">
@@ -85,7 +85,7 @@ export default {
         <label class="${P}-row" for="${ID}_reasoning">
           <span class="${P}-row-text">
             <span class="${P}-row-title">默认同时搜索思考过程</span>
-            <span class="${P}-hint">检索正文时一并匹配消息的思考过程 (extra.reasoning)。</span>
+            <span class="${P}-hint">检索正文时一并匹配消息的思考过程。</span>
           </span>
           <span class="${P}-switch is-sm">
             <input id="${ID}_reasoning" type="checkbox" ${s.includeReasoning ? 'checked' : ''} />

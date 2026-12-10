@@ -1397,7 +1397,7 @@ export async function deleteChatMessage(
 
     if (askConfirm && typeof stCtx.callGenericPopup === 'function') {
       const confirmRes = await stCtx.callGenericPopup(
-        `确定要删除当前 Swipe（#${curSwipeId + 1}/${msg.swipes.length}）吗？`,
+        `确定要删除当前 Swipe #${curSwipeId + 1}/${msg.swipes.length} 吗？`,
         stCtx.POPUP_TYPE?.CONFIRM,
         null,
         { okButton: '删除本 Swipe', cancelButton: '取消' },

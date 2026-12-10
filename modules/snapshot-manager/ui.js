@@ -161,7 +161,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const connBadge = connName
       ? exists
         ? `<span class="wbm-badge is-conn" title="API 连接配置：${escapeHtml(connName)}"><i class="fa-solid fa-plug"></i> ${escapeHtml(connName)}</span>`
-        : `<span class="wbm-badge is-faint" title="酒馆中未找到此连接配置"><i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(connName)}（不存在）</span>`
+        : `<span class="wbm-badge is-faint" title="酒馆中未找到此连接配置"><i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(connName)} · 不存在</span>`
       : `<span class="wbm-badge is-faint">未记录连接</span>`;
     if (snapshot.recordWorldbooks === false) {
       return `${connBadge}<span class="wbm-badge">仅切换预设</span>`;
@@ -183,7 +183,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const charBadge = charName
       ? exists
         ? `<span class="wbm-badge is-char" title="角色卡：${escapeHtml(charName)}"><i class="fa-solid fa-user"></i> ${escapeHtml(charName)}</span>`
-        : `<span class="wbm-badge is-faint" title="酒馆中未找到此角色卡"><i class="fa-solid fa-user-slash"></i> ${escapeHtml(charName)}（不存在）</span>`
+        : `<span class="wbm-badge is-faint" title="酒馆中未找到此角色卡"><i class="fa-solid fa-user-slash"></i> ${escapeHtml(charName)} · 不存在</span>`
       : `<span class="wbm-badge is-faint">未记录角色</span>`;
 
     const parts = [charBadge];
@@ -194,7 +194,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
       parts.push(
         connExists
           ? `<span class="wbm-badge is-conn" title="API 连接配置：${escapeHtml(connName)}"><i class="fa-solid fa-plug"></i> ${escapeHtml(connName)}</span>`
-          : `<span class="wbm-badge is-faint" title="酒馆中未找到此连接配置"><i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(connName)}（不存在）</span>`,
+          : `<span class="wbm-badge is-faint" title="酒馆中未找到此连接配置"><i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(connName)} · 不存在</span>`,
       );
     }
 
@@ -249,11 +249,11 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
             <input type="text" class="wbm-input" id="${nameKey}" value="${escapeHtml(defaultName)}" placeholder="例如：主线剧情、副本模式、日常设定" />
           </div>
           <div class="wbm-help" style="margin-top:8px">
-            将保存当前全局启用的 ${currentGlobal.length} 本世界书${currentGlobal.length ? `：${escapeHtml(currentGlobal.join('、'))}` : '（当前没有全局启用的世界书）'}。
+            将保存当前全局启用的 ${currentGlobal.length} 本世界书${currentGlobal.length ? `：${escapeHtml(currentGlobal.join('、'))}` : '，当前暂无全局启用的世界书'}。
           </div>
           <label class="wbm-check" style="margin-top:11px">
             <input type="checkbox" id="${recordKey}" ${defaultRecord ? 'checked' : ''} />
-            记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
+            记录并恢复每本世界书内条目的开关与触发模式
           </label>
           <div class="wbm-help" style="margin-left:23px;margin-top:3px">
             适合“同一批世界书，不同条目开关或触发灯”的预设。不勾选则只快速切换全局世界书列表。
@@ -320,7 +320,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
       renderAll();
       const extra = missing.length ? `；${missing.length} 本已不存在` : '';
       notify(
-        `已应用世界书预设：${preset.name}${preset.recordEntries ? `（更新 ${changedEntries} 条目状态）` : ''}${extra}`,
+        `已应用世界书预设：${preset.name}${preset.recordEntries ? `，更新 ${changedEntries} 条目状态` : ''}${extra}`,
         'success',
       );
     } catch (error) {
@@ -375,7 +375,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
 
   async function openConnectionSnapshotDialog(existing = null) {
     if (!isConnectionManagerAvailable()) {
-      notify('未检测到 SillyTavern「API 连接配置 (Connection Manager)」扩展，请先启用该内置扩展。', 'error');
+      notify('未检测到 SillyTavern「API 连接配置」内置扩展，请先启用该扩展。', 'error');
       return null;
     }
     const isUpdate = Boolean(existing);
@@ -401,7 +401,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const defaultRecord = isUpdate ? existing.recordEntries !== false : true;
     const connHint = currentConnName
       ? `API 连接配置「${escapeHtml(currentConnName)}」`
-      : `原记录的 API 连接配置「${escapeHtml(targetConnName)}」（当前酒馆未选中连接，保持不变）`;
+      : `原记录的 API 连接配置「${escapeHtml(targetConnName)}」，当前酒馆未选中连接将保持不变`;
 
     return new Promise(resolve => {
       let settled = false;
@@ -423,7 +423,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
           </div>
           <label class="wbm-check" style="margin-top:11px">
             <input type="checkbox" id="${recordWbKey}" ${defaultRecordWb ? 'checked' : ''} />
-            同时记录当前全局启用的世界书（${currentGlobal.length} 本）
+            同时记录当前全局启用的 ${currentGlobal.length} 本世界书
           </label>
           <div class="wbm-help" style="margin-left:23px;margin-top:3px">
             ${currentGlobal.length ? escapeHtml(currentGlobal.join('、')) : '当前没有全局启用的世界书；不勾选则应用时仅切换连接预设。'}
@@ -431,7 +431,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
           <div id="${recordKey}_wrap" style="margin-top:9px;margin-left:23px">
             <label class="wbm-check">
               <input type="checkbox" id="${recordKey}" ${defaultRecord ? 'checked' : ''} />
-              记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
+              记录并恢复每本世界书内条目的开关与触发模式
             </label>
           </div>`,
         buttons: [
@@ -521,7 +521,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
         renderAll();
         const missingWbNote = missing.length ? `；${missing.length} 本世界书已不存在` : '';
         notify(
-          `已应用连接预设：${snapshot.name}${snapshot.recordEntries ? `（更新 ${changedEntries} 条目状态）` : ''}${connNote}${missingWbNote}`,
+          `已应用连接预设：${snapshot.name}${snapshot.recordEntries ? `，更新 ${changedEntries} 条目状态` : ''}${connNote}${missingWbNote}`,
           connNote ? 'warning' : 'success',
         );
       } else {
@@ -567,7 +567,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     if (!snapshot) return;
     const ok = await confirmDialog(
       '删除连接预设',
-      `确定删除连接预设「${snapshot.name}」吗？（不会影响酒馆的 API 连接配置）`,
+      `确定删除连接预设「${snapshot.name}」吗？不会影响酒馆的 API 连接配置。`,
       { okText: '删除', danger: true },
     );
     if (!ok) return;
@@ -590,7 +590,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
         : '';
 
     if (!targetCharName) {
-      notify('当前未选中角色卡（或处于群聊中），请先打开一个角色聊天后再保存。', 'warning');
+      notify('当前未选中角色卡或处于群聊中，请先打开一个角色聊天后再保存。', 'warning');
       return null;
     }
 
@@ -617,13 +617,13 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     const defaultRecordEntry = isUpdate ? existing.recordEntries !== false : true;
 
     const charHint = currentChar
-      ? `角色卡「${escapeHtml(targetCharName)}」（不含角色卡绑定的世界书）`
-      : `原记录的角色卡「${escapeHtml(targetCharName)}」（当前未在单人角色聊天中，保持不变）`;
+      ? `角色卡「${escapeHtml(targetCharName)}」，不含角色卡绑定的世界书`
+      : `原记录的角色卡「${escapeHtml(targetCharName)}」，当前未在单人角色聊天中将保持不变`;
     const connLabelHint = canRecordConn
-      ? `同时记录当前 API 连接配置（${escapeHtml(targetConnName)}）`
+      ? `同时记录当前 API 连接配置：${escapeHtml(targetConnName)}`
       : connAvailable
-        ? '同时记录当前 API 连接配置（当前未选中连接预设）'
-        : '同时记录当前 API 连接配置（未启用 API 连接配置扩展）';
+        ? '同时记录当前 API 连接配置，当前未选中连接预设'
+        : '同时记录当前 API 连接配置，未启用 API 连接配置扩展';
 
     return new Promise(resolve => {
       let settled = false;
@@ -649,7 +649,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
           </label>
           <label class="wbm-check" style="margin-top:10px">
             <input type="checkbox" id="${recordWbKey}" ${defaultRecordWb ? 'checked' : ''} />
-            同时记录当前全局启用的世界书（${currentGlobal.length} 本）
+            同时记录当前全局启用的 ${currentGlobal.length} 本世界书
           </label>
           <div class="wbm-help" style="margin-left:23px;margin-top:3px">
             ${currentGlobal.length ? escapeHtml(currentGlobal.join('、')) : '当前没有全局启用的世界书；不勾选则应用时不改动全局世界书。'}
@@ -657,7 +657,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
           <div id="${recordEntryKey}_wrap" style="margin-top:9px;margin-left:23px">
             <label class="wbm-check">
               <input type="checkbox" id="${recordEntryKey}" ${defaultRecordEntry ? 'checked' : ''} />
-              记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
+              记录并恢复每本世界书内条目的开关与触发模式
             </label>
           </div>`,
         buttons: [
@@ -768,7 +768,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
         }
         const { changedEntries, missing } = await applyWorldbookSnapshot(snapshot, state.names);
         await refreshWorldbookState();
-        if (snapshot.recordEntries) entrySuffix = `（更新 ${changedEntries} 条目状态）`;
+        if (snapshot.recordEntries) entrySuffix = `，更新 ${changedEntries} 条目状态`;
         if (missing.length) notes.push(`${missing.length} 本世界书已不存在`);
       }
 
@@ -814,7 +814,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     if (!snapshot) return;
     const ok = await confirmDialog(
       '删除角色快照',
-      `确定删除角色快照「${snapshot.name}」吗？（不会影响角色卡本身与聊天记录）`,
+      `确定删除角色快照「${snapshot.name}」吗？不会影响角色卡本身与聊天记录。`,
       { okText: '删除', danger: true },
     );
     if (!ok) return;
@@ -906,7 +906,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
       (backup.connectionSnapshots.length ? `，连接预设 ${backup.connectionSnapshots.length} 个` : '') +
       (backup.characterSnapshots.length ? `，角色快照 ${backup.characterSnapshots.length} 个` : '') +
       `。\n\n` +
-      `合并导入：保留现有项，按 id 覆盖同名项（新增全局世界书 ${wbNew} 个、连接预设 ${connNew} 个、角色快照 ${charNew} 个）。\n` +
+      `合并导入：保留现有项，按 id 覆盖同名项；预计新增全局世界书 ${wbNew} 个、连接预设 ${connNew} 个、角色快照 ${charNew} 个。\n` +
       `覆盖导入：清空当前预设库，只保留文件内容。`;
     const mode = await askImportMode(summary);
     if (mode === 'cancel') return;
@@ -1294,7 +1294,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
             <div>
               <h3 class="wbm-section-title">全局世界书</h3>
               <div class="wbm-section-hint">
-                快速切换全局启用的世界书组合；可选记录每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）。
+                快速切换全局启用的世界书组合，可选记录每本世界书内条目的开关与触发模式。
               </div>
             </div>
             <button type="button" class="wbm-btn is-primary" id="wbm_wbp_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
@@ -1307,7 +1307,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
             <div>
               <h3 class="wbm-section-title">连接预设</h3>
               <div class="wbm-section-hint">
-                记录当前选中的 API 连接配置名称（可选附带全局世界书组合与条目状态），一键切换；连接配置本身由酒馆「API 连接配置」维护。
+                记录当前选中的 API 连接配置名称，可选附带全局世界书组合与条目状态，一键切换；连接配置本身由酒馆「API 连接配置」维护。
               </div>
             </div>
             <button type="button" class="wbm-btn is-primary" id="wbm_cp_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
@@ -1320,7 +1320,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
             <div>
               <h3 class="wbm-section-title">角色快照</h3>
               <div class="wbm-section-hint">
-                记录当前角色卡名称（不记录角色自身绑定的世界书），可选附带连接预设与全局世界书，应用时自动切换至该角色聊天。
+                记录当前角色卡名称，不记录角色自身绑定的世界书，可选附带连接预设与全局世界书，应用时自动切换至该角色聊天。
               </div>
             </div>
             <button type="button" class="wbm-btn is-primary" id="wbm_char_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
@@ -1449,7 +1449,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
 
     if (!available) {
       $list.html(
-        `<div class="wbm-empty"><i class="fa-solid fa-plug-circle-exclamation"></i><span>未启用 SillyTavern 内置「API 连接配置 (Connection Manager)」扩展，请先在酒馆扩展中启用</span></div>`,
+        `<div class="wbm-empty"><i class="fa-solid fa-plug-circle-exclamation"></i><span>未启用 SillyTavern 内置「API 连接配置」扩展，请先在酒馆扩展中启用</span></div>`,
       );
       return;
     }

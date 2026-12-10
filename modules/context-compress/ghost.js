@@ -251,7 +251,7 @@ export function renderGhostSummaryForMes(mesId, stCtx) {
       <div class="${P}-ghost-main">
         <div class="${P}-ghost-actions">
           <button type="button" class="${P}-ghost-btn ${P}-ghost-toggle" title="展开/收起摘要">展开</button>
-          <button type="button" class="${P}-ghost-btn ${P}-ghost-edit" title="编辑摘要（仅影响本世界线）">编辑</button>
+          <button type="button" class="${P}-ghost-btn ${P}-ghost-edit" title="编辑本世界线摘要">编辑</button>
           <button type="button" class="${P}-ghost-btn ${P}-ghost-del" title="移除本世界线的幽灵摘要">移除</button>
         </div>
         <i class="fa-solid fa-file-zipper ${P}-ghost-icon" title="压缩摘要" aria-hidden="true"></i>

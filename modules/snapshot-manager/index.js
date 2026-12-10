@@ -90,7 +90,7 @@ function unmountExtensionsMenuEntry() {
 export default {
   id: 'snapshot-manager',
   name: '快照管理器',
-  description: '全局世界书预设、API 连接预设与角色快照管理（支持条目开关/触发灯记录、切角色聊天、导入导出）。',
+  description: '全局世界书预设、API 连接预设与角色快照管理，支持条目开关、触发灯记录、切角色聊天与导入导出。',
   defaultSettings: {
     enabled: true,
     showQrButton: true,
@@ -114,7 +114,7 @@ export default {
       <div class="${P}-form">
         <label class="${P}-row" for="wbm_settings_qr">
           <span class="${P}-row-text">
-            <span class="${P}-row-title">在快捷回复栏 (QR) 显示入口</span>
+            <span class="${P}-row-title">在快捷回复栏显示入口</span>
           </span>
           <span class="${P}-switch is-sm">
             <input type="checkbox" id="wbm_settings_qr" ${showQr ? 'checked' : ''} />

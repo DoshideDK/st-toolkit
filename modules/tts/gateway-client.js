@@ -25,9 +25,9 @@ export const DEFAULT_GATEWAY_SETTINGS = Object.freeze({
 export const AUDIO_FORMATS = Object.freeze(['wav', 'mp3', 'ogg', 'flac']);
 
 export const LANGUAGE_OPTIONS = Object.freeze([
-  { value: 'zh', label: '中文 (zh)' },
-  { value: 'en', label: 'English (en)' },
-  { value: 'ja', label: '日本語 (ja)' },
+  { value: 'zh', label: '中文' },
+  { value: 'en', label: 'English' },
+  { value: 'ja', label: '日本語' },
   { value: 'auto', label: 'Auto' },
 ]);
 

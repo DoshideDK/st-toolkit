@@ -340,7 +340,7 @@ export async function checkAutoRule(stCtx, s) {
   if (isRuleAll(r.source) && isRuleAll(r.proxyPreset) && isRuleAll(r.model)) return { ok: true };
 
   if (stCtx.mainApi !== 'openai') {
-    return { ok: false, reason: `当前 API 不是 Chat Completion（${stCtx.mainApi}）` };
+    return { ok: false, reason: `当前 API 为 ${stCtx.mainApi}，不是 Chat Completion` };
   }
   const settings = stCtx.chatCompletionSettings || {};
   const source = String(settings.chat_completion_source ?? '').trim();
@@ -351,13 +351,13 @@ export async function checkAutoRule(stCtx, s) {
   if (!isRuleAll(r.proxyPreset)) {
     const proxy = await currentProxyPresetName(stCtx, settings);
     if (proxy !== String(r.proxyPreset).trim()) {
-      return { ok: false, reason: `代理预设 ${proxy || '(无)'} 不匹配规则 ${r.proxyPreset}` };
+      return { ok: false, reason: `代理预设 ${proxy || '无'} 不匹配规则 ${r.proxyPreset}` };
     }
   }
   if (!isRuleAll(r.model)) {
     const model = String(currentModelForSource(settings, source) ?? '');
     if (!model.toLowerCase().includes(String(r.model).trim().toLowerCase())) {
-      return { ok: false, reason: `模型 ${model || '(无)'} 不包含 ${r.model}` };
+      return { ok: false, reason: `模型 ${model || '无'} 不包含 ${r.model}` };
     }
   }
   return { ok: true };

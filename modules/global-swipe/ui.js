@@ -90,8 +90,8 @@ export function ensureEditSaveAsSwipeButton(mesEl) {
 
   const isUser = mesEl.getAttribute('is_user') === 'true';
   const title = isUser
-    ? '保存为新 Swipe 并自动发送（保留原版本）'
-    : '保存为新 Swipe（保留原版本）';
+    ? '保存为新 Swipe 并自动发送，保留原版本'
+    : '保存为新 Swipe，保留原版本';
 
   const existing = editButtons.querySelector(`.${EDIT_SAVE_SWIPE_CLASS}`);
   if (existing) {
@@ -257,9 +257,9 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
   const $right = $mes.find('.swipe_right').first();
   if ($right.length) {
     if (isAtLast && isUser) {
-      $right.attr('title', '编辑消息（可保存为新 Swipe 并发送）');
+      $right.attr('title', '编辑消息，可保存为新 Swipe 并发送');
     } else if (isAtLast && canCreate) {
-      $right.attr('title', '新建 Swipe（后台生成）');
+      $right.attr('title', '后台新建 Swipe');
     } else if (!isAtLast) {
       $right.attr('title', '下一条 Swipe');
     } else if (isMulti) {
@@ -321,7 +321,7 @@ function attachSwipePickerSearch(dlg, modCtx, mesId) {
     <input
       type="text"
       class="${P}-search-input"
-      placeholder="搜索 Swipe 内容、思考过程或编号（如 #3）…"
+      placeholder="搜索 Swipe 内容、思考过程或编号，如 #3…"
       autocomplete="off"
       spellcheck="false"
     />
@@ -618,7 +618,7 @@ function enhanceSwipePickerDialog(dlg, modCtx) {
   goBtn.tabIndex = 0;
   goBtn.textContent = '切换';
   goBtn.title = isDependencyMode(modCtx)
-    ? '切换到选中的 Swipe（自动收起/恢复对应后续楼层）'
+    ? '切换到选中的 Swipe，自动收起或恢复对应后续楼层'
     : '原地切换到选中的 Swipe';
   goBtn.addEventListener('click', e => {
     e.preventDefault();

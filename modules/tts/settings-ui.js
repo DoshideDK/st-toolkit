@@ -50,14 +50,14 @@ export function renderGatewayTtsSettings(
     <div class="${P}-form">
       <div class="${P}-field">
         <div class="${P}-inline-row">
-          <span class="${P}-field-label">网关连接（Endpoint / API Token）</span>
+          <span class="${P}-field-label">网关连接</span>
           <button type="button" id="${ID}_refresh_gateway" class="stk-tts-icon-btn is-sm" title="重新连接并刷新后端、音色与预设">
             <i class="fa-solid fa-rotate" aria-hidden="true"></i>
           </button>
         </div>
         <div class="stk-tts-pair">
           <input id="${ID}_endpoint" type="text" class="${P}-input" placeholder="http://127.0.0.1:8000" />
-          <input id="${ID}_token" type="password" class="${P}-input" placeholder="API Token (可选)" autocomplete="off" />
+          <input id="${ID}_token" type="password" class="${P}-input" placeholder="API Token，可选" autocomplete="off" />
         </div>
         <p class="${P}-hint" id="${ID}_gateway_status">未连接</p>
       </div>
@@ -74,7 +74,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_stream">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">流式播放 (WAV)</span>
+          <span class="${P}-row-title">WAV 流式播放</span>
           <span class="${P}-hint">WAV 格式下边合成边播，降低首字延迟。</span>
         </span>
         <span class="${P}-switch is-sm">
@@ -87,7 +87,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_listen_mode">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">启用多角色听书模式 (listen)</span>
+          <span class="${P}-row-title">启用多角色听书模式</span>
           <span class="${P}-hint">通过 /api/listening 自动分角色流式播报；点击消息朗读按钮时接管。</span>
         </span>
         <span class="${P}-switch is-sm">
@@ -153,7 +153,7 @@ export function renderGatewayTtsSettings(
       <div class="${P}-divider"></div>
 
       <div class="${P}-field">
-        <span class="${P}-field-label">听书预设（全局 / 当前聊天）</span>
+        <span class="${P}-field-label">听书预设</span>
         <div class="stk-tts-pair" id="${ID}_preset_pair"></div>
       </div>
 
@@ -161,7 +161,7 @@ export function renderGatewayTtsSettings(
 
       <div class="${P}-field">
         <div class="${P}-inline-row">
-          <span class="${P}-field-label">角色音色（后端 + 说话人）</span>
+          <span class="${P}-field-label">角色音色</span>
           <span class="${P}-badge" id="${ID}_role_count">0</span>
         </div>
         <div id="${ID}_role_list" class="stk-tts-role-list"></div>
@@ -513,7 +513,7 @@ export function renderGatewayTtsSettings(
     $roleList.innerHTML = '';
 
     const activeChar = getCurrentChatCharacterName(ctx.st);
-    $roleInput.placeholder = activeChar ? `输入角色名（如 ${activeChar}）` : '输入角色名回车添加';
+    $roleInput.placeholder = activeChar ? `输入角色名，如 ${activeChar}` : '输入角色名回车添加';
 
     for (const [roleName, binding] of entries) {
       const spec = binding && typeof binding === 'object' ? binding : { backend: '', voice: '' };

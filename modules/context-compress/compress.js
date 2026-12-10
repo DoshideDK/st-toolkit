@@ -216,7 +216,7 @@ export function createCompressionRunner(modCtx, { onAfterCompress } = {}) {
       if (!silent) {
         toastr.warning(
           keepLast > 0
-            ? `上次压缩之后没有新消息可压缩（最近 ${keepLast} 条保留不压缩）`
+            ? `上次压缩之后没有新消息可压缩，最近 ${keepLast} 条已保留`
             : '上次压缩之后没有新消息可压缩',
         );
       }
@@ -370,7 +370,7 @@ export function createCompressionRunner(modCtx, { onAfterCompress } = {}) {
 
     const msgCount = targets.length + (includeKept ? kept.length : 0);
     let doneText = includeKept
-      ? `已压缩 ${msgCount} 条消息（其中最近 ${kept.length} 条保留可见）`
+      ? `已压缩 ${msgCount} 条消息，其中最近 ${kept.length} 条保留可见`
       : `已压缩 ${msgCount} 条消息`;
     if (prevSummaries.length > 0) doneText += `，并合并了 ${prevSummaries.length} 条旧摘要`;
     toastr.success(doneText);

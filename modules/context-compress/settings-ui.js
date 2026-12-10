@@ -13,7 +13,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
 
   const sourceOptions = CC_SOURCES.map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
   const ruleSourceOptions = CC_SOURCES.map(([v, label]) =>
-    v ? `<option value="${v}">${label}</option>` : `<option value="${RULE_ALL}">全部 (all)</option>`,
+    v ? `<option value="${v}">${label}</option>` : `<option value="${RULE_ALL}">全部</option>`,
   ).join('');
 
   container.innerHTML = `
@@ -74,7 +74,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
       </div>
 
       <div class="${P}-field">
-        <span class="${P}-field-label">自动压缩规则（主对话同时满足以下条件才自动触发）</span>
+        <span class="${P}-field-label">自动压缩规则</span>
         <div class="${P}-grid-3">
           <div class="${P}-field">
             <label class="${P}-field-label" for="${ID}_rule_source">补全源</label>
@@ -85,18 +85,18 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
             <select id="${ID}_rule_proxy" class="${P}-select"></select>
           </div>
           <div class="${P}-field">
-            <label class="${P}-field-label" for="${ID}_rule_model">模型（包含匹配）</label>
+            <label class="${P}-field-label" for="${ID}_rule_model">模型</label>
             <input id="${ID}_rule_model" type="text" class="${P}-input" list="${ID}_rule_model_list" placeholder="all" />
             <datalist id="${ID}_rule_model_list"></datalist>
           </div>
         </div>
-        <div class="${P}-hint">手动压缩不受此规则限制；all 表示不限，模型名称包含即匹配（忽略大小写）。</div>
+        <div class="${P}-hint">主对话同时满足以上条件时自动触发，手动压缩不受限制；all 表示不限，模型按名称包含匹配且忽略大小写。</div>
       </div>
 
       <div class="${P}-inline-row">
         <span class="${P}-inline-label">立即手动压缩</span>
         <div class="${P}-inline-group">
-          <input id="${ID}_run_input" type="number" min="1" step="1" class="${P}-input ${P}-cc-run-count" placeholder="条数(可选)" title="可选：只压缩最近 N 条" />
+          <input id="${ID}_run_input" type="number" min="1" step="1" class="${P}-input ${P}-cc-run-count" placeholder="可选条数" title="可选：只压缩最近 N 条" />
           <button type="button" id="${ID}_run" class="${P}-btn">
             <i class="fa-solid fa-file-zipper" aria-hidden="true"></i>
             <span>立即压缩</span>
@@ -120,7 +120,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
           </label>
         </div>
       </div>
-      <div class="${P}-hint">摘要插在倒数第 N 条之前，这 N 条保持可见不隐藏（0 表示不保留，不影响自动触发）。</div>
+      <div class="${P}-hint">摘要插在倒数第 N 条之前，这 N 条保持可见不隐藏；填 0 表示不保留，不影响自动触发。</div>
 
       <label class="${P}-row" for="${ID}_include_kept">
         <span class="${P}-row-text">
@@ -146,7 +146,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
 
       <label class="${P}-row" for="${ID}_hide">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">压缩后隐藏原始消息（移出上下文）</span>
+          <span class="${P}-row-title">压缩后隐藏原始消息并移出上下文</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_hide" type="checkbox" />
@@ -169,7 +169,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
       </label>
 
       <div class="${P}-field">
-        <label class="${P}-field-label" for="${ID}_compress_preset">压缩用预设（Chat Completion）</label>
+        <label class="${P}-field-label" for="${ID}_compress_preset">压缩用预设</label>
         <select id="${ID}_compress_preset" class="${P}-select"></select>
         <div class="${P}-hint">压缩时临时切换，结束后自动切回；关闭主路径时仅复用其采样参数。</div>
       </div>
@@ -193,7 +193,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
         <div class="${P}-field">
           <label class="${P}-field-label" for="${ID}_conn_proxy">代理预设</label>
           <select id="${ID}_conn_proxy" class="${P}-select"></select>
-          <div class="${P}-hint">仅可选择 ST 现有代理预设（自动带出 URL 与密码）。</div>
+          <div class="${P}-hint">仅可选择 ST 现有代理预设，自动带出 URL 与密码。</div>
         </div>
         <div class="${P}-field">
           <label class="${P}-field-label" for="${ID}_conn_model">模型</label>
@@ -270,7 +270,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
       $model.append($('<option>').val(name).text(name));
     }
     if (conn.model && !candidates.includes(conn.model)) {
-      $model.append($('<option>').val(conn.model).text(`${conn.model}（当前已设）`));
+      $model.append($('<option>').val(conn.model).text(`${conn.model} · 当前已设`));
     }
     $model.val(conn.model || '');
   }
@@ -294,13 +294,13 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
     const $ruleProxy = $c
       .find(`#${ID}_rule_proxy`)
       .empty()
-      .append($('<option>').val(RULE_ALL).text('全部 (all)'));
+      .append($('<option>').val(RULE_ALL).text('全部'));
     const proxyNames = proxies.filter(p => p && p.name).map(p => p.name);
     for (const name of proxyNames) {
       $ruleProxy.append($('<option>').val(name).text(name));
     }
     if (!isRuleAll(rule.proxyPreset) && !proxyNames.includes(rule.proxyPreset)) {
-      $ruleProxy.append($('<option>').val(rule.proxyPreset).text(`${rule.proxyPreset}（未找到）`));
+      $ruleProxy.append($('<option>').val(rule.proxyPreset).text(`${rule.proxyPreset} · 未找到`));
     }
     $ruleProxy.val(isRuleAll(rule.proxyPreset) ? RULE_ALL : rule.proxyPreset);
     refreshRuleModelList();
@@ -313,7 +313,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
       $proxy.append($('<option>').val(name).text(name));
     }
     if (conn.proxyPreset && !proxyNames.includes(conn.proxyPreset)) {
-      $proxy.append($('<option>').val(conn.proxyPreset).text(`${conn.proxyPreset}（未找到）`));
+      $proxy.append($('<option>').val(conn.proxyPreset).text(`${conn.proxyPreset} · 未找到`));
     }
     $proxy.val(conn.proxyPreset || '');
 
@@ -343,7 +343,7 @@ export function createSettingsUI(container, ctx, { onMenuOptionChange, onRunComp
       .empty()
       .append($('<option>').val('').text('跟随当前预设'));
     for (const name of list) {
-      $sel.append($('<option>').val(name).text(names.includes(name) ? name : `${name}（未找到）`));
+      $sel.append($('<option>').val(name).text(names.includes(name) ? name : `${name} · 未找到`));
     }
     $sel.val(selected || '');
 

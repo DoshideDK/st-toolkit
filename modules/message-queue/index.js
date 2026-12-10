@@ -640,7 +640,7 @@ function scheduleRetryCheck() {
       if (state) state.paused = true;
       abortActiveDispatch(true);
       renderBar();
-      toastr.warning('自动发送队列消息未响应，已暂停队列（可点击继续重试）', '消息队列');
+      toastr.warning('自动发送队列消息未响应，已暂停队列，可点击继续重试', '消息队列');
     }
   }, RETRY_INTERVAL_MS);
 }

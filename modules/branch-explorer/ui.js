@@ -118,7 +118,7 @@ export function createBranchExplorerUI(ctx) {
               type="text"
               class="${CLS}-search-input"
               data-ref="searchInput"
-              placeholder="搜索当前聊天所有楼层、Swipe 与隐藏分支（空格分词 AND）…"
+              placeholder="搜索当前聊天所有楼层、Swipe 与隐藏分支，支持空格分词…"
               autocomplete="off"
               spellcheck="false"
             />
@@ -139,7 +139,7 @@ export function createBranchExplorerUI(ctx) {
             <button type="button" class="${CLS}-icon-btn" data-ref="refreshBtn" title="重新扫描当前聊天">
               <i class="fa-solid fa-rotate-right"></i>
             </button>
-            <button type="button" class="${CLS}-icon-btn" data-ref="closeBtn" title="关闭 (Esc)">
+            <button type="button" class="${CLS}-icon-btn" data-ref="closeBtn" title="关闭">
               <i class="fa-solid fa-xmark"></i>
             </button>
           </div>
@@ -164,7 +164,7 @@ export function createBranchExplorerUI(ctx) {
           <div class="${CLS}-filter-group" data-group="opts">
             <button type="button" class="${CLS}-chip" data-opt="caseSensitive" title="区分大小写">Aa</button>
             <button type="button" class="${CLS}-chip" data-opt="useRegex" title="使用正则表达式">.*</button>
-            <button type="button" class="${CLS}-chip" data-opt="includeReasoning" title="同时搜索思考过程 (reasoning)">含思考</button>
+            <button type="button" class="${CLS}-chip" data-opt="includeReasoning" title="同时搜索思考过程">含思考</button>
             <button type="button" class="${CLS}-chip" data-opt="onlyBranchPoints" title="树视图中折叠所有无分叉普通楼层">仅分叉点</button>
           </div>
 
@@ -684,9 +684,9 @@ export function createBranchExplorerUI(ctx) {
       refs.hitSummary.textContent = state.allChatsError;
     } else if (searchResult.compiled.active) {
       const loadingSuffix = state.allChatsLoading
-        ? `（扫描中 ${state.allChatsLoaded}/${state.allChatsTotal}…）`
+        ? ` · 扫描中 ${state.allChatsLoaded}/${state.allChatsTotal}…`
         : '';
-      refs.hitSummary.textContent = `命中 ${searchResult.matches.length} 条消息（共 ${searchResult.totalOccurrences} 处）${loadingSuffix}`;
+      refs.hitSummary.textContent = `命中 ${searchResult.matches.length} 条消息，共 ${searchResult.totalOccurrences} 处${loadingSuffix}`;
       // 若当前选中项不在命中列表中，自动切到第一条命中结果方便即时预览
       if (searchResult.matches.length > 0 && !searchResult.matchById.has(state.selectedId)) {
         state.selectedId = searchResult.matches[0].entry.id;
@@ -778,7 +778,7 @@ export function createBranchExplorerUI(ctx) {
         : '');
 
     const hiddenEye = entry.isSystem
-      ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏 (is_system)"></i>`
+      ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏"></i>`
       : '';
 
     const chatBadge = showChatBadge && entry.chatFile
@@ -804,7 +804,7 @@ export function createBranchExplorerUI(ctx) {
           ${hitBadge}
           ${chatBadge}
         </div>
-        <div class="${CLS}-node-snippet">${snippetHtml || '<span style="opacity:0.5">（空消息）</span>'}</div>
+        <div class="${CLS}-node-snippet">${snippetHtml || '<span style="opacity:0.5">空消息</span>'}</div>
         ${trailHtml}
       </div>
     `;
@@ -831,8 +831,8 @@ export function createBranchExplorerUI(ctx) {
 
       if (shouldFold) {
         const rangeLabel = first.mesId === last.mesId
-          ? `#${first.mesId}（1 条无分叉消息）`
-          : `#${first.mesId} ~ #${last.mesId}（${linearRun.length} 条连续消息）`;
+          ? `#${first.mesId} · 1 条无分叉消息`
+          : `#${first.mesId} ~ #${last.mesId} · ${linearRun.length} 条连续消息`;
         html += `
           <button type="button" class="${CLS}-linear-fold${hitEntries.length > 0 ? ' has-hit' : ''}" data-toggle-fold="${escapeHtml(foldKey)}">
             <i class="fa-solid fa-ellipsis"></i>
@@ -846,7 +846,7 @@ export function createBranchExplorerUI(ctx) {
           html += `
             <button type="button" class="${CLS}-linear-collapse-bar" data-toggle-fold="${escapeHtml(foldKey)}">
               <i class="fa-solid fa-chevron-up"></i>
-              <span>收起 #${first.mesId} ~ #${last.mesId}（${linearRun.length} 条）</span>
+              <span>收起 #${first.mesId} ~ #${last.mesId} · ${linearRun.length} 条</span>
             </button>
           `;
         }
@@ -868,7 +868,7 @@ export function createBranchExplorerUI(ctx) {
       flushLinearRun(idx);
 
       const branchEye = item.isSystem
-        ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏 (is_system)"></i>`
+        ? `<i class="fa-regular fa-eye-slash ${CLS}-hidden-eye" title="该楼层已被隐藏"></i>`
         : '';
 
       html += `
@@ -963,7 +963,7 @@ export function createBranchExplorerUI(ctx) {
             ? `<div class="${CLS}-chat-group-body">${
                 chatTree.root.length > 0
                   ? renderTreeSegmentHtml(chatTree.root, chatTree.chatFile, computeSubtreeHitMap(chatTree.root))
-                  : `<div class="${CLS}-chat-empty">（空聊天记录）</div>`
+                  : `<div class="${CLS}-chat-empty">空聊天记录</div>`
               }</div>`
             : '';
 
@@ -1088,7 +1088,7 @@ export function createBranchExplorerUI(ctx) {
               class="${CLS}-swipe-tab${isSel ? ' is-selected' : ''}${isHit ? ' is-hit' : ''}"
               data-preview-action="selectEntry"
               data-entry-id="${escapeHtml(sib.id)}"
-              title="查看 Swipe ${sib.swipeIndex + 1}/${sib.swipeCount}${sib.isOnCurrentMainline ? '（当前激活）' : ''}"
+              title="查看 Swipe ${sib.swipeIndex + 1}/${sib.swipeCount}${sib.isOnCurrentMainline ? ' · 当前激活' : ''}"
             >
               <span class="${CLS}-dot ${dotCls}"></span>
               <span>${sib.swipeIndex + 1}${subTag}</span>
@@ -1115,7 +1115,7 @@ export function createBranchExplorerUI(ctx) {
     const reasoningBlockHtml = entry.reasoning
       ? `
         <details class="${CLS}-reasoning-box"${reasoningHit ? ' open' : ''}>
-          <summary><i class="fa-solid fa-brain" style="margin-right:5px;opacity:0.7"></i>思考过程 (${entry.reasoning.length} 字)${reasoningHit ? ' · 含搜索命中' : ''}</summary>
+          <summary><i class="fa-solid fa-brain" style="margin-right:5px;opacity:0.7"></i>思考过程 · ${entry.reasoning.length} 字${reasoningHit ? ' · 含搜索命中' : ''}</summary>
           <div class="${CLS}-reasoning-content">${reasoningHtml}</div>
         </details>
       `
@@ -1155,7 +1155,7 @@ export function createBranchExplorerUI(ctx) {
 
       <div class="${CLS}-preview-body" data-ref="previewBody">
         ${reasoningBlockHtml}
-        <div class="${CLS}-preview-text">${textRes.html || '<span style="opacity:0.5">（空消息）</span>'}</div>
+        <div class="${CLS}-preview-text">${textRes.html || '<span style="opacity:0.5">空消息</span>'}</div>
       </div>
 
       <div class="${CLS}-preview-footer">
@@ -1178,7 +1178,7 @@ export function createBranchExplorerUI(ctx) {
                 class="${CLS}-more-item is-warn-item"
                 role="menuitem"
                 data-preview-action="openDetachConfirm"
-                title="将此节点作为新聊天的开场白并迁移其完整分支树，然后原地删除（需二次确认）"
+                title="将此节点作为新聊天的开场白并迁移其完整分支树，然后原地删除"
               >
                 <i class="fa-solid fa-code-fork"></i>
                 <span>独立为新聊天…</span>
@@ -1188,7 +1188,7 @@ export function createBranchExplorerUI(ctx) {
                 class="${CLS}-more-item is-danger-item"
                 role="menuitem"
                 data-preview-action="openDeleteConfirm"
-                title="删除此节点（可选择是否递归删除后续分支，需二次确认）"
+                title="删除此节点，可选择是否递归删除后续分支"
               >
                 <i class="fa-regular fa-trash-can"></i>
                 <span>删除节点…</span>
@@ -1336,7 +1336,7 @@ export function createBranchExplorerUI(ctx) {
         ? gs.scrollToMessage(entry.mesId, { flash: true })
         : fallbackScrollToMessage(entry.mesId);
       if (!ok) {
-        toastr.info(`目标楼层 #${entry.mesId} 当前未加载到视口（可能被消息懒加载折叠）`, '分支搜索器');
+        toastr.info(`目标楼层 #${entry.mesId} 当前未加载到视口，可能已被懒加载折叠`, '分支搜索器');
       }
       return;
     }
@@ -1374,7 +1374,7 @@ export function createBranchExplorerUI(ctx) {
       : '';
     const nonRecursiveDescription = entry.swipeCount === 1
       ? (ownTailEntryCount > 0 ? `仅删除 #${entry.mesId} 本身，后续楼层自动上移衔接。` : `仅删除 #${entry.mesId} 本身。`)
-      : `删除 #${entry.mesId} 的 Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}（无后续分支）。`;
+      : `删除 #${entry.mesId} 的 Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}，无后续分支。`;
 
     return {
       valid: true,
@@ -1390,7 +1390,7 @@ export function createBranchExplorerUI(ctx) {
       nonRecursiveBlockedReason,
       nonRecursiveDescription,
       canDetach: !isRootSingle,
-      detachBlockedReason: isRootSingle ? '该节点已是该聊天唯一的根节点（#0 且无其他 Swipe），无需独立为新聊天。' : '',
+      detachBlockedReason: isRootSingle ? '该节点已是该聊天唯一的 #0 根节点且无其他 Swipe，无需独立为新聊天。' : '',
       affectsLiveMainline: false,
     };
   }
@@ -1452,7 +1452,7 @@ export function createBranchExplorerUI(ctx) {
     if (!cm || !refs.confirmOverlay) return;
 
     const { type, entry, impact, busy } = cm;
-    const targetDesc = `#${entry.mesId}${entry.swipeCount > 1 ? ` (Swipe ${entry.swipeIndex + 1}/${entry.swipeCount})` : ''} · ${entry.name}`;
+    const targetDesc = `#${entry.mesId}${entry.swipeCount > 1 ? ` · Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}` : ''} · ${entry.name}`;
     const sourceChatLabel = entry.isCurrentChat ? '当前聊天' : `历史聊天「${entry.chatFile}」`;
 
     if (type === 'detach') {
@@ -1460,13 +1460,13 @@ export function createBranchExplorerUI(ctx) {
         ? '原楼层将自动切换至相邻存活 Swipe 并还原其分支与前缀状态。'
         : (entry.swipeCount > 1
           ? '将从原楼层移除该非激活 Swipe 槽位及其子树，不影响原主线。'
-          : '原聊天将从本楼层起截断（该节点及后续分支已完整迁移至新聊天）。');
+          : '原聊天将从本楼层起截断，该节点及后续分支会完整迁移至新聊天。');
 
       refs.confirmOverlay.innerHTML = `
         <div class="${CLS}-confirm-dialog" role="alertdialog" aria-modal="true">
           <div class="${CLS}-confirm-header">
             <i class="fa-solid fa-code-fork ${CLS}-confirm-icon is-warn"></i>
-            <div class="${CLS}-confirm-title">独立为新聊天（并原地删除）</div>
+            <div class="${CLS}-confirm-title">独立为新聊天并原地删除</div>
           </div>
 
           <div class="${CLS}-confirm-body">
@@ -1485,11 +1485,11 @@ export function createBranchExplorerUI(ctx) {
                 placeholder="输入新聊天名，或用 角色文件夹/新聊天名 存到其他角色目录"
                 ${busy ? 'disabled' : ''}
               />
-              <div class="${CLS}-confirm-hint">默认保存在当前角色目录；使用 <code>角色名/新聊天名</code>（或 <code>角色名/</code>）可独立到其他角色聊天目录。</div>
+              <div class="${CLS}-confirm-hint">默认保存在当前角色目录；使用 <code>角色名/新聊天名</code> 或 <code>角色名/</code> 可独立到其他角色聊天目录。</div>
             </div>
 
             <ul class="${CLS}-confirm-impacts">
-              <li><strong>新聊天树</strong>：本节点将作为新聊天的开场白 <code>#0</code>，连同其下 <strong>${impact.ownTailEntryCount}</strong> 条后续分支条目（共 <strong>${impact.detachTransferCount}</strong> 条）完整迁移，并自动重算嵌套分支的前缀隐藏与幽灵摘要索引。</li>
+              <li><strong>新聊天树</strong>：本节点将作为新聊天的开场白 <code>#0</code>，连同其下 <strong>${impact.ownTailEntryCount}</strong> 条后续分支条目，共 <strong>${impact.detachTransferCount}</strong> 条一并迁移，并自动重算嵌套分支的前缀隐藏与幽灵摘要索引。</li>
               <li><strong>原地删除</strong>：新聊天保存成功后，才会从${escapeHtml(sourceChatLabel)}中原地递归删除本节点及其后续子树；若保存失败，原聊天不受任何影响。</li>
               <li><strong>连锁影响</strong>：${escapeHtml(originChainTip)}</li>
             </ul>
@@ -1515,7 +1515,7 @@ export function createBranchExplorerUI(ctx) {
     // 删除确认弹窗
     const recursiveChecked = impact.canNonRecursive ? cm.recursive : true;
     const impactDesc = recursiveChecked
-      ? `将永久删除本节点及其名下 <strong>${impact.ownTailEntryCount}</strong> 条后续分支条目（共 <strong>${impact.recursiveDeleteCount}</strong> 条）。` +
+      ? `将永久删除本节点及其名下 <strong>${impact.ownTailEntryCount}</strong> 条后续分支条目，共 <strong>${impact.recursiveDeleteCount}</strong> 条。` +
         (entry.swipeCount > 1 && impact.isActiveSwipe
           ? '原楼层将自动切换至相邻存活 Swipe 并还原其分支。'
           : '')
@@ -1541,7 +1541,7 @@ export function createBranchExplorerUI(ctx) {
               ${recursiveChecked ? 'checked' : ''}
               ${busy || !impact.canNonRecursive ? 'disabled' : ''}
             />
-            <span>递归删除后续分支（默认开启）</span>
+            <span>递归删除后续分支</span>
           </label>
 
           ${!impact.canNonRecursive ? `<div class="${CLS}-confirm-note">${escapeHtml(impact.nonRecursiveBlockedReason)}</div>` : ''}
@@ -1579,7 +1579,7 @@ export function createBranchExplorerUI(ctx) {
         allChatsLoader.clearCache();
         closeConfirmDialog();
         toastr.success(
-          `已独立为新聊天「${res.newChatName}」（迁移 ${res.transferredCount} 条），并已原地删除原节点`,
+          `已独立为新聊天「${res.newChatName}」，共迁移 ${res.transferredCount} 条并原地删除原节点`,
           '分支搜索器',
         );
         if (res.switchSkippedReason) {

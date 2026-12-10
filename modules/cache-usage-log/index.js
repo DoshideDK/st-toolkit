@@ -310,7 +310,7 @@ function migrateLegacySettingsIfNeeded(ctx) {
 export default {
   id: 'cache-usage-log',
   name: '缓存用量记录',
-  description: '记录每次生成的缓存写入/读取、Token 用量与费用（支持 Claude / OpenAI），常驻显示在消息旁。',
+  description: '记录每次生成的缓存写入/读取、Token 用量与费用，支持 Claude / OpenAI，常驻显示在消息旁。',
   defaultSettings: {
     enabled: true,
     showBadge: true,
@@ -336,9 +336,9 @@ export default {
         <div class="${P}-field">
           <label class="${P}-field-label" for="cul_mode">缓存统计口径</label>
           <select id="cul_mode" class="${P}-select">
-            <option value="auto">自动识别（推荐）</option>
-            <option value="separate_from_input">不含缓存：↑ = input（原生 Claude）</option>
-            <option value="included_in_input">含缓存：↑ = input − R − W（OpenAI 等）</option>
+            <option value="auto">自动识别</option>
+            <option value="separate_from_input">不含缓存：↑ = input · 原生 Claude</option>
+            <option value="included_in_input">含缓存：↑ = input − R − W · OpenAI 等</option>
             <option value="read_included_creation_separate">含读取不含写入：↑ = input − R</option>
           </select>
         </div>

@@ -123,7 +123,7 @@ function showCompletionToast(task) {
     task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
   const filePart = shortFile ? ` · ${shortFile}` : '';
   return toastr.success(
-    `「${task.chName}」的后台${modeLabel}已完成（点击直达）${filePart}`,
+    `「${task.chName}」的后台${modeLabel}已完成，点击直达${filePart}`,
     '后台生成',
     {
       timeOut: 3000,
@@ -200,7 +200,7 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
               const modeLabel =
                 task.mode === 'swipe' ? `Swipe #${liveSwipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
               toastr.success(
-                `「${task.chName}」#${liveMesId + 1}楼的后台${modeLabel}已完成（点击切换查看）`,
+                `「${task.chName}」#${liveMesId + 1}楼的后台${modeLabel}已完成，点击切换查看`,
                 '后台生成',
                 {
                   timeOut: 3500,
@@ -218,7 +218,7 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
           if (!wasStopped) {
             const modeLabel =
               task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
-            toastr.success(`另一分支中的「${task.chName}」后台${modeLabel}已完成（点击切回）`, '后台生成', {
+            toastr.success(`另一分支中的「${task.chName}」后台${modeLabel}已完成，点击切回`, '后台生成', {
               timeOut: 3500,
               onclick: () => {
                 jumpToTask(task);

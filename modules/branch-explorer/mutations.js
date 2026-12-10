@@ -253,7 +253,7 @@ export function analyzeMutationImpact(chatArray, entry) {
       ? `仅删除 #${entry.mesId} 本身，其后 ${ownTailFloorCount} 层对话将自动上移衔接。`
       : `仅删除 #${entry.mesId} 本身。`;
   } else if (ownTailFloorCount === 0) {
-    nonRecursiveDescription = `删除 #${entry.mesId} 的 Swipe ${swipeIndex + 1}/${swipeCount}（该槽位无后续分支）。`;
+    nonRecursiveDescription = `删除 #${entry.mesId} 的 Swipe ${swipeIndex + 1}/${swipeCount}，该槽位无后续分支。`;
   } else if (isActiveSwipe) {
     const neighborId = swipeIndex > 0 ? swipeIndex - 1 : 1;
     const neighborTail = msg.swipe_info?.[neighborId]?.[BRANCH_TAIL_KEY];
@@ -275,7 +275,7 @@ export function analyzeMutationImpact(chatArray, entry) {
   let detachBlockedReason = '';
   if (isSoleRootMessage || isRootSingleSwipeWithAll) {
     canDetach = false;
-    detachBlockedReason = '该节点已是当前聊天唯一的根节点（#0 且无其他 Swipe），无需独立为新聊天。';
+    detachBlockedReason = '该节点已是当前聊天唯一的 #0 根节点且无其他 Swipe，无需独立为新聊天。';
   }
 
   const recursiveDeleteCount = 1 + ownTailEntryCount;

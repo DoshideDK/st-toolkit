@@ -392,7 +392,7 @@ export function mountUI() {
       const countParts = [];
       if (sortedActive.length > 0) countParts.push(`${sortedActive.length}进行中`);
       if (flatQueueItems.length > 0) countParts.push(`${flatQueueItems.length}队列`);
-      titleEl.textContent = `后台生成${countParts.length > 0 ? ` (${countParts.join(' · ')})` : ''}`;
+      titleEl.textContent = `后台生成${countParts.length > 0 ? ` · ${countParts.join(' · ')}` : ''}`;
 
       const headActions = [];
       if (sortedActive.length > 0) {
@@ -411,7 +411,7 @@ export function mountUI() {
         if (flatQueueItems.length > 0) {
           const queueArrow = queueExpanded ? '▾' : '▸';
           const pausedHint = queueSnap.pausedCount > 0 ? ` · ${queueSnap.pausedCount}暂停` : '';
-          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="queue" role="button" tabindex="0"><span>${queueArrow} 待发队列 (${flatQueueItems.length}${pausedHint})</span></div>`;
+          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="queue" role="button" tabindex="0"><span>${queueArrow} 待发队列 ${flatQueueItems.length}${pausedHint}</span></div>`;
           if (queueExpanded) {
             bodyHtml += `<div class="bg-task-list bg-queue-list">${queueHtml}</div>`;
             if (flatQueueItems.length > activeLimit) {
@@ -424,7 +424,7 @@ export function mountUI() {
         }
         if (sortedActive.length > 0) {
           const activeArrow = activeExpanded ? '▾' : '▸';
-          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="active" role="button" tabindex="0"><span>${activeArrow} 进行中 (${sortedActive.length})</span></div>`;
+          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="active" role="button" tabindex="0"><span>${activeArrow} 进行中 ${sortedActive.length}</span></div>`;
           if (activeExpanded) {
             bodyHtml += `<div class="bg-task-list bg-active-list">${activeHtml}</div>`;
             if (sortedActive.length > activeLimit) {
@@ -440,7 +440,7 @@ export function mountUI() {
         if (recentTasks.length > 0) {
           const recentArrow = recentExpanded ? '▾' : '▸';
           const unreadHint = unreadCount > 0 ? ` · ${unreadCount}未读` : '';
-          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="recent" role="button" tabindex="0"><span>${recentArrow} 历史记录 (${recentTasks.length}${unreadHint})</span></div>`;
+          bodyHtml += `<div class="bg-section-label bg-section-toggle" data-bg-section="recent" role="button" tabindex="0"><span>${recentArrow} 历史记录 ${recentTasks.length}${unreadHint}</span></div>`;
           if (recentExpanded) {
             bodyHtml += `<div class="bg-task-list bg-recent-list">${recentHtml}</div>`;
             if (recentTasks.length > recentLimit) {

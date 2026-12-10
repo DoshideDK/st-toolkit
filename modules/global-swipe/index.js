@@ -622,15 +622,15 @@ export default {
         <div class="${P}-field">
           <label class="${P}-field-label" for="${ID}_branch_mode">切换行为模式</label>
           <select id="${ID}_branch_mode" class="${P}-select">
-            <option value="dependency">依赖分支模式（随 Swipe 切换后续楼层）</option>
-            <option value="inplace">原地替换模式（仅替换当前楼层）</option>
+            <option value="dependency">依赖分支模式：随 Swipe 切换后续楼层</option>
+            <option value="inplace">原地替换模式：仅替换当前楼层</option>
           </select>
           <div class="${P}-hint">依赖分支模式下，切换 Swipe 会自动收起并还原对应的后续对话分支。</div>
         </div>
         <div class="${P}-field">
           <label class="${P}-field-label" for="${ID}_display_mode">历史楼层控件显示</label>
           <select id="${ID}_display_mode" class="${P}-select">
-            <option value="multi">仅多 Swipe 楼层显示（推荐）</option>
+            <option value="multi">仅多 Swipe 楼层显示</option>
             <option value="all">所有历史 AI 楼层始终显示</option>
             <option value="hover">鼠标悬停时显示</option>
           </select>
