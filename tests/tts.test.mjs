@@ -980,6 +980,178 @@ test('iOS 前台默认走流式 Web Audio 共享上下文，后台才切 <audio>
   }
 });
 
+test('插队无缝切换：旧语音持续发声直到新语音就绪再原子交接（Blob 与流式 Web Audio 统一算法）', async () => {
+  const wav = makeWavBytes([100, -100, 200, -200], 24000, 1);
+
+  // 1. Blob <audio> 通道（iOS 后台等场景）：新语音 fetch 期间旧语音不中断，就绪瞬间切换，连续插队中止过时预加载
+  const audioInstances = [];
+  const stateHistory = [];
+  const player = createGatewayPlayer({
+    preferAudioElement: () => true,
+    createObjectURL: () => `blob:item-${audioInstances.length + 1}`,
+    revokeObjectURL: () => {},
+    createAudio: () => {
+      const a = {
+        src: '',
+        loop: false,
+        defaultPlaybackRate: 1,
+        playbackRate: 1,
+        paused: true,
+        onended: null,
+        onerror: null,
+        removeAttribute() {},
+        load() {},
+        play() {
+          this.paused = false;
+          return Promise.resolve();
+        },
+        pause() {
+          this.paused = true;
+        },
+      };
+      audioInstances.push(a);
+      return a;
+    },
+    onStateChange: s => stateHistory.push(s),
+  });
+
+  player.enqueue(
+    async () => new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+    { stream: true, interrupt: true, title: '旧语音' },
+  );
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(audioInstances.length, 1);
+  assert.equal(audioInstances[0].paused, false);
+  assert.equal(player.isAudioActive(), true);
+
+  // 插队 A 发起后仍在等待合成，旧语音必须保持继续播放
+  let preemptAAborted = false;
+  player.enqueue(
+    signal =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          preemptAAborted = true;
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      }),
+    { stream: true, interrupt: true, title: '过时插队A' },
+  );
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(audioInstances[0].paused, false);
+  assert.equal(player.isAudioActive(), true);
+
+  // 更晚的插队 B 到来：立刻中止未就绪的插队 A，但旧语音依然继续播直到 B 就绪
+  let releasePreemptB = null;
+  player.enqueue(
+    () =>
+      new Promise(resolve => {
+        releasePreemptB = () =>
+          resolve(new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }));
+      }),
+    { stream: true, interrupt: true, title: '最新插队B' },
+  );
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(preemptAAborted, true);
+  assert.equal(audioInstances[0].paused, false);
+  assert.equal(audioInstances.length, 1);
+
+  // 放行插队 B：瞬间停掉旧语音并切入新语音，中间不掉出 active 也不出现 audioActive: false 真空期
+  releasePreemptB();
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(audioInstances[0].paused, true);
+  assert.equal(audioInstances.length, 2);
+  assert.equal(audioInstances[1].paused, false);
+  assert.equal(player.isAudioActive(), true);
+  assert.equal(stateHistory.at(-1).title, '最新插队B');
+
+  audioInstances[1].onended?.();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(player.isPlaying(), false);
+
+  // 2. 流式 Web Audio 通道（PC / iOS 前台）：新流未吐出首块 PCM 前，旧流不被掐断；首块到达瞬间切换
+  const activeSources = [];
+  let streamCtxSeq = 0;
+  const streamPlayer = createGatewayPlayer({
+    preferAudioElement: () => false,
+    createAudioContext: () => {
+      const id = ++streamCtxSeq;
+      return {
+        id,
+        currentTime: 0,
+        state: 'running',
+        destination: {},
+        createBuffer(channels, frameCount, sr) {
+          const chs = Array.from({ length: channels }, () => new Float32Array(frameCount));
+          return { duration: frameCount / sr, getChannelData: idx => chs[idx] };
+        },
+        createBufferSource() {
+          const src = {
+            ctxId: id,
+            stopped: false,
+            buffer: null,
+            playbackRate: { value: 1 },
+            onended: null,
+            connect() {},
+            disconnect() {},
+            stop() {
+              this.stopped = true;
+            },
+            start() {
+              activeSources.push(this);
+            },
+          };
+          return src;
+        },
+        close() {
+          return Promise.resolve();
+        },
+      };
+    },
+  });
+
+  // 旧流持续播放中（不结束）
+  const oldStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(wav);
+    },
+  });
+  streamPlayer.enqueue(
+    async () => new Response(oldStream, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+    { stream: true, interrupt: true, title: '旧流' },
+  );
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(activeSources.length, 1);
+  assert.equal(activeSources[0].stopped, false);
+
+  // 新流先只返回 HTTP 头，尚未吐出首块 PCM -> 旧流继续播
+  let pushNewChunk = null;
+  const newStream = new ReadableStream({
+    start(controller) {
+      pushNewChunk = () => {
+        controller.enqueue(wav);
+        controller.close();
+      };
+    },
+  });
+  streamPlayer.enqueue(
+    async () => new Response(newStream, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+    { stream: true, interrupt: true, title: '新流' },
+  );
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(activeSources.length, 1);
+  assert.equal(activeSources[0].stopped, false);
+
+  // 新流吐出首块 PCM -> 瞬间停掉旧流并启动新流
+  pushNewChunk();
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(activeSources[0].stopped, true);
+  assert.equal(activeSources.length, 2);
+  assert.equal(activeSources[1].stopped, false);
+  streamPlayer.stop();
+});
+
 test('tts 模块：切聊天不中断、排队/插队策略、bg:task:done 自动朗读与去重', async () => {
   assert.equal(ttsModule.defaultSettings.queueMode, 'interrupt');
   assert.equal(resolveInterrupt(undefined, { queueMode: 'interrupt' }), true);

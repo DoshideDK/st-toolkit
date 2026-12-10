@@ -229,6 +229,9 @@ export function createGatewayPlayer({
   let activePauseFn = null;
   let activeResumeFn = null;
 
+  let pendingPreempt = null;
+  let preemptSeq = 0;
+
   let sharedAudio = null;
   let sharedAudioUnlocked = false;
   let sharedAudioUnlocking = false;
@@ -432,6 +435,19 @@ export function createGatewayPlayer({
     }
   }
 
+  function cancelPendingPreempt() {
+    preemptSeq++;
+    if (pendingPreempt) {
+      const prev = pendingPreempt;
+      pendingPreempt = null;
+      try {
+        prev.abort?.abort();
+      } catch (_) {
+        // 忽略
+      }
+    }
+  }
+
   function cleanupActive() {
     activePauseFn = null;
     activeResumeFn = null;
@@ -457,6 +473,7 @@ export function createGatewayPlayer({
   function stop() {
     runToken++;
     queue = [];
+    cancelPendingPreempt();
     cleanupActive();
     emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
   }
@@ -587,21 +604,21 @@ export function createGatewayPlayer({
     });
   }
 
-  async function playProgressiveWav(response, playbackRate, token, title) {
-    const reader = response.body.getReader();
+  async function playProgressiveWav(response, playbackRate, token, title, preloaded = null) {
+    const reader = preloaded ? preloaded.reader : response.body.getReader();
     const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
 
     let ctx = null;
     let ctxIsShared = false;
-    let headerParsed = false;
+    let headerParsed = Boolean(preloaded);
     let headerBuf = new Uint8Array(0);
-    let leftover = new Uint8Array(0);
-    let audioFormat = DEFAULT_AUDIO_FORMAT;
-    let sampleRate = DEFAULT_SAMPLE_RATE;
-    let numChannels = DEFAULT_NUM_CHANNELS;
-    let bitsPerSample = DEFAULT_BITS_PER_SAMPLE;
+    let leftover = preloaded?.leftover || new Uint8Array(0);
+    let audioFormat = preloaded?.audioFormat ?? DEFAULT_AUDIO_FORMAT;
+    let sampleRate = preloaded?.sampleRate ?? DEFAULT_SAMPLE_RATE;
+    let numChannels = preloaded?.numChannels ?? DEFAULT_NUM_CHANNELS;
+    let bitsPerSample = preloaded?.bitsPerSample ?? DEFAULT_BITS_PER_SAMPLE;
     let nextStartTime = 0;
-    let streamDone = false;
+    let streamDone = Boolean(preloaded?.streamDone);
     let closed = false;
     let startedAudible = false;
     const sources = new Set();
@@ -751,7 +768,11 @@ export function createGatewayPlayer({
     };
 
     try {
-      while (!closed && token === runToken) {
+      if (preloaded?.initialPcm?.byteLength > 0) {
+        schedulePcm(preloaded.initialPcm);
+      }
+
+      while (!closed && !streamDone && token === runToken) {
         const { done, value } = await reader.read();
         if (done) break;
         if (!value || value.byteLength === 0) continue;
@@ -796,78 +817,248 @@ export function createGatewayPlayer({
     }
   }
 
-  async function drainQueue(token) {
-    while (token === runToken && queue.length > 0) {
+  /**
+   * 预加载一条语音直到具备立即发声条件（流式 WAV 读到首块可播 PCM，或 Blob 下载并修补完 WAV 头），
+   * 用于插队模式下「旧语音持续播、新语音就绪瞬间原子切换」的零真空期交接。
+   */
+  async function prepareJob(job, signal) {
+    let response = null;
+    try {
+      response = await job.request(signal);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('[tts] 请求网关音频失败:', err);
+      }
+      return null;
+    }
+
+    if (signal.aborted || !response || response.status === 204) {
+      return null;
+    }
+
+    const contentType = response.headers?.get?.('content-type') || '';
+    const useAudioElem = Boolean(preferAudioElement?.());
+    const canStreamWav =
+      !useAudioElem &&
+      job.stream &&
+      isWavContentType(contentType) &&
+      response.body &&
+      typeof response.body.getReader === 'function';
+
+    if (canStreamWav) {
+      const probe = acquireAudioContext(DEFAULT_SAMPLE_RATE);
+      if (probe?.ctx) {
+        if (!probe.shared && typeof probe.ctx.close === 'function') {
+          void probe.ctx.close().catch(() => {});
+        }
+        const reader = response.body.getReader();
+        let headerParsed = false;
+        let headerBuf = new Uint8Array(0);
+        let audioFormat = DEFAULT_AUDIO_FORMAT;
+        let sampleRate = DEFAULT_SAMPLE_RATE;
+        let numChannels = DEFAULT_NUM_CHANNELS;
+        let bitsPerSample = DEFAULT_BITS_PER_SAMPLE;
+        let initialPcm = new Uint8Array(0);
+        let streamDone = false;
+
+        try {
+          while (!signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) {
+              streamDone = true;
+              break;
+            }
+            if (!value || value.byteLength === 0) continue;
+
+            if (!headerParsed) {
+              headerBuf = concatBytes(headerBuf, value);
+              const parsed = parseWavHeader(headerBuf);
+              if (parsed) {
+                headerParsed = true;
+                audioFormat = parsed.audioFormat;
+                sampleRate = parsed.sampleRate;
+                numChannels = parsed.numChannels;
+                bitsPerSample = parsed.bitsPerSample;
+                const rem = headerBuf.slice(parsed.dataOffset);
+                headerBuf = new Uint8Array(0);
+                if (rem.byteLength > 0) initialPcm = concatBytes(initialPcm, rem);
+              } else if (
+                (headerBuf.byteLength >= 4 && readAscii(headerBuf, 0, 4) !== 'RIFF') ||
+                headerBuf.byteLength >= MAX_HEADER_PROBE_BYTES
+              ) {
+                headerParsed = true;
+                initialPcm = concatBytes(initialPcm, headerBuf);
+                headerBuf = new Uint8Array(0);
+              }
+            } else {
+              initialPcm = concatBytes(initialPcm, value);
+            }
+
+            const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
+            const frameBytes = Math.max(2, bytesPerSample * Math.max(1, numChannels));
+            if (headerParsed && initialPcm.byteLength >= frameBytes) {
+              break;
+            }
+          }
+        } catch (err) {
+          void reader.cancel().catch(() => {});
+          if (err?.name !== 'AbortError') {
+            console.warn('[tts] 预加载流式 WAV 失败:', err);
+          }
+          return null;
+        }
+
+        if (signal.aborted || initialPcm.byteLength === 0) {
+          void reader.cancel().catch(() => {});
+          return null;
+        }
+
+        return {
+          kind: 'stream',
+          response,
+          preloaded: {
+            reader,
+            audioFormat,
+            sampleRate,
+            numChannels,
+            bitsPerSample,
+            initialPcm,
+            leftover: new Uint8Array(0),
+            streamDone,
+          },
+        };
+      }
+    }
+
+    try {
+      const rawBlob = await response.blob();
+      if (signal.aborted || !rawBlob || rawBlob.size === 0) return null;
+      const blob = await normalizePlayableBlob(rawBlob, contentType);
+      if (signal.aborted || !blob || blob.size === 0) return null;
+      return { kind: 'blob', blob };
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('[tts] 读取音频 Blob 失败:', err);
+      }
+      return null;
+    }
+  }
+
+  function disposePrepared(prepared) {
+    if (prepared?.kind === 'stream') {
+      void prepared.preloaded?.reader?.cancel?.().catch(() => {});
+    }
+  }
+
+  async function playPrepared(job, prepared, token) {
+    if (!prepared || token !== runToken) {
+      disposePrepared(prepared);
+      return;
+    }
+    if (prepared.kind === 'stream') {
+      await playProgressiveWav(prepared.response, job.playbackRate, token, job.title, prepared.preloaded);
+    } else if (prepared.kind === 'blob') {
+      await playBlobAudio(prepared.blob, job.playbackRate, token, job.title);
+    }
+  }
+
+  async function drainQueue(token, initialEntry = null) {
+    let nextEntry = initialEntry;
+
+    while (token === runToken && (nextEntry || queue.length > 0)) {
+      if (nextEntry) {
+        const { job, prepared } = nextEntry;
+        nextEntry = null;
+        await playPrepared(job, prepared, token);
+        continue;
+      }
+
       const job = queue.shift();
       // 请求合成等待期间（TTFB）先标记为 active 但 audioActive: false，由静音保活兜底
-      emitState({ active: true, audioActive: false, paused: false, title: job.title });
+      emitState({ active: true, audioActive: false, paused: false, title: job.title, channel: '' });
 
       const controller = new AbortController();
       activeAbort = controller;
 
-      let response = null;
-      try {
-        response = await job.request(controller.signal);
-      } catch (err) {
-        if (err?.name !== 'AbortError') {
-          console.warn('[tts] 请求网关音频失败:', err);
-        }
+      const prepared = await prepareJob(job, controller.signal);
+      if (activeAbort === controller) {
+        activeAbort = null;
+      }
+      if (token !== runToken) {
+        disposePrepared(prepared);
+        break;
+      }
+      if (!prepared) {
         continue;
       }
 
-      if (token !== runToken || !response || response.status === 204) {
-        continue;
-      }
-
-      const contentType = response.headers?.get?.('content-type') || '';
-      const useAudioElem = Boolean(preferAudioElement?.());
-      const canStreamWav =
-        !useAudioElem &&
-        job.stream &&
-        isWavContentType(contentType) &&
-        response.body &&
-        typeof response.body.getReader === 'function';
-
-      if (canStreamWav) {
-        // 探测是否具备 AudioContext（无 Web Audio 环境回退 Blob）
-        const probe = acquireAudioContext(DEFAULT_SAMPLE_RATE);
-        if (probe?.ctx) {
-          if (!probe.shared && typeof probe.ctx.close === 'function') {
-            void probe.ctx.close().catch(() => {});
-          }
-          await playProgressiveWav(response, job.playbackRate, token, job.title);
-          continue;
-        }
-      }
-
-      try {
-        const rawBlob = await response.blob();
-        if (token !== runToken) break;
-        const blob = await normalizePlayableBlob(rawBlob, contentType);
-        if (token !== runToken) break;
-        await playBlobAudio(blob, job.playbackRate, token, job.title);
-      } catch (err) {
-        if (err?.name !== 'AbortError') {
-          console.warn('[tts] 读取音频 Blob 失败:', err);
-        }
-      }
+      await playPrepared(job, prepared, token);
     }
 
     if (token === runToken) {
       activeAbort = null;
-      emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
+      if (pendingPreempt) {
+        // 旧语音已自然播完但插队语音仍在预加载中：保持 active 维持保活租约，等待就绪接管
+        emitState({
+          active: true,
+          audioActive: false,
+          paused: false,
+          title: pendingPreempt.job.title,
+          channel: '',
+        });
+      } else {
+        emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
+      }
     }
+  }
+
+  function startPreemptPrepare(job) {
+    cancelPendingPreempt();
+    const mySeq = preemptSeq;
+    const controller = new AbortController();
+    pendingPreempt = { seq: mySeq, abort: controller, job };
+
+    void (async () => {
+      const prepared = await prepareJob(job, controller.signal);
+      if (mySeq !== preemptSeq || controller.signal.aborted) {
+        disposePrepared(prepared);
+        return;
+      }
+      pendingPreempt = null;
+
+      if (!prepared) {
+        // 新插队为 204 静默或请求失败：不打断正在播的旧语音；若旧语音已播完且无后续则正常收尾
+        if (!audioActive && queue.length === 0 && !activeAbort) {
+          emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
+        }
+        return;
+      }
+
+      // 新语音已就绪：同一时刻停止旧语音并无缝切入新语音
+      const nextToken = ++runToken;
+      cleanupActive();
+      void drainQueue(nextToken, { job, prepared });
+    })();
   }
 
   function enqueue(request, { playbackRate = 1, stream = true, interrupt = false, title = '' } = {}) {
     if (typeof request !== 'function') return false;
+    const job = { request, playbackRate, stream, title: String(title || '') };
+
     if (interrupt) {
+      if (audioActive) {
+        // 正在发声时插队：不立刻掐断当前语音，先清空旧排队并后台预加载新语音，就绪瞬间原子切换
+        queue = [];
+        startPreemptPrepare(job);
+        return true;
+      }
       stop();
     }
+
     const token = runToken;
-    queue.push({ request, playbackRate, stream, title: String(title || '') });
+    queue.push(job);
     if (!playing) {
-      emitState({ active: true, audioActive: false, paused: false, title: String(title || '') });
+      emitState({ active: true, audioActive: false, paused: false, title: job.title, channel: '' });
       void drainQueue(token);
     }
     return true;
