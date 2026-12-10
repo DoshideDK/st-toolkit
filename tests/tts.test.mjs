@@ -253,24 +253,34 @@ test('createGatewayPlayer：流式 WAV 分块调度、倍速播放、204 静默�
   assert.equal(scheduled[0].rate, 1.25);
   assert.equal(player.isPlaying(), false);
 
-  // 2. stop() 立即中止进行中的请求
-  let aborted = false;
+  // 2. 新声音到来（interrupt: true）直接顶掉旧请求并立即中止，不重叠播放
+  let firstAborted = false;
+  let secondStarted = false;
   player.enqueue(
     signal =>
       new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => {
-          aborted = true;
+          firstAborted = true;
           const err = new Error('Aborted');
           err.name = 'AbortError';
           reject(err);
         });
       }),
-    { stream: true },
+    { stream: true, interrupt: true },
   );
   await new Promise(r => setTimeout(r, 5));
-  player.stop();
-  assert.equal(aborted, true);
+  player.enqueue(
+    async () => {
+      secondStarted = true;
+      return new Response(null, { status: 204 });
+    },
+    { stream: true, interrupt: true },
+  );
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(firstAborted, true);
+  assert.equal(secondStarted, true);
   assert.equal(player.isPlaying(), false);
+  assert.equal(player.getQueueLength(), 0);
 });
 
 test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async () => {

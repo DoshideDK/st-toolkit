@@ -76,7 +76,7 @@ function resolveMessageText(st, message) {
  */
 export function speakListenMessage(
   text,
-  { interrupt = false, st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
+  { interrupt = true, st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
 ) {
   if (!settings?.listenMode) return false;
   const cleaned = cleanStMessageText(text);
@@ -224,7 +224,7 @@ export default {
       if (!msg) return;
       if (msg.is_user && !settings.narrateUser) return;
       const text = resolveMessageText(st, msg);
-      speakListenMessage(text, { interrupt: false, st, settings });
+      speakListenMessage(text, { interrupt: true, st, settings });
     };
 
     const unsubs = [
