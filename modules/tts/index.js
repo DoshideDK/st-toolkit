@@ -1,8 +1,8 @@
 /**
  * TTS Gateway 扩展模块
  *
- * 1. 注册「TTS Gateway」TTS Provider，对接统一语音网关 SpeechIR（/api/ir/speech）与音色库（/api/voices）。
- * 2. 提供多角色听书模式（listen）：直接调用网关 /api/listening（支持流式 WAV 边下边播、204 静默与按聊天绑定预设）。
+ * 所有网关配置（Endpoint、API Token、默认后端、格式、语速、流式、听书预设与角色音色）
+ * 统一收口在本模块管理，同时向 ST 原生 TTS 扩展注册极简「TTS Gateway」桥接 Provider。
  */
 
 import { LOG_PREFIX, SETTINGS_KEY } from '../../core/meta.js';
@@ -23,14 +23,21 @@ const CHAT_PRESET_METADATA_KEY = `${SETTINGS_KEY}_tts_preset_id`;
 let providerRegistered = false;
 let activeSettings = null;
 let activeSt = null;
-let syncPresetUiCallback = null;
-let refreshPresetUiCallback = null;
+let syncUiCallback = null;
 const player = createGatewayPlayer();
 
-export function getProviderSettings(st) {
-  const extTts = st?.getContext?.()?.extensionSettings?.tts;
-  const saved = extTts?.[TTS_GATEWAY_PROVIDER_NAME] || {};
-  return { ...DEFAULT_GATEWAY_SETTINGS, ...saved };
+export function getGatewaySettings(settings = activeSettings) {
+  const s = settings || {};
+  return {
+    ...DEFAULT_GATEWAY_SETTINGS,
+    endpoint: s.endpoint ?? DEFAULT_GATEWAY_SETTINGS.endpoint,
+    auth_token: s.auth_token ?? DEFAULT_GATEWAY_SETTINGS.auth_token,
+    backend: s.backend ?? DEFAULT_GATEWAY_SETTINGS.backend,
+    format: s.format ?? DEFAULT_GATEWAY_SETTINGS.format,
+    language: s.language ?? DEFAULT_GATEWAY_SETTINGS.language,
+    speed: s.speed ?? DEFAULT_GATEWAY_SETTINGS.speed,
+    stream: s.stream ?? DEFAULT_GATEWAY_SETTINGS.stream,
+  };
 }
 
 function getPlaybackRate(st) {
@@ -73,9 +80,6 @@ function resolveMessageText(st, message) {
 
 /**
  * 使用多角色听书模式（/api/listening）播报一条消息文本。
- * @param {string} text
- * @param {{ interrupt?: boolean, st?: object, settings?: object, fetchImpl?: typeof fetch }} [opts]
- * @returns {boolean} 是否成功入队
  */
 export function speakListenMessage(
   text,
@@ -85,15 +89,15 @@ export function speakListenMessage(
   const cleaned = cleanStMessageText(text);
   if (!cleaned) return false;
 
-  const providerSettings = getProviderSettings(st);
+  const cfg = getGatewaySettings(settings);
   const playbackRate = getPlaybackRate(st);
   const presetId = resolveEffectivePresetId(st, settings);
-  const useStream = Boolean(providerSettings.stream) && providerSettings.format === 'wav';
+  const useStream = Boolean(cfg.stream) && cfg.format === 'wav';
 
   return player.enqueue(
     signal =>
       requestListening(
-        providerSettings,
+        cfg,
         {
           text: cleaned,
           presetId,
@@ -110,7 +114,7 @@ export function speakListenMessage(
 }
 
 /**
- * 若未开听书模式但消息发送者在角色音色表里配了专属后端/说话人，直接按该角色配置走 SpeechIR 流式播报。
+ * 按角色音色表中的专属 { backend, voice } 走 SpeechIR（或标准引号过滤）流式播报。
  */
 export function speakRoleMessage(
   text,
@@ -124,21 +128,21 @@ export function speakRoleMessage(
   const cleaned = cleanStMessageText(text);
   if (!cleaned) return false;
 
-  const providerSettings = getProviderSettings(st);
+  const cfg = getGatewaySettings(settings);
   const playbackRate = getPlaybackRate(st);
-  const useStream = Boolean(providerSettings.stream) && providerSettings.format === 'wav';
+  const useStream = Boolean(cfg.stream) && cfg.format === 'wav';
 
   if (settings?.standardQuotesOnly) {
     return player.enqueue(
       signal =>
         requestListening(
-          providerSettings,
+          cfg,
           {
             text: cleaned,
             narration: false,
             dialogue: true,
             standardQuotesOnly: true,
-            defaultBackend: spec.backend || providerSettings.backend,
+            defaultBackend: spec.backend || cfg.backend,
             defaultVoice: spec.voice || '',
             enableCategoryFallback: false,
             stream: useStream,
@@ -152,10 +156,10 @@ export function speakRoleMessage(
   return player.enqueue(
     signal =>
       requestSpeechIr(
-        providerSettings,
+        cfg,
         {
           text: cleaned,
-          backend: spec.backend || providerSettings.backend,
+          backend: spec.backend || cfg.backend,
           voice: spec.voice || '',
           stream: useStream,
         },
@@ -181,14 +185,10 @@ async function ensureProviderRegistered(st) {
   }
   if (typeof st?.loadTtsModule !== 'function') return;
   try {
-    const { registerTtsProvider, saveTtsProviderSettings } = await st.loadTtsModule();
+    const { registerTtsProvider } = await st.loadTtsModule();
     if (typeof registerTtsProvider !== 'function') return;
     const ProviderClass = createGatewayTtsProviderClass({
-      saveTtsProviderSettings,
       getModuleSettings: () => activeSettings,
-      onGatewayConfigChanged: () => {
-        void refreshPresetUiCallback?.();
-      },
     });
     registerTtsProvider(TTS_GATEWAY_PROVIDER_NAME, ProviderClass);
     providerRegistered = true;
@@ -204,7 +204,9 @@ async function ensureProviderRegistered(st) {
 }
 
 /**
- * 捕获阶段拦截 .mes_narrate 点击，开启多角色听书模式时接管朗读避免重复播报。
+ * 捕获阶段拦截 .mes_narrate 点击：
+ * - 开启 listenMode 走 /api/listening；
+ * - 未开 listenMode 但该角色在角色音色表里配了专属后端/说话人时走 /api/ir/speech。
  */
 export function handleNarrateButtonClickCapture(
   e,
@@ -240,9 +242,10 @@ export default {
   id: 'tts',
   name: 'TTS Gateway',
   description:
-    '注册 TTS Gateway（对接 SpeechIR 与统一音色库），支持按角色独立配置后端/说话人及 /api/listening 多角色流式听书。',
+    '统一管理语音网关连接、角色后端/说话人映射与 /api/listening 多角色流式听书。',
   defaultSettings: {
     enabled: true,
+    ...DEFAULT_GATEWAY_SETTINGS,
     listenMode: false,
     autoPlay: true,
     narrateUser: false,
@@ -255,20 +258,18 @@ export default {
 
   service: {
     speak: (text, opts) => speakListenMessage(text, opts),
+    speakRole: (text, roleName, opts) => speakRoleMessage(text, roleName, opts),
     stop: () => player.stop(),
     isPlaying: () => player.isPlaying(),
   },
 
   renderSettings(container, ctx) {
     renderGatewayTtsSettings(container, ctx, {
-      getProviderSettings,
+      getGatewaySettings,
       getChatPresetId,
       setChatPresetId,
       onPresetSyncRegister: fn => {
-        syncPresetUiCallback = fn;
-      },
-      onPresetRefreshRegister: fn => {
-        refreshPresetUiCallback = fn;
+        syncUiCallback = fn;
       },
     });
   },
@@ -287,13 +288,17 @@ export default {
 
     const eventTypes = st?.getContext?.()?.eventTypes || {};
     const handleRendered = (messageId, isUser) => {
-      if (!settings.listenMode || !settings.autoPlay) return;
+      if (!settings.autoPlay) return;
       if (isUser && !settings.narrateUser) return;
       const msg = st.getContext()?.chat?.[messageId];
       if (!msg) return;
       if (msg.is_user && !settings.narrateUser) return;
       const text = resolveMessageText(st, msg);
-      speakListenMessage(text, { interrupt: true, st, settings });
+      if (settings.listenMode) {
+        speakListenMessage(text, { interrupt: true, st, settings });
+      } else {
+        speakRoleMessage(text, msg.name, { interrupt: true, st, settings });
+      }
     };
 
     const unsubs = [
@@ -306,7 +311,7 @@ export default {
       eventTypes.CHAT_CHANGED
         ? st.on(eventTypes.CHAT_CHANGED, () => {
             player.stop();
-            syncPresetUiCallback?.();
+            syncUiCallback?.();
           })
         : null,
       eventTypes.MESSAGE_SWIPED ? st.on(eventTypes.MESSAGE_SWIPED, () => player.stop()) : null,
@@ -320,8 +325,7 @@ export default {
       for (const unsub of unsubs) unsub();
       player.stop();
       setProviderOptionVisible(false);
-      syncPresetUiCallback = null;
-      refreshPresetUiCallback = null;
+      syncUiCallback = null;
       activeSettings = null;
       activeSt = null;
     });

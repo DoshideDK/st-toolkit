@@ -185,31 +185,19 @@ test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端
     { id: 'p1', name: '夜雨剧场', description: '多角色', roleCount: 2 },
   ]);
 
-  // Provider 首次加载且未选后端时，自动选首个启用的非 fake_tts 后端并拉取其音色
-  let nativeRefreshCount = 0;
-  let configChangedCount = 0;
+  // 极简 Provider 直接读取模块统一配置拉取音色
   const ProviderClass = createGatewayTtsProviderClass({
+    getModuleSettings: () => ({
+      endpoint: 'http://gw.local:8000',
+      auth_token: 'tok-1',
+      backend: 'cosyvoice3',
+    }),
     fetchImpl: mockFetch,
-    triggerNativeVoiceRefresh: () => {
-      nativeRefreshCount++;
-    },
-    onGatewayConfigChanged: () => {
-      configChangedCount++;
-    },
   });
   const provider = new ProviderClass();
-  provider.settings = { ...DEFAULT_GATEWAY_SETTINGS, endpoint: 'http://gw.local:8000', backend: '' };
   await provider.checkReady();
-  assert.equal(provider.settings.backend, 'cosyvoice3');
   assert.equal(provider.voices[0].voice_id, 'v1');
-  assert.equal(configChangedCount, 1);
-  assert.equal(nativeRefreshCount, 0);
-
-  // 切换后端后立即同步新音色并通知 ST 原生音色表重绘（无需刷新页面）
-  provider.settings.backend = 'fake_tts';
-  await provider.syncAll({ reloadBackends: false, notifyNative: true });
-  assert.equal(nativeRefreshCount, 1);
-  assert.equal(configChangedCount, 2);
+  assert.doesNotMatch(provider.settingsHtml, /<input|<select/);
 });
 
 test('GatewayTtsProvider：单角色走 SpeechIR，开启仅标准双引号走 /api/listening 并处理 204 静默', async () => {
@@ -226,23 +214,28 @@ test('GatewayTtsProvider：单角色走 SpeechIR，开启仅标准双引号走 /
     });
   };
 
-  let modSettings = { standardQuotesOnly: false };
+  let modSettings = {
+    ...DEFAULT_GATEWAY_SETTINGS,
+    endpoint: 'http://gw.local:8000',
+    backend: 'cosyvoice3',
+    standardQuotesOnly: false,
+  };
   const ProviderClass = createGatewayTtsProviderClass({
     getModuleSettings: () => modSettings,
     fetchImpl: mockFetch,
   });
   const provider = new ProviderClass();
-  provider.settings = { ...DEFAULT_GATEWAY_SETTINGS, endpoint: 'http://gw.local:8000' };
 
   // 1. 普通模式 -> POST /api/ir/speech
   const resp1 = await provider.fetchTtsGeneration('<think>skip</think>你好世界', 'v_demo');
   assert.equal(resp1.status, 200);
   assert.equal(requests[0].url, 'http://gw.local:8000/api/ir/speech?response_mode=audio');
   assert.equal(requests[0].body.input.raw_text, '你好世界');
+  assert.equal(requests[0].body.route.backend, 'cosyvoice3');
   assert.equal(requests[0].body.route.voice, 'v_demo');
 
   // 2. 开启仅标准双引号 -> POST /api/listening，且 204 时返回静音 WAV
-  modSettings = { standardQuotesOnly: true };
+  modSettings = { ...modSettings, standardQuotesOnly: true };
   return204 = true;
   const resp2 = await provider.fetchTtsGeneration('只有旁白无双引号', 'v_demo');
   assert.equal(resp2.status, 200);
@@ -420,6 +413,9 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
     handleNarrateButtonClickCapture(makeEvent(), {
       st: mockSt,
       settings: {
+        endpoint: 'http://gw.local:8000',
+        format: 'wav',
+        stream: false,
         listenMode: false,
         roleBindings: { 张三: { backend: 'gsv', voice: 'v_zhang' } },
       },
@@ -439,6 +435,9 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
     handleNarrateButtonClickCapture(makeEvent(), {
       st: mockSt,
       settings: {
+        endpoint: 'http://gw.local:8000',
+        format: 'wav',
+        stream: false,
         listenMode: true,
         narration: true,
         dialogue: true,

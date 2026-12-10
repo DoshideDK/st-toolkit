@@ -1,13 +1,16 @@
 /**
- * TTS Gateway 设置面板（复用 styles/panel.css 原语与模块 style.css）。
+ * TTS Gateway 统一设置面板（单一配置入口，复用 styles/panel.css 原语与模块 style.css）。
  *
- * - 听书模式开关与全局/当前聊天预设绑定
- * - 每个角色独立并排配置「后端」与「说话人（支持实时搜索）」
+ * - 网关连接（Endpoint / API Token）与默认合成参数（后端 / 格式 / 语种 / 语速 / 流式）
+ * - 多角色听书模式开关与全局/当前聊天预设绑定
+ * - 每个角色独立并排配置「后端」与「说话人（实时搜索）」
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
 import {
-  TTS_GATEWAY_PROVIDER_NAME,
+  AUDIO_FORMATS,
+  DEFAULT_GATEWAY_SETTINGS,
+  LANGUAGE_OPTIONS,
   fetchGatewayBackends,
   fetchGatewayVoices,
   fetchListeningPresets,
@@ -45,6 +48,37 @@ function populatePresetSelect($select, presets, selectedId, emptyLabel) {
   $select.value = selectedId || '';
 }
 
+function populateBackendSelect($select, backends, selectedId, emptyLabel) {
+  $select.innerHTML = '';
+
+  const emptyOpt = document.createElement('option');
+  emptyOpt.value = '';
+  emptyOpt.textContent = emptyLabel;
+  $select.appendChild(emptyOpt);
+
+  let found = !selectedId;
+  for (const b of backends) {
+    const opt = document.createElement('option');
+    opt.value = b.id;
+    opt.textContent = b.name;
+    if (b.id === selectedId) {
+      opt.selected = true;
+      found = true;
+    }
+    $select.appendChild(opt);
+  }
+
+  if (selectedId && !found) {
+    const offlineOpt = document.createElement('option');
+    offlineOpt.value = selectedId;
+    offlineOpt.textContent = selectedId;
+    offlineOpt.selected = true;
+    $select.appendChild(offlineOpt);
+  }
+
+  $select.value = selectedId || '';
+}
+
 function getCurrentChatCharacterName(st) {
   const ctx = st?.getContext?.();
   if (!ctx) return '';
@@ -59,11 +93,10 @@ export function renderGatewayTtsSettings(
   container,
   ctx,
   {
-    getProviderSettings,
+    getGatewaySettings,
     getChatPresetId,
     setChatPresetId,
     onPresetSyncRegister,
-    onPresetRefreshRegister,
   } = {},
 ) {
   const P = CSS_PREFIX;
@@ -73,12 +106,62 @@ export function renderGatewayTtsSettings(
     s.roleBindings = {};
   }
 
+  const formatOptionsHtml = AUDIO_FORMATS.map(
+    fmt => `<option value="${fmt}">${fmt.toUpperCase()}</option>`,
+  ).join('');
+  const langOptionsHtml = LANGUAGE_OPTIONS.map(
+    opt => `<option value="${opt.value}">${opt.label}</option>`,
+  ).join('');
+
   container.innerHTML = `
     <div class="${P}-form">
+      <div class="${P}-field">
+        <div class="${P}-inline-row">
+          <span class="${P}-field-label">网关连接（Endpoint / API Token）</span>
+          <button type="button" id="${ID}_refresh_gateway" class="stk-tts-icon-btn" title="重新连接并刷新后端、音色与预设">
+            <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="stk-tts-pair">
+          <input id="${ID}_endpoint" type="text" class="${P}-input" placeholder="http://127.0.0.1:8000" />
+          <input id="${ID}_token" type="password" class="${P}-input" placeholder="API Token (可选)" autocomplete="off" />
+        </div>
+        <p class="${P}-hint" id="${ID}_gateway_status">未连接</p>
+      </div>
+
+      <div class="${P}-field">
+        <span class="${P}-field-label">默认后端 / 格式</span>
+        <div class="stk-tts-pair">
+          <select id="${ID}_backend" class="${P}-select" title="默认后端"></select>
+          <select id="${ID}_format" class="${P}-select" title="音频格式">${formatOptionsHtml}</select>
+        </div>
+      </div>
+
+      <div class="${P}-field">
+        <span class="${P}-field-label">语种 / 语速</span>
+        <div class="stk-tts-pair">
+          <select id="${ID}_language" class="${P}-select" title="语种">${langOptionsHtml}</select>
+          <input id="${ID}_speed" type="number" class="${P}-input" min="0.5" max="2" step="0.05" title="语速 (0.5 ~ 2.0)" />
+        </div>
+      </div>
+
+      <label class="${P}-row" for="${ID}_stream">
+        <span class="${P}-row-text">
+          <span class="${P}-row-title">流式播放 (WAV)</span>
+          <span class="${P}-hint">WAV 格式下边合成边播，降低首字延迟。</span>
+        </span>
+        <span class="${P}-switch is-sm">
+          <input id="${ID}_stream" type="checkbox" />
+          <span class="${P}-switch-track" aria-hidden="true"></span>
+        </span>
+      </label>
+
+      <div class="${P}-divider"></div>
+
       <label class="${P}-row" for="${ID}_listen_mode">
         <span class="${P}-row-text">
           <span class="${P}-row-title">启用多角色听书模式 (listen)</span>
-          <span class="${P}-hint">通过网关 /api/listening 自动分角色流式播报；点击消息朗读按钮时接管。</span>
+          <span class="${P}-hint">通过 /api/listening 自动分角色流式播报；点击消息朗读按钮时接管。</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_listen_mode" type="checkbox" />
@@ -89,7 +172,7 @@ export function renderGatewayTtsSettings(
       <label class="${P}-row" for="${ID}_auto_play">
         <span class="${P}-row-text">
           <span class="${P}-row-title">AI 回复完成时自动播报</span>
-          <span class="${P}-hint">新声音到来时直接顶掉旧声音；建议关闭 ST 原生 TTS 自动生成。</span>
+          <span class="${P}-hint">新声音到来直接顶掉旧声音；建议关闭 ST 原生 TTS 自动生成。</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_auto_play" type="checkbox" />
@@ -143,12 +226,7 @@ export function renderGatewayTtsSettings(
       <div class="${P}-divider"></div>
 
       <div class="${P}-field">
-        <div class="${P}-inline-row">
-          <label class="${P}-field-label" for="${ID}_global_preset">听书预设（全局 / 当前聊天）</label>
-          <button type="button" id="${ID}_refresh_gateway" class="stk-tts-icon-btn" title="刷新后端、音色与预设">
-            <i class="fa-solid fa-rotate" aria-hidden="true"></i>
-          </button>
-        </div>
+        <span class="${P}-field-label">听书预设（全局 / 当前聊天）</span>
         <div class="stk-tts-pair">
           <select id="${ID}_global_preset" class="${P}-select" title="全局默认预设"></select>
           <select id="${ID}_chat_preset" class="${P}-select" title="当前聊天绑定预设"></select>
@@ -169,11 +247,17 @@ export function renderGatewayTtsSettings(
             <i class="fa-solid fa-plus" aria-hidden="true"></i>
           </button>
         </div>
-        <p class="${P}-hint" id="${ID}_gateway_status">网关地址与 Token 在 ST 原生 TTS 扩展「${TTS_GATEWAY_PROVIDER_NAME}」中配置。</p>
       </div>
     </div>
   `;
 
+  const $endpoint = container.querySelector(`#${ID}_endpoint`);
+  const $token = container.querySelector(`#${ID}_token`);
+  const $backend = container.querySelector(`#${ID}_backend`);
+  const $format = container.querySelector(`#${ID}_format`);
+  const $language = container.querySelector(`#${ID}_language`);
+  const $speed = container.querySelector(`#${ID}_speed`);
+  const $stream = container.querySelector(`#${ID}_stream`);
   const $listenMode = container.querySelector(`#${ID}_listen_mode`);
   const $autoPlay = container.querySelector(`#${ID}_auto_play`);
   const $narrateUser = container.querySelector(`#${ID}_narrate_user`);
@@ -194,6 +278,7 @@ export function renderGatewayTtsSettings(
   /** @type {Map<string, Array<{ name: string, voice_id: string }>>} */
   const voicesByBackend = new Map();
   let openPopoverCleanup = null;
+  let debounceTimer = null;
 
   function closeActivePopover() {
     if (openPopoverCleanup) {
@@ -208,8 +293,8 @@ export function renderGatewayTtsSettings(
     if (!force && voicesByBackend.has(key)) {
       return voicesByBackend.get(key);
     }
-    const providerSettings = getProviderSettings?.(ctx.st) || {};
-    const list = await fetchGatewayVoices({ ...providerSettings, backend: key });
+    const cfg = getGatewaySettings?.(s) || DEFAULT_GATEWAY_SETTINGS;
+    const list = await fetchGatewayVoices({ ...cfg, backend: key });
     voicesByBackend.set(key, list);
     return list;
   }
@@ -407,33 +492,9 @@ export function renderGatewayTtsSettings(
       const backendSelect = document.createElement('select');
       backendSelect.className = `${P}-select`;
       backendSelect.title = '选择后端';
+      populateBackendSelect(backendSelect, cachedBackends, spec.backend || '', '默认后端');
 
-      const defaultBackendOpt = document.createElement('option');
-      defaultBackendOpt.value = '';
-      defaultBackendOpt.textContent = '默认后端';
-      backendSelect.appendChild(defaultBackendOpt);
-
-      let foundBackend = !spec.backend;
-      for (const b of cachedBackends) {
-        const opt = document.createElement('option');
-        opt.value = b.id;
-        opt.textContent = b.name;
-        if (b.id === spec.backend) {
-          opt.selected = true;
-          foundBackend = true;
-        }
-        backendSelect.appendChild(opt);
-      }
-      if (spec.backend && !foundBackend) {
-        const offlineOpt = document.createElement('option');
-        offlineOpt.value = spec.backend;
-        offlineOpt.textContent = spec.backend;
-        offlineOpt.selected = true;
-        backendSelect.appendChild(offlineOpt);
-      }
-      backendSelect.value = spec.backend || '';
-
-      const effectiveBackend = spec.backend || getProviderSettings?.(ctx.st)?.backend || '';
+      const effectiveBackend = spec.backend || s.backend || '';
       const voicePicker = createSearchableVoicePicker({
         backendId: effectiveBackend,
         value: spec.voice || '',
@@ -453,14 +514,14 @@ export function renderGatewayTtsSettings(
           voice: '',
         };
         ctx.saveSettings();
-        const targetBackend = nextBackend || getProviderSettings?.(ctx.st)?.backend || '';
+        const targetBackend = nextBackend || s.backend || '';
         voicePicker.setBackend(targetBackend);
         voicePicker.setValue('');
         try {
           await ensureVoicesForBackend(targetBackend);
           voicePicker.setBackend(targetBackend);
         } catch (_) {
-          // 打开下拉时再提示错误
+          // 打开下拉时再提示
         }
       });
 
@@ -474,16 +535,16 @@ export function renderGatewayTtsSettings(
     const raw = $roleInput.value.trim() || getCurrentChatCharacterName(ctx.st);
     if (!raw) return;
     if (!s.roleBindings[raw]) {
-      const defaultBackend = getProviderSettings?.(ctx.st)?.backend || '';
-      s.roleBindings[raw] = { backend: defaultBackend, voice: '' };
+      s.roleBindings[raw] = { backend: s.backend || '', voice: '' };
       ctx.saveSettings();
     }
     $roleInput.value = '';
     renderRoleBindings();
   }
 
-  const syncPresetSelects = () => {
+  const syncAllSelects = () => {
     const chatPresetId = getChatPresetId?.(ctx.st) || '';
+    populateBackendSelect($backend, cachedBackends, s.backend || '', '自动路由');
     populatePresetSelect($globalPreset, cachedPresets, s.presetId || '', '全局：不用预设');
     populatePresetSelect($chatPreset, cachedPresets, chatPresetId, '本聊：跟随全局');
     renderRoleBindings();
@@ -491,18 +552,35 @@ export function renderGatewayTtsSettings(
 
   const refreshGatewayData = async () => {
     $refreshBtn.disabled = true;
+    $status.textContent = '正在连接网关...';
     voicesByBackend.clear();
     try {
-      const providerSettings = getProviderSettings?.(ctx.st);
-      const [presetsRes, backendsRes] = await Promise.allSettled([
-        fetchListeningPresets(providerSettings),
-        fetchGatewayBackends(providerSettings),
+      const cfg = getGatewaySettings?.(s) || DEFAULT_GATEWAY_SETTINGS;
+      const [backendsRes, presetsRes] = await Promise.allSettled([
+        fetchGatewayBackends(cfg),
+        fetchListeningPresets(cfg),
       ]);
-      if (presetsRes.status === 'fulfilled') cachedPresets = presetsRes.value;
-      if (backendsRes.status === 'fulfilled') cachedBackends = backendsRes.value;
+
+      const errors = [];
+      if (backendsRes.status === 'fulfilled') {
+        cachedBackends = backendsRes.value;
+        if (!s.backend && cachedBackends.length > 0) {
+          const preferred = cachedBackends.find(b => b.id !== 'fake_tts') || cachedBackends[0];
+          s.backend = preferred.id;
+          ctx.saveSettings();
+        }
+      } else {
+        errors.push(backendsRes.reason?.message || String(backendsRes.reason));
+      }
+
+      if (presetsRes.status === 'fulfilled') {
+        cachedPresets = presetsRes.value;
+      } else {
+        errors.push(presetsRes.reason?.message || String(presetsRes.reason));
+      }
 
       const backendsToPreload = new Set();
-      if (providerSettings?.backend) backendsToPreload.add(providerSettings.backend);
+      if (s.backend) backendsToPreload.add(s.backend);
       for (const spec of Object.values(s.roleBindings || {})) {
         if (spec?.backend) backendsToPreload.add(spec.backend);
       }
@@ -510,23 +588,83 @@ export function renderGatewayTtsSettings(
         [...backendsToPreload].map(be => ensureVoicesForBackend(be, { force: true })),
       );
 
-      syncPresetSelects();
-      $status.textContent = `已同步：${cachedBackends.length} 后端 · ${cachedPresets.length} 预设`;
-    } catch (err) {
-      syncPresetSelects();
-      $status.textContent = `同步失败 (${err?.message || err})`;
+      syncAllSelects();
+      if (errors.length === 0) {
+        $status.textContent = `已连接：${cachedBackends.length} 后端 · ${cachedPresets.length} 预设`;
+      } else {
+        $status.textContent = `连接异常：${errors[0]}`;
+      }
     } finally {
       $refreshBtn.disabled = false;
     }
   };
 
+  const scheduleRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void refreshGatewayData();
+    }, 350);
+  };
+
+  $endpoint.value = s.endpoint ?? DEFAULT_GATEWAY_SETTINGS.endpoint;
+  $token.value = s.auth_token ?? '';
+  $format.value = s.format ?? DEFAULT_GATEWAY_SETTINGS.format;
+  $language.value = s.language ?? DEFAULT_GATEWAY_SETTINGS.language;
+  $speed.value = String(s.speed ?? DEFAULT_GATEWAY_SETTINGS.speed);
+  $stream.checked = s.stream !== false;
   $listenMode.checked = Boolean(s.listenMode);
   $autoPlay.checked = Boolean(s.autoPlay);
   $narrateUser.checked = Boolean(s.narrateUser);
   $narration.checked = s.narration !== false;
   $dialogue.checked = s.dialogue !== false;
   $standardQuotes.checked = Boolean(s.standardQuotesOnly);
-  syncPresetSelects();
+  syncAllSelects();
+
+  $endpoint.addEventListener('input', () => {
+    s.endpoint = $endpoint.value.trim();
+    ctx.saveSettings();
+    scheduleRefresh();
+  });
+
+  $token.addEventListener('input', () => {
+    s.auth_token = $token.value.trim();
+    ctx.saveSettings();
+    scheduleRefresh();
+  });
+
+  $backend.addEventListener('change', async () => {
+    s.backend = $backend.value;
+    ctx.saveSettings();
+    try {
+      await ensureVoicesForBackend(s.backend, { force: true });
+    } catch (_) {
+      // 忽略
+    }
+    renderRoleBindings();
+  });
+
+  $format.addEventListener('change', () => {
+    s.format = $format.value;
+    ctx.saveSettings();
+  });
+
+  $language.addEventListener('change', () => {
+    s.language = $language.value;
+    ctx.saveSettings();
+  });
+
+  $speed.addEventListener('change', () => {
+    const num = parseFloat($speed.value);
+    s.speed = Number.isFinite(num) && num > 0 ? Math.min(2, Math.max(0.5, num)) : 1;
+    $speed.value = String(s.speed);
+    ctx.saveSettings();
+  });
+
+  $stream.addEventListener('change', () => {
+    s.stream = $stream.checked;
+    ctx.saveSettings();
+  });
 
   $listenMode.addEventListener('change', () => {
     s.listenMode = $listenMode.checked;
@@ -579,7 +717,6 @@ export function renderGatewayTtsSettings(
     void refreshGatewayData();
   });
 
-  onPresetSyncRegister?.(syncPresetSelects);
-  onPresetRefreshRegister?.(refreshGatewayData);
+  onPresetSyncRegister?.(syncAllSelects);
   void refreshGatewayData();
 }
