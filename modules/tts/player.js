@@ -10,8 +10,9 @@ const DEFAULT_NUM_CHANNELS = 1;
 const DEFAULT_BITS_PER_SAMPLE = 16;
 const DEFAULT_AUDIO_FORMAT = 1;
 const MAX_HEADER_PROBE_BYTES = 4096;
+const WAV_UNKNOWN_SIZE = 0xffffffff;
 
-// 极短 8kHz 8-bit 静音 WAV Data URL，仅用于 iOS 用户手势解锁共享 <audio> 元素
+// 极短 44.1kHz 16-bit 静音 WAV Data URL，仅用于 iOS 用户手势解锁共享 <audio> 元素
 const TINY_SILENCE_WAV_URL =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAACA';
 
@@ -82,6 +83,7 @@ export function parseWavHeader(bytes) {
         sampleRate: sampleRate || DEFAULT_SAMPLE_RATE,
         numChannels: numChannels || DEFAULT_NUM_CHANNELS,
         bitsPerSample: bitsPerSample || DEFAULT_BITS_PER_SAMPLE,
+        dataSizeOffset: offset + 4,
         dataOffset: bodyStart,
       };
     }
@@ -133,6 +135,57 @@ function defaultCreateAudioContext(sampleRate) {
   }
 }
 
+/**
+ * 修补流式 WAV 头部中的占位长度（0xFFFFFFFF / 0 / 越界值），
+ * 避免 iOS Safari / AVFoundation `<audio>` 拒绝解码流式 WAV Blob。
+ * 非 WAV 或头部长度已合法时返回 null。
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array | null}
+ */
+export function patchWavHeader(bytes) {
+  if (!bytes || bytes.byteLength < 44) return null;
+  const parsed = parseWavHeader(bytes);
+  if (!parsed) return null;
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const expectedRiffSize = bytes.byteLength - 8;
+  const expectedDataSize = bytes.byteLength - parsed.dataOffset;
+  const currentRiffSize = view.getUint32(4, true);
+  const currentDataSize = view.getUint32(parsed.dataSizeOffset, true);
+
+  const riffInvalid =
+    currentRiffSize === WAV_UNKNOWN_SIZE ||
+    currentRiffSize === 0 ||
+    currentRiffSize > expectedRiffSize;
+  const dataInvalid =
+    currentDataSize === WAV_UNKNOWN_SIZE ||
+    currentDataSize === 0 ||
+    currentDataSize > expectedDataSize;
+
+  if (!riffInvalid && !dataInvalid) return null;
+
+  const patched = new Uint8Array(bytes);
+  const outView = new DataView(patched.buffer, patched.byteOffset, patched.byteLength);
+  outView.setUint32(4, expectedRiffSize, true);
+  outView.setUint32(parsed.dataSizeOffset, expectedDataSize, true);
+  return patched;
+}
+
+async function normalizePlayableBlob(blob, contentType) {
+  if (!blob || blob.size < 44) return blob;
+  const maybeWav = isWavContentType(contentType) || isWavContentType(blob.type);
+  if (!maybeWav) return blob;
+  if (typeof blob.arrayBuffer !== 'function') return blob;
+  try {
+    const buf = await blob.arrayBuffer();
+    const patched = patchWavHeader(new Uint8Array(buf));
+    if (!patched) return blob;
+    return new Blob([patched], { type: 'audio/wav' });
+  } catch (_) {
+    return blob;
+  }
+}
+
 function isWavContentType(contentType) {
   const ct = String(contentType || '').toLowerCase();
   return ct.includes('audio/wav') || ct.includes('audio/x-wav') || ct.includes('audio/wave');
@@ -176,6 +229,7 @@ export function createGatewayPlayer({
   let sharedAudio = null;
   let sharedAudioUnlocked = false;
   let sharedAudioUnlocking = false;
+  let sharedAudioBusy = false;
   let stateListener = typeof onStateChange === 'function' ? onStateChange : null;
   let lastEmitted = { active: false, audioActive: false, paused: false, title: '' };
 
@@ -282,13 +336,16 @@ export function createGatewayPlayer({
    */
   function unlockAudio() {
     if (typeof createAudio === 'function') return;
-    if (sharedAudioUnlocked || sharedAudioUnlocking || audioActive) return;
+    if (sharedAudioUnlocked || sharedAudioUnlocking || sharedAudioBusy || audioActive) return;
     const { audio } = getOrCreateAudio();
     if (!audio || typeof audio.play !== 'function') return;
 
     sharedAudioUnlocking = true;
-    const prevSrc = audio.src;
-    if (!prevSrc) {
+    const hasSrc =
+      typeof audio.getAttribute === 'function'
+        ? Boolean(audio.getAttribute('src'))
+        : Boolean(audio.src);
+    if (!hasSrc) {
       audio.src = TINY_SILENCE_WAV_URL;
     }
     try {
@@ -298,12 +355,10 @@ export function createGatewayPlayer({
           () => {
             sharedAudioUnlocking = false;
             sharedAudioUnlocked = true;
-            if (!audioActive) {
+            // 若已被真实音频接管则不要暂停或篡改 src
+            if (!sharedAudioBusy && !audioActive) {
               try {
                 audio.pause?.();
-                if (!prevSrc) {
-                  audio.src = '';
-                }
               } catch (_) {
                 // 忽略
               }
@@ -316,7 +371,7 @@ export function createGatewayPlayer({
       } else {
         sharedAudioUnlocking = false;
         sharedAudioUnlocked = true;
-        if (!audioActive) {
+        if (!sharedAudioBusy && !audioActive) {
           audio.pause?.();
         }
       }
@@ -381,19 +436,27 @@ export function createGatewayPlayer({
       const url = createObjectURL(blob);
       const { audio, reusable } = getOrCreateAudio();
       let settled = false;
+      if (reusable) {
+        sharedAudioBusy = true;
+      }
 
       const finish = () => {
         if (settled) return;
         settled = true;
+        if (reusable) {
+          sharedAudioBusy = false;
+        }
         activePauseFn = null;
         activeResumeFn = null;
         try {
           audio.onended = null;
           audio.onerror = null;
           audio.pause?.();
-          if (reusable) {
-            audio.removeAttribute?.('src');
-            audio.src = '';
+          if (typeof audio.removeAttribute === 'function') {
+            audio.removeAttribute('src');
+            if (reusable) {
+              audio.load?.();
+            }
           } else {
             audio.src = '';
           }
@@ -436,10 +499,11 @@ export function createGatewayPlayer({
         finish();
       };
 
+      audio.src = url;
       if (Number.isFinite(playbackRate) && playbackRate > 0) {
+        audio.defaultPlaybackRate = playbackRate;
         audio.playbackRate = playbackRate;
       }
-      audio.src = url;
 
       try {
         const p = audio.play?.();
@@ -705,7 +769,9 @@ export function createGatewayPlayer({
       }
 
       try {
-        const blob = await response.blob();
+        const rawBlob = await response.blob();
+        if (token !== runToken) break;
+        const blob = await normalizePlayableBlob(rawBlob, contentType);
         if (token !== runToken) break;
         await playBlobAudio(blob, job.playbackRate, token, job.title);
       } catch (err) {

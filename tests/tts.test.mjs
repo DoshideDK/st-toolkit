@@ -20,6 +20,7 @@ import {
   createGatewayPlayer,
   int16BytesToFloat32,
   parseWavHeader,
+  patchWavHeader,
 } from '../modules/tts/player.js';
 import { st } from '../core/st-bridge.js';
 import { bus } from '../core/bus.js';
@@ -704,6 +705,103 @@ test('createGatewayPlayer：后台优先 <audio> 通道、状态钩子、pause/r
   assert.ok(stateLog.some(s => s.active && s.paused && !s.audioActive));
   assert.ok(stateLog.some(s => s.active && s.audioActive && s.title === '角色二'));
   assert.equal(stateLog.at(-1).active, false);
+});
+
+test('patchWavHeader 与 iOS <audio> 流式 WAV 头部修补及干净清理', async () => {
+  // 1. 标准 WAV 无需修补
+  const validWav = makeWavBytes([100, -100, 200, -200], 24000, 1);
+  assert.equal(patchWavHeader(validWav), null);
+
+  // 2. 流式 WAV 占位头（RIFF size = 0xFFFFFFFF, data size = 0xFFFFFFFF）自动修补为精确字节长度
+  const streamingWav = new Uint8Array(validWav);
+  const streamView = new DataView(streamingWav.buffer);
+  streamView.setUint32(4, 0xffffffff, true);
+  streamView.setUint32(40, 0xffffffff, true);
+
+  const patched = patchWavHeader(streamingWav);
+  assert.ok(patched);
+  const patchedView = new DataView(patched.buffer);
+  assert.equal(patchedView.getUint32(4, true), streamingWav.byteLength - 8);
+  assert.equal(patchedView.getUint32(40, true), streamingWav.byteLength - 44);
+
+  // 3. 播放器走 <audio> 通道时自动修补流式 WAV Blob，且在设 src 后再设 playbackRate，结束时不写 audio.src = ""
+  const capturedBlobs = [];
+  const ops = [];
+  let audioEl = null;
+  const player = createGatewayPlayer({
+    preferAudioElement: () => true,
+    createObjectURL: blob => {
+      capturedBlobs.push(blob);
+      return 'blob:patched-wav';
+    },
+    revokeObjectURL: () => {},
+    createAudio: () => {
+      let currentSrc = null;
+      audioEl = {
+        get src() {
+          return currentSrc ?? '';
+        },
+        set src(val) {
+          currentSrc = val;
+          ops.push(['setSrc', val]);
+        },
+        set playbackRate(val) {
+          ops.push(['setRate', val]);
+        },
+        defaultPlaybackRate: 1,
+        onended: null,
+        onerror: null,
+        removeAttribute(attr) {
+          if (attr === 'src') {
+            currentSrc = null;
+            ops.push(['removeAttr', 'src']);
+          }
+        },
+        load() {
+          ops.push(['load']);
+        },
+        play() {
+          ops.push(['play']);
+          return Promise.resolve();
+        },
+        pause() {
+          ops.push(['pause']);
+        },
+      };
+      return audioEl;
+    },
+  });
+
+  player.enqueue(
+    async () =>
+      new Response(streamingWav, {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav' },
+      }),
+    { playbackRate: 1.5, stream: true, title: '流式听书' },
+  );
+
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(capturedBlobs.length, 1);
+  const playedBytes = new Uint8Array(await capturedBlobs[0].arrayBuffer());
+  const playedView = new DataView(playedBytes.buffer);
+  assert.equal(playedView.getUint32(4, true), streamingWav.byteLength - 8);
+  assert.equal(playedView.getUint32(40, true), streamingWav.byteLength - 44);
+
+  const setSrcIdx = ops.findIndex(([k, v]) => k === 'setSrc' && v === 'blob:patched-wav');
+  const setRateIdx = ops.findIndex(([k, v]) => k === 'setRate' && v === 1.5);
+  assert.ok(setSrcIdx >= 0 && setRateIdx > setSrcIdx);
+
+  audioEl.onended?.();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(
+    ops.some(([k, v]) => k === 'setSrc' && v === ''),
+    false,
+  );
+  assert.equal(
+    ops.some(([k, v]) => k === 'removeAttr' && v === 'src'),
+    true,
+  );
 });
 
 test('tts 模块：切聊天不中断、排队/插队策略、bg:task:done 自动朗读与去重', async () => {

@@ -338,10 +338,10 @@ export default {
     const onNarrateClick = e => handleNarrateButtonClickCapture(e, { st, settings });
     const onUnlockGesture = () => player.unlockAudio();
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('click', onNarrateClick, true);
       document.addEventListener('touchend', onUnlockGesture, true);
       document.addEventListener('click', onUnlockGesture, true);
       document.addEventListener('keydown', onUnlockGesture, true);
+      document.addEventListener('click', onNarrateClick, true);
     }
 
     const speakAutoText = (text, roleName) => {
