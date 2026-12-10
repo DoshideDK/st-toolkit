@@ -22,6 +22,7 @@ let providerRegistered = false;
 let activeSettings = null;
 let activeSt = null;
 let syncPresetUiCallback = null;
+let refreshPresetUiCallback = null;
 const player = createGatewayPlayer();
 
 export function getProviderSettings(st) {
@@ -126,6 +127,9 @@ async function ensureProviderRegistered(st) {
     const ProviderClass = createGatewayTtsProviderClass({
       saveTtsProviderSettings,
       getModuleSettings: () => activeSettings,
+      onGatewayConfigChanged: () => {
+        void refreshPresetUiCallback?.();
+      },
     });
     registerTtsProvider(TTS_GATEWAY_PROVIDER_NAME, ProviderClass);
     providerRegistered = true;
@@ -202,6 +206,9 @@ export default {
       onPresetSyncRegister: fn => {
         syncPresetUiCallback = fn;
       },
+      onPresetRefreshRegister: fn => {
+        refreshPresetUiCallback = fn;
+      },
     });
   },
 
@@ -252,6 +259,7 @@ export default {
       player.stop();
       setProviderOptionVisible(false);
       syncPresetUiCallback = null;
+      refreshPresetUiCallback = null;
       activeSettings = null;
       activeSt = null;
     });

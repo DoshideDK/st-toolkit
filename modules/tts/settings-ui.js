@@ -42,7 +42,13 @@ function populatePresetSelect($select, presets, selectedId, emptyLabel) {
 export function renderGatewayTtsSettings(
   container,
   ctx,
-  { getProviderSettings, getChatPresetId, setChatPresetId, onPresetSyncRegister } = {},
+  {
+    getProviderSettings,
+    getChatPresetId,
+    setChatPresetId,
+    onPresetSyncRegister,
+    onPresetRefreshRegister,
+  } = {},
 ) {
   const P = CSS_PREFIX;
   const ID = `${P}_gwtts`;
@@ -222,5 +228,6 @@ export function renderGatewayTtsSettings(
   });
 
   onPresetSyncRegister?.(syncPresetSelects);
+  onPresetRefreshRegister?.(refreshPresets);
   void refreshPresets();
 }

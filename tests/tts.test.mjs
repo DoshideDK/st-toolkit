@@ -166,12 +166,30 @@ test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端
   ]);
 
   // Provider 首次加载且未选后端时，自动选首个启用的非 fake_tts 后端并拉取其音色
-  const ProviderClass = createGatewayTtsProviderClass({ fetchImpl: mockFetch });
+  let nativeRefreshCount = 0;
+  let configChangedCount = 0;
+  const ProviderClass = createGatewayTtsProviderClass({
+    fetchImpl: mockFetch,
+    triggerNativeVoiceRefresh: () => {
+      nativeRefreshCount++;
+    },
+    onGatewayConfigChanged: () => {
+      configChangedCount++;
+    },
+  });
   const provider = new ProviderClass();
   provider.settings = { ...DEFAULT_GATEWAY_SETTINGS, endpoint: 'http://gw.local:8000', backend: '' };
   await provider.checkReady();
   assert.equal(provider.settings.backend, 'cosyvoice3');
   assert.equal(provider.voices[0].voice_id, 'v1');
+  assert.equal(configChangedCount, 1);
+  assert.equal(nativeRefreshCount, 0);
+
+  // 切换后端后立即同步新音色并通知 ST 原生音色表重绘（无需刷新页面）
+  provider.settings.backend = 'fake_tts';
+  await provider.syncAll({ reloadBackends: false, notifyNative: true });
+  assert.equal(nativeRefreshCount, 1);
+  assert.equal(configChangedCount, 2);
 });
 
 test('GatewayTtsProvider：单角色走 SpeechIR，开启仅标准双引号走 /api/listening 并处理 204 静默', async () => {

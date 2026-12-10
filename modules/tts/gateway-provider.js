@@ -61,6 +61,8 @@ function escapeAttr(val) {
 export function createGatewayTtsProviderClass({
   saveTtsProviderSettings,
   getModuleSettings,
+  onGatewayConfigChanged,
+  triggerNativeVoiceRefresh,
   fetchImpl = fetch,
 } = {}) {
   return class TtsGatewayProvider {
@@ -70,9 +72,20 @@ export function createGatewayTtsProviderClass({
     backends = [];
     voices = [];
     defaultSettings = { ...DEFAULT_GATEWAY_SETTINGS };
+    _debounceTimer = null;
+    _inNativeRefresh = false;
+    _lastSyncAt = 0;
 
     processText(text) {
       return cleanStMessageText(String(text ?? ''));
+    }
+
+    setStatusText(text, isError = false) {
+      if (typeof $ !== 'function') return;
+      const $el = $('#stk_gw_status');
+      if (!$el.length) return;
+      $el.text(text);
+      $el.css('color', isError ? '#f48787' : '');
     }
 
     renderBackendOptions() {
@@ -95,6 +108,20 @@ export function createGatewayTtsProviderClass({
       $select.val(current);
     }
 
+    notifyNativeVoiceMapRefresh() {
+      if (this._inNativeRefresh) return;
+      if (typeof triggerNativeVoiceRefresh === 'function') {
+        triggerNativeVoiceRefresh();
+        return;
+      }
+      if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+        const btn = document.getElementById('tts_refresh');
+        if (btn && typeof btn.click === 'function') {
+          btn.click();
+        }
+      }
+    }
+
     async fetchBackends() {
       const list = await fetchGatewayBackends(this.settings, { fetchImpl });
       this.backends = list;
@@ -112,6 +139,38 @@ export function createGatewayTtsProviderClass({
       this.voices = list;
       this.ready = true;
       return list;
+    }
+
+    async syncAll({ reloadBackends = true, notifyNative = false } = {}) {
+      this.setStatusText('正在连接网关...');
+      try {
+        if (reloadBackends) {
+          await this.fetchBackends();
+        }
+        await this.fetchVoices();
+        this._lastSyncAt = Date.now();
+        const backendLabel = this.settings.backend || 'Auto';
+        this.setStatusText(
+          `已连接：${this.backends.length} 个后端，当前 [${backendLabel}] 共 ${this.voices.length} 个音色`,
+        );
+        onGatewayConfigChanged?.();
+        if (notifyNative) {
+          this.notifyNativeVoiceMapRefresh();
+        }
+      } catch (err) {
+        this.voices = [];
+        this.setStatusText(`连接失败：${err?.message || err}`, true);
+      }
+    }
+
+    scheduleSync({ reloadBackends = true, notifyNative = true } = {}) {
+      if (this._debounceTimer) {
+        clearTimeout(this._debounceTimer);
+      }
+      this._debounceTimer = setTimeout(() => {
+        this._debounceTimer = null;
+        void this.syncAll({ reloadBackends, notifyNative });
+      }, 350);
     }
 
     get settingsHtml() {
@@ -133,6 +192,14 @@ export function createGatewayTtsProviderClass({
         <label for="stk_gw_token">API Token (Bearer, optional):</label>
         <input id="stk_gw_token" type="password" class="text_pole" maxlength="250" value="${escapeAttr(s.auth_token)}" autocomplete="off"/>
 
+        <div style="display:flex;align-items:center;gap:6px;margin:4px 0;">
+          <button id="stk_gw_sync_btn" type="button" class="menu_button" style="width:auto;padding:4px 10px;">
+            <i class="fa-solid fa-rotate"></i>
+            <span>刷新后端与音色</span>
+          </button>
+          <small id="stk_gw_status" style="opacity:0.75;"></small>
+        </div>
+
         <label for="stk_gw_backend">Backend:</label>
         <select id="stk_gw_backend"><option value="">Auto</option></select>
 
@@ -152,7 +219,7 @@ export function createGatewayTtsProviderClass({
       `;
     }
 
-    onSettingsChange() {
+    onSettingsChange({ immediate = false } = {}) {
       const prevBackend = this.settings.backend;
       const prevEndpoint = this.settings.endpoint;
       const prevToken = this.settings.auth_token;
@@ -169,11 +236,17 @@ export function createGatewayTtsProviderClass({
       $('#stk_gw_speed_output').text(this.settings.speed);
       saveTtsProviderSettings?.();
 
-      if (this.settings.endpoint !== prevEndpoint || this.settings.auth_token !== prevToken) {
-        void this.checkReady();
+      const connectionChanged =
+        this.settings.endpoint !== prevEndpoint || this.settings.auth_token !== prevToken;
+      if (connectionChanged) {
+        if (immediate) {
+          void this.syncAll({ reloadBackends: true, notifyNative: true });
+        } else {
+          this.scheduleSync({ reloadBackends: true, notifyNative: true });
+        }
       } else if (this.settings.backend !== prevBackend) {
         this.voices = [];
-        void this.fetchVoices().catch(() => {});
+        void this.syncAll({ reloadBackends: false, notifyNative: true });
       }
     }
 
@@ -189,24 +262,37 @@ export function createGatewayTtsProviderClass({
       $('#stk_gw_speed_output').text(this.settings.speed);
       $('#stk_gw_stream').prop('checked', Boolean(this.settings.stream));
 
-      $('#stk_gw_endpoint').on('change', () => this.onSettingsChange());
-      $('#stk_gw_token').on('change', () => this.onSettingsChange());
-      $('#stk_gw_backend').on('change', () => this.onSettingsChange());
-      $('#stk_gw_format').on('change', () => this.onSettingsChange());
-      $('#stk_gw_language').on('change', () => this.onSettingsChange());
-      $('#stk_gw_speed').on('input', () => this.onSettingsChange());
-      $('#stk_gw_stream').on('change', () => this.onSettingsChange());
+      $('#stk_gw_endpoint').on('input', () => this.onSettingsChange({ immediate: false }));
+      $('#stk_gw_endpoint').on('change', () => this.onSettingsChange({ immediate: true }));
+      $('#stk_gw_token').on('input', () => this.onSettingsChange({ immediate: false }));
+      $('#stk_gw_token').on('change', () => this.onSettingsChange({ immediate: true }));
+      $('#stk_gw_backend').on('change', () => this.onSettingsChange({ immediate: true }));
+      $('#stk_gw_format').on('change', () => this.onSettingsChange({ immediate: true }));
+      $('#stk_gw_language').on('change', () => this.onSettingsChange({ immediate: true }));
+      $('#stk_gw_speed').on('input', () => this.onSettingsChange({ immediate: false }));
+      $('#stk_gw_stream').on('change', () => this.onSettingsChange({ immediate: true }));
+      $('#stk_gw_sync_btn').on('click', () => {
+        void this.syncAll({ reloadBackends: true, notifyNative: true });
+      });
 
       await this.checkReady();
     }
 
     async checkReady() {
-      await Promise.allSettled([this.fetchBackends()]);
-      await Promise.allSettled([this.fetchVoices()]);
+      await this.syncAll({ reloadBackends: true, notifyNative: false });
     }
 
     async onRefreshClick() {
-      await this.checkReady();
+      this._inNativeRefresh = true;
+      try {
+        // 若刚在 600ms 内完成过同步（例如由本 Provider 触发的 #tts_refresh），直接复用最新结果避免重复请求
+        if (Date.now() - this._lastSyncAt < 600 && this.voices.length > 0) {
+          return;
+        }
+        await this.syncAll({ reloadBackends: true, notifyNative: false });
+      } finally {
+        this._inNativeRefresh = false;
+      }
     }
 
     async fetchTtsVoiceObjects() {
