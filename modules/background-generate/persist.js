@@ -150,6 +150,7 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
   const finishedIso = new Date().toISOString();
   task.finishedIso = finishedIso;
   let wasVisible = false;
+  let emittedRendered = false;
 
   await enqueueWrite(task.chatKey, async () => {
     if (isPreppingPrompt()) {
@@ -193,6 +194,9 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
           if (!wasStopped) {
             try {
               await ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, liveMesId, genType);
+              if (isOnTargetSwipe) {
+                emittedRendered = true;
+              }
             } catch (_) {
               // 忽略扩展回调异常
             }
@@ -330,5 +334,5 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
     }
   });
 
-  return { wasVisible, finishedIso };
+  return { wasVisible, emittedRendered, finalText: task.text, finishedIso };
 }

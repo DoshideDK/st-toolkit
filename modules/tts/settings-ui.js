@@ -99,13 +99,18 @@ export function renderGatewayTtsSettings(
       <label class="${P}-row" for="${ID}_auto_play">
         <span class="${P}-row-text">
           <span class="${P}-row-title">AI 回复完成时自动播报</span>
-          <span class="${P}-hint">新声音到来直接顶掉旧声音；建议关闭 ST 原生 TTS 自动生成。</span>
+          <span class="${P}-hint">含后台生成完成的回复，建议关闭 ST 原生 TTS 自动生成。</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_auto_play" type="checkbox" />
           <span class="${P}-switch-track" aria-hidden="true"></span>
         </span>
       </label>
+
+      <div class="${P}-field">
+        <span class="${P}-field-label">播报队列</span>
+        <div id="${ID}_queue_mode_slot"></div>
+      </div>
 
       <label class="${P}-row" for="${ID}_narrate_user">
         <span class="${P}-row-text">
@@ -183,6 +188,7 @@ export function renderGatewayTtsSettings(
   const $stream = container.querySelector(`#${ID}_stream`);
   const $listenMode = container.querySelector(`#${ID}_listen_mode`);
   const $autoPlay = container.querySelector(`#${ID}_auto_play`);
+  const $queueModeSlot = container.querySelector(`#${ID}_queue_mode_slot`);
   const $narrateUser = container.querySelector(`#${ID}_narrate_user`);
   const $narration = container.querySelector(`#${ID}_narration`);
   const $dialogue = container.querySelector(`#${ID}_dialogue`);
@@ -477,6 +483,19 @@ export function renderGatewayTtsSettings(
   }
   $langSpeedPair.append(langPicker.el, speedStepper);
 
+  const queueModePicker = createStudioPicker({
+    value: s.queueMode === 'queue' ? 'queue' : 'interrupt',
+    getOptions: () => [
+      { value: 'interrupt', label: '插队' },
+      { value: 'queue', label: '排队' },
+    ],
+    onSelect: nextMode => {
+      s.queueMode = nextMode === 'queue' ? 'queue' : 'interrupt';
+      ctx.saveSettings();
+    },
+  });
+  $queueModeSlot.append(queueModePicker.el);
+
   // 全局预设 + 当前聊天预设
   const presetOptions = () => cachedPresets.map(p => ({ value: p.id, label: p.name }));
 
@@ -611,6 +630,7 @@ export function renderGatewayTtsSettings(
 
   const syncAllPickers = () => {
     defaultBackendPicker.setValue(s.backend || '');
+    queueModePicker.setValue(s.queueMode === 'queue' ? 'queue' : 'interrupt');
     globalPresetPicker.setValue(s.presetId || '');
     chatPresetPicker.setValue(getChatPresetId?.(ctx.st) || '');
     renderRoleBindings();

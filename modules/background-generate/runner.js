@@ -535,9 +535,18 @@ function runNativeBackgroundRequest(task, native, genType, promptMessages) {
       : '';
 
     const persistRes = await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
+    const resolvedText = typeof persistRes?.finalText === 'string' ? persistRes.finalText : finalText;
     task.status = wasStopped ? 'stopped' : 'done';
     recordRecentTask(task, task.status, '', { wasVisible: persistRes?.wasVisible });
-    bus.emit(wasStopped ? 'bg:task:stopped' : 'bg:task:done', taskSummary(task, { chars: finalText.length }));
+    bus.emit(
+      wasStopped ? 'bg:task:stopped' : 'bg:task:done',
+      taskSummary(task, {
+        chars: resolvedText.length,
+        text: resolvedText,
+        wasVisible: Boolean(persistRes?.wasVisible),
+        emittedRendered: Boolean(persistRes?.emittedRendered),
+      }),
+    );
     releaseKeepAlive(`bg:${task.id}`, {
       notify: !wasStopped,
       body: task.chName ? `「${task.chName}」回复已完成` : 'AI 回复已完成',

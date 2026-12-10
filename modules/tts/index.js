@@ -6,6 +6,7 @@
  */
 
 import { LOG_PREFIX, SETTINGS_KEY } from '../../core/meta.js';
+import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import {
   DEFAULT_GATEWAY_SETTINGS,
   TTS_GATEWAY_PROVIDER_NAME,
@@ -19,6 +20,17 @@ import { createGatewayPlayer } from './player.js';
 import { renderGatewayTtsSettings } from './settings-ui.js';
 
 const CHAT_PRESET_METADATA_KEY = `${SETTINGS_KEY}_tts_preset_id`;
+const TTS_KEEPALIVE_LEASE = 'tts:playback';
+
+export const QUEUE_MODES = Object.freeze([
+  { value: 'interrupt', label: '插队' },
+  { value: 'queue', label: '排队' },
+]);
+
+export function resolveInterrupt(explicitInterrupt, settings = activeSettings) {
+  if (typeof explicitInterrupt === 'boolean') return explicitInterrupt;
+  return settings?.queueMode !== 'queue';
+}
 
 let providerRegistered = false;
 let activeSettings = null;
@@ -83,7 +95,7 @@ function resolveMessageText(st, message) {
  */
 export function speakListenMessage(
   text,
-  { interrupt = true, st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
+  { interrupt, title = '', st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
 ) {
   if (!settings?.listenMode) return false;
   const cleaned = cleanStMessageText(text);
@@ -93,6 +105,7 @@ export function speakListenMessage(
   const playbackRate = getPlaybackRate(st);
   const presetId = resolveEffectivePresetId(st, settings);
   const useStream = Boolean(cfg.stream) && cfg.format === 'wav';
+  const shouldInterrupt = resolveInterrupt(interrupt, settings);
 
   return player.enqueue(
     signal =>
@@ -109,7 +122,7 @@ export function speakListenMessage(
         },
         { fetchImpl, signal },
       ),
-    { playbackRate, stream: useStream, interrupt },
+    { playbackRate, stream: useStream, interrupt: shouldInterrupt, title },
   );
 }
 
@@ -119,7 +132,7 @@ export function speakListenMessage(
 export function speakRoleMessage(
   text,
   roleName,
-  { interrupt = true, st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
+  { interrupt, title = '', st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
 ) {
   const roleMap = buildRoleVoicesMap(settings?.roleBindings);
   const spec = roleName ? roleMap[String(roleName).trim()] : null;
@@ -131,6 +144,8 @@ export function speakRoleMessage(
   const cfg = getGatewaySettings(settings);
   const playbackRate = getPlaybackRate(st);
   const useStream = Boolean(cfg.stream) && cfg.format === 'wav';
+  const shouldInterrupt = resolveInterrupt(interrupt, settings);
+  const resolvedTitle = title || String(roleName || '').trim();
 
   if (settings?.standardQuotesOnly) {
     return player.enqueue(
@@ -149,7 +164,7 @@ export function speakRoleMessage(
           },
           { fetchImpl, signal },
         ),
-      { playbackRate, stream: useStream, interrupt },
+      { playbackRate, stream: useStream, interrupt: shouldInterrupt, title: resolvedTitle },
     );
   }
 
@@ -165,7 +180,7 @@ export function speakRoleMessage(
         },
         { fetchImpl, signal },
       ),
-    { playbackRate, stream: useStream, interrupt },
+    { playbackRate, stream: useStream, interrupt: shouldInterrupt, title: resolvedTitle },
   );
 }
 
@@ -227,9 +242,10 @@ export function handleNarrateButtonClickCapture(
   if (!msg) return false;
 
   const text = resolveMessageText(st, msg);
+  const title = msg.name ? `朗读：${msg.name}` : '';
   const handled = settings?.listenMode
-    ? speakListenMessage(text, { interrupt: true, st, settings, fetchImpl })
-    : speakRoleMessage(text, msg.name, { interrupt: true, st, settings, fetchImpl });
+    ? speakListenMessage(text, { title, st, settings, fetchImpl })
+    : speakRoleMessage(text, msg.name, { title, st, settings, fetchImpl });
   if (!handled) return false;
 
   e.preventDefault?.();
@@ -248,6 +264,7 @@ export default {
     ...DEFAULT_GATEWAY_SETTINGS,
     listenMode: false,
     autoPlay: true,
+    queueMode: 'interrupt',
     narrateUser: false,
     narration: true,
     dialogue: true,
@@ -260,6 +277,9 @@ export default {
     speak: (text, opts) => speakListenMessage(text, opts),
     speakRole: (text, roleName, opts) => speakRoleMessage(text, roleName, opts),
     stop: () => player.stop(),
+    skip: () => player.skip(),
+    pause: () => player.pause(),
+    resume: () => player.resume(),
     isPlaying: () => player.isPlaying(),
   },
 
@@ -274,9 +294,20 @@ export default {
     });
   },
 
-  enable({ st, settings, saveSettings, loadStyle, onCleanup }) {
+  enable({ st, bus, settings, saveSettings, loadStyle, onCleanup }) {
     activeSt = st;
     activeSettings = settings;
+
+    // 同步播放器活动状态至通用后台保活租约：
+    // - 请求网关等待期间由静音保活兜底；
+    // - 真实音频开始发声时声明 providesAudio: true，无缝接管保活。
+    player.setStateListener(({ active, audioActive }) => {
+      if (active) {
+        acquireKeepAlive(TTS_KEEPALIVE_LEASE, { providesAudio: Boolean(audioActive) });
+      } else {
+        releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
+      }
+    });
 
     // 若用户之前在 ST 原生 TTS 面板里填过端点/Token，自动无感迁移到工具箱统一配置
     const legacyProvider = st?.getContext?.()?.extensionSettings?.tts?.[TTS_GATEWAY_PROVIDER_NAME];
@@ -305,9 +336,23 @@ export default {
     ensureProviderRegistered(st);
 
     const onNarrateClick = e => handleNarrateButtonClickCapture(e, { st, settings });
+    const onUnlockGesture = () => player.unlockAudio();
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('click', onNarrateClick, true);
+      document.addEventListener('touchend', onUnlockGesture, true);
+      document.addEventListener('click', onUnlockGesture, true);
+      document.addEventListener('keydown', onUnlockGesture, true);
     }
+
+    const speakAutoText = (text, roleName) => {
+      const cleaned = cleanStMessageText(String(text || ''));
+      if (!cleaned) return false;
+      const title = roleName ? `朗读：${roleName}` : '';
+      if (settings.listenMode) {
+        return speakListenMessage(cleaned, { title, st, settings });
+      }
+      return speakRoleMessage(cleaned, roleName, { title, st, settings });
+    };
 
     const eventTypes = st?.getContext?.()?.eventTypes || {};
     const handleRendered = (messageId, isUser) => {
@@ -317,11 +362,7 @@ export default {
       if (!msg) return;
       if (msg.is_user && !settings.narrateUser) return;
       const text = resolveMessageText(st, msg);
-      if (settings.listenMode) {
-        speakListenMessage(text, { interrupt: true, st, settings });
-      } else {
-        speakRoleMessage(text, msg.name, { interrupt: true, st, settings });
-      }
+      speakAutoText(text, msg.name);
     };
 
     const unsubs = [
@@ -331,22 +372,34 @@ export default {
       eventTypes.USER_MESSAGE_RENDERED
         ? st.on(eventTypes.USER_MESSAGE_RENDERED, id => handleRendered(id, true))
         : null,
+      // 切换聊天仅同步面板预设显示，不中断正在进行的朗读
       eventTypes.CHAT_CHANGED
         ? st.on(eventTypes.CHAT_CHANGED, () => {
-            player.stop();
             syncUiCallback?.();
           })
         : null,
-      eventTypes.MESSAGE_SWIPED ? st.on(eventTypes.MESSAGE_SWIPED, () => player.stop()) : null,
-      eventTypes.MESSAGE_DELETED ? st.on(eventTypes.MESSAGE_DELETED, () => player.stop()) : null,
+      // 后台生成完成时自动朗读（若已在当前可见分支触发过 CHARACTER_MESSAGE_RENDERED 则去重跳过）
+      bus?.on
+        ? bus.on('bg:task:done', detail => {
+            if (!settings.autoPlay) return;
+            if (detail?.emittedRendered) return;
+            if (!detail?.text) return;
+            speakAutoText(detail.text, detail.chName || '');
+          })
+        : null,
     ].filter(Boolean);
 
     onCleanup(() => {
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('click', onNarrateClick, true);
+        document.removeEventListener('touchend', onUnlockGesture, true);
+        document.removeEventListener('click', onUnlockGesture, true);
+        document.removeEventListener('keydown', onUnlockGesture, true);
       }
       for (const unsub of unsubs) unsub();
+      player.setStateListener(null);
       player.stop();
+      releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
       setProviderOptionVisible(false);
       syncUiCallback = null;
       activeSettings = null;
@@ -355,7 +408,9 @@ export default {
   },
 
   disable() {
+    player.setStateListener(null);
     player.stop();
+    releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
     setProviderOptionVisible(false);
   },
 };
