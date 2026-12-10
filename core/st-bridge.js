@@ -32,6 +32,27 @@ export function on(eventName, handler) {
 }
 
 let nativeModulesPromise = null;
+let ttsModulePromise = null;
+
+/**
+ * 按需加载并缓存 SillyTavern 原生 TTS 扩展导出接口。
+ */
+export function loadTtsModule() {
+  if (!ttsModulePromise) {
+    ttsModulePromise = (async () => {
+      const url = new URL('/scripts/extensions/tts/index.js', window.location.origin).href;
+      const mod = await import(url);
+      return {
+        registerTtsProvider: mod.registerTtsProvider,
+        saveTtsProviderSettings: mod.saveTtsProviderSettings,
+      };
+    })().catch(err => {
+      ttsModulePromise = null;
+      throw err;
+    });
+  }
+  return ttsModulePromise;
+}
 
 /**
  * 按需加载并缓存 SillyTavern 原生内部模块（基于主页面 URL 解析，不受扩展安装深度影响）。
@@ -257,6 +278,7 @@ export const st = {
   getContext,
   on,
   loadNativeModules,
+  loadTtsModule,
   normalizeFileName,
   getCurrentChatFileName,
   makeChatKey,

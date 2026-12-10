@@ -14,6 +14,7 @@ import snapshotManager from './modules/snapshot-manager/index.js';
 import smartAutoScroll from './modules/smart-auto-scroll/index.js';
 import contextCompress from './modules/context-compress/index.js';
 import branchExplorer from './modules/branch-explorer/index.js';
+import customTts from './modules/custom-tts/index.js';
 
 const MODULES = [
   backgroundGenerate,
@@ -24,6 +25,7 @@ const MODULES = [
   cacheUsageLog,
   iosKeepAlive,
   quoteFormat,
+  customTts,
   snapshotManager,
   smartAutoScroll,
   contextCompress,
