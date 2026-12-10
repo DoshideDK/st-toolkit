@@ -1,5 +1,6 @@
 /**
- * TTS Gateway 播放器（支持流式 WAV 边下边播、Blob 降级、倍速播放与 AbortController 立即打断）。
+ * TTS Gateway 播放器（支持流式 WAV 边下边播、iOS/后台共享 <audio> 通道、
+ * MediaSession 锁屏控制、排队/插队播放与 AbortController 立即打断）。
  *
  * 纯原生 ESM + Web Audio API（无 AudioWorklet Blob URL，避免 CSP 限制）。
  */
@@ -9,6 +10,10 @@ const DEFAULT_NUM_CHANNELS = 1;
 const DEFAULT_BITS_PER_SAMPLE = 16;
 const DEFAULT_AUDIO_FORMAT = 1;
 const MAX_HEADER_PROBE_BYTES = 4096;
+
+// 极短 8kHz 8-bit 静音 WAV Data URL，仅用于 iOS 用户手势解锁共享 <audio> 元素
+const TINY_SILENCE_WAV_URL =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAACA';
 
 function readAscii(bytes, offset, length) {
   let out = '';
@@ -25,6 +30,19 @@ function concatBytes(a, b) {
   merged.set(a, 0);
   merged.set(b, a.byteLength);
   return merged;
+}
+
+export function isIOSDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
+  return false;
+}
+
+function isPageInBackground() {
+  if (typeof document === 'undefined') return false;
+  return document.hidden === true || document.visibilityState === 'hidden';
 }
 
 /**
@@ -120,22 +138,196 @@ function isWavContentType(contentType) {
   return ct.includes('audio/wav') || ct.includes('audio/x-wav') || ct.includes('audio/wave');
 }
 
+function createReusableAudioElement() {
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const audio = document.createElement('audio');
+    audio.preload = 'auto';
+    audio.setAttribute('playsinline', '');
+    audio.setAttribute('webkit-playsinline', '');
+    audio.style.display = 'none';
+    document.body?.appendChild(audio);
+    return audio;
+  }
+  return new Audio();
+}
+
 /**
  * 创建网关音频队列播放器。
  */
 export function createGatewayPlayer({
-  createAudio = () => new Audio(),
+  createAudio = null,
   createAudioContext = defaultCreateAudioContext,
   createObjectURL = blob => URL.createObjectURL(blob),
   revokeObjectURL = url => URL.revokeObjectURL(url),
+  preferAudioElement = () => isIOSDevice() || isPageInBackground(),
+  onStateChange = null,
 } = {}) {
   let queue = [];
   let playing = false;
+  let paused = false;
+  let audioActive = false;
+  let currentTitle = '';
   let runToken = 0;
   let activeAbort = null;
   let activeCleanup = null;
+  let activePauseFn = null;
+  let activeResumeFn = null;
+
+  let sharedAudio = null;
+  let sharedAudioUnlocked = false;
+  let sharedAudioUnlocking = false;
+  let stateListener = typeof onStateChange === 'function' ? onStateChange : null;
+  let lastEmitted = { active: false, audioActive: false, paused: false, title: '' };
+
+  function getMediaSession() {
+    try {
+      return typeof navigator !== 'undefined' ? navigator.mediaSession || null : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function clearMediaSession() {
+    const ms = getMediaSession();
+    if (!ms) return;
+    try {
+      ms.playbackState = 'none';
+      for (const action of ['play', 'pause', 'stop', 'nexttrack']) {
+        try {
+          ms.setActionHandler?.(action, null);
+        } catch (_) {
+          // 忽略不支持的 action
+        }
+      }
+    } catch (_) {
+      // 忽略
+    }
+  }
+
+  function syncMediaSession({ active, audioActive: isAudible, paused: isPaused, title }) {
+    const ms = getMediaSession();
+    if (!ms) return;
+    if (!active) {
+      clearMediaSession();
+      return;
+    }
+    if (!isAudible && !isPaused) return;
+    try {
+      if (typeof MediaMetadata === 'function') {
+        ms.metadata = new MediaMetadata({
+          title: title || 'TTS 语音播报',
+          artist: 'SillyTavern',
+        });
+      }
+      ms.playbackState = isPaused ? 'paused' : 'playing';
+      const handlers = {
+        play: () => resume(),
+        pause: () => pause(),
+        stop: () => stop(),
+        nexttrack: () => skip(),
+      };
+      for (const [action, fn] of Object.entries(handlers)) {
+        try {
+          ms.setActionHandler?.(action, fn);
+        } catch (_) {
+          // 忽略不支持的 action
+        }
+      }
+    } catch (_) {
+      // 忽略不支持 MediaSession 的环境
+    }
+  }
+
+  function emitState(next) {
+    const state = {
+      active: Boolean(next.active),
+      audioActive: Boolean(next.audioActive),
+      paused: Boolean(next.paused),
+      title: String(next.title || ''),
+    };
+    playing = state.active;
+    audioActive = state.audioActive;
+    paused = state.paused;
+    currentTitle = state.title;
+
+    if (
+      state.active === lastEmitted.active &&
+      state.audioActive === lastEmitted.audioActive &&
+      state.paused === lastEmitted.paused &&
+      state.title === lastEmitted.title
+    ) {
+      return;
+    }
+    lastEmitted = state;
+    syncMediaSession(state);
+    try {
+      stateListener?.({ ...state });
+    } catch (_) {
+      // 忽略回调异常
+    }
+  }
+
+  function getOrCreateAudio() {
+    if (typeof createAudio === 'function') {
+      return { audio: createAudio(), reusable: false };
+    }
+    if (!sharedAudio) {
+      sharedAudio = createReusableAudioElement();
+    }
+    return { audio: sharedAudio, reusable: true };
+  }
+
+  /**
+   * 在用户手势内无感解锁共享 <audio> 通道，供 iOS 后台及异步队列连续播报复用。
+   */
+  function unlockAudio() {
+    if (typeof createAudio === 'function') return;
+    if (sharedAudioUnlocked || sharedAudioUnlocking || audioActive) return;
+    const { audio } = getOrCreateAudio();
+    if (!audio || typeof audio.play !== 'function') return;
+
+    sharedAudioUnlocking = true;
+    const prevSrc = audio.src;
+    if (!prevSrc) {
+      audio.src = TINY_SILENCE_WAV_URL;
+    }
+    try {
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(
+          () => {
+            sharedAudioUnlocking = false;
+            sharedAudioUnlocked = true;
+            if (!audioActive) {
+              try {
+                audio.pause?.();
+                if (!prevSrc) {
+                  audio.src = '';
+                }
+              } catch (_) {
+                // 忽略
+              }
+            }
+          },
+          () => {
+            sharedAudioUnlocking = false;
+          },
+        );
+      } else {
+        sharedAudioUnlocking = false;
+        sharedAudioUnlocked = true;
+        if (!audioActive) {
+          audio.pause?.();
+        }
+      }
+    } catch (_) {
+      sharedAudioUnlocking = false;
+    }
+  }
 
   function cleanupActive() {
+    activePauseFn = null;
+    activeResumeFn = null;
     if (activeAbort) {
       try {
         activeAbort.abort();
@@ -158,11 +350,28 @@ export function createGatewayPlayer({
   function stop() {
     runToken++;
     queue = [];
-    playing = false;
+    cleanupActive();
+    emitState({ active: false, audioActive: false, paused: false, title: '' });
+  }
+
+  function skip() {
+    if (!playing) return;
     cleanupActive();
   }
 
-  function playBlobAudio(blob, playbackRate, token) {
+  function pause() {
+    if (!playing || paused || typeof activePauseFn !== 'function') return;
+    activePauseFn();
+    emitState({ active: true, audioActive: false, paused: true, title: currentTitle });
+  }
+
+  function resume() {
+    if (!playing || !paused || typeof activeResumeFn !== 'function') return;
+    activeResumeFn();
+    emitState({ active: true, audioActive: true, paused: false, title: currentTitle });
+  }
+
+  function playBlobAudio(blob, playbackRate, token, title) {
     return new Promise(resolve => {
       if (token !== runToken || !blob || blob.size === 0) {
         resolve();
@@ -170,17 +379,24 @@ export function createGatewayPlayer({
       }
 
       const url = createObjectURL(blob);
-      const audio = createAudio();
+      const { audio, reusable } = getOrCreateAudio();
       let settled = false;
 
       const finish = () => {
         if (settled) return;
         settled = true;
+        activePauseFn = null;
+        activeResumeFn = null;
         try {
           audio.onended = null;
           audio.onerror = null;
           audio.pause?.();
-          audio.src = '';
+          if (reusable) {
+            audio.removeAttribute?.('src');
+            audio.src = '';
+          } else {
+            audio.src = '';
+          }
         } catch (_) {
           // 忽略
         }
@@ -196,6 +412,24 @@ export function createGatewayPlayer({
       };
 
       activeCleanup = finish;
+      activePauseFn = () => {
+        try {
+          audio.pause?.();
+        } catch (_) {
+          // 忽略
+        }
+      };
+      activeResumeFn = () => {
+        try {
+          const p = audio.play?.();
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => {});
+          }
+        } catch (_) {
+          // 忽略
+        }
+      };
+
       audio.onended = finish;
       audio.onerror = err => {
         console.warn('[tts] Blob 音频播放失败:', err);
@@ -209,11 +443,21 @@ export function createGatewayPlayer({
 
       try {
         const p = audio.play?.();
-        if (p && typeof p.catch === 'function') {
-          p.catch(err => {
-            console.warn('[tts] audio.play() 被拒绝:', err);
-            finish();
-          });
+        if (p && typeof p.then === 'function') {
+          p.then(
+            () => {
+              if (!settled && token === runToken) {
+                sharedAudioUnlocked = true;
+                emitState({ active: true, audioActive: true, paused: false, title });
+              }
+            },
+            err => {
+              console.warn('[tts] audio.play() 被拒绝:', err);
+              finish();
+            },
+          );
+        } else {
+          emitState({ active: true, audioActive: true, paused: false, title });
         }
       } catch (err) {
         console.warn('[tts] audio.play() 异常:', err);
@@ -222,7 +466,7 @@ export function createGatewayPlayer({
     });
   }
 
-  async function playProgressiveWav(response, playbackRate, token) {
+  async function playProgressiveWav(response, playbackRate, token, title) {
     const reader = response.body.getReader();
     const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
 
@@ -237,6 +481,7 @@ export function createGatewayPlayer({
     let nextStartTime = 0;
     let streamDone = false;
     let closed = false;
+    let startedAudible = false;
     const sources = new Set();
 
     let resolveEnded;
@@ -244,9 +489,23 @@ export function createGatewayPlayer({
       resolveEnded = r;
     });
 
+    const onVisibilityChange = () => {
+      if (!closed && ctx && ctx.state === 'suspended' && !paused && typeof ctx.resume === 'function') {
+        void ctx.resume().catch(() => {});
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
     const teardown = () => {
       if (closed) return;
       closed = true;
+      activePauseFn = null;
+      activeResumeFn = null;
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       void reader.cancel().catch(() => {});
       for (const src of sources) {
         try {
@@ -299,8 +558,18 @@ export function createGatewayPlayer({
       if (!ctx) {
         ctx = createAudioContext(sampleRate);
         if (!ctx) return;
+        activePauseFn = () => {
+          if (ctx && typeof ctx.suspend === 'function') {
+            void ctx.suspend().catch(() => {});
+          }
+        };
+        activeResumeFn = () => {
+          if (ctx && typeof ctx.resume === 'function') {
+            void ctx.resume().catch(() => {});
+          }
+        };
       }
-      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      if (ctx.state === 'suspended' && !paused && typeof ctx.resume === 'function') {
         void ctx.resume().catch(() => {});
       }
 
@@ -337,6 +606,11 @@ export function createGatewayPlayer({
         }
       };
       src.start(startAt);
+
+      if (!startedAudible) {
+        startedAudible = true;
+        emitState({ active: true, audioActive: true, paused: false, title });
+      }
     };
 
     try {
@@ -388,7 +662,8 @@ export function createGatewayPlayer({
   async function drainQueue(token) {
     while (token === runToken && queue.length > 0) {
       const job = queue.shift();
-      playing = true;
+      // 请求合成等待期间（TTFB）先标记为 active 但 audioActive: false，由静音保活兜底
+      emitState({ active: true, audioActive: false, paused: false, title: job.title });
 
       const controller = new AbortController();
       activeAbort = controller;
@@ -408,7 +683,9 @@ export function createGatewayPlayer({
       }
 
       const contentType = response.headers?.get?.('content-type') || '';
+      const useAudioElem = Boolean(preferAudioElement?.());
       const canStreamWav =
+        !useAudioElem &&
         job.stream &&
         isWavContentType(contentType) &&
         response.body &&
@@ -422,7 +699,7 @@ export function createGatewayPlayer({
           if (typeof probeCtx.close === 'function') {
             void probeCtx.close().catch(() => {});
           }
-          await playProgressiveWav(response, job.playbackRate, token);
+          await playProgressiveWav(response, job.playbackRate, token, job.title);
           continue;
         }
       }
@@ -430,7 +707,7 @@ export function createGatewayPlayer({
       try {
         const blob = await response.blob();
         if (token !== runToken) break;
-        await playBlobAudio(blob, job.playbackRate, token);
+        await playBlobAudio(blob, job.playbackRate, token, job.title);
       } catch (err) {
         if (err?.name !== 'AbortError') {
           console.warn('[tts] 读取音频 Blob 失败:', err);
@@ -439,29 +716,40 @@ export function createGatewayPlayer({
     }
 
     if (token === runToken) {
-      playing = false;
       activeAbort = null;
+      emitState({ active: false, audioActive: false, paused: false, title: '' });
     }
   }
 
-  function enqueue(request, { playbackRate = 1, stream = true, interrupt = false } = {}) {
+  function enqueue(request, { playbackRate = 1, stream = true, interrupt = false, title = '' } = {}) {
     if (typeof request !== 'function') return false;
     if (interrupt) {
       stop();
     }
     const token = runToken;
-    queue.push({ request, playbackRate, stream });
+    queue.push({ request, playbackRate, stream, title: String(title || '') });
     if (!playing) {
-      playing = true;
+      emitState({ active: true, audioActive: false, paused: false, title: String(title || '') });
       void drainQueue(token);
     }
     return true;
   }
 
+  function setStateListener(fn) {
+    stateListener = typeof fn === 'function' ? fn : null;
+  }
+
   return {
     enqueue,
     stop,
+    skip,
+    pause,
+    resume,
+    unlockAudio,
+    setStateListener,
     isPlaying: () => playing,
+    isAudioActive: () => audioActive,
+    isPaused: () => paused,
     getQueueLength: () => queue.length,
   };
 }
