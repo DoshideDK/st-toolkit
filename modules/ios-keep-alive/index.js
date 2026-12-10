@@ -7,14 +7,15 @@
  * - 每次收到完成通知（keepalive:notify）且页面在后台时，立即播放一次轻柔提示音，不中断进行中的保活
  * - 仅当所有活动租约归零且提示音播完后，才停止静音保活收尾
  */
-import { getActiveKeepAliveCount } from '../../shared/keep-alive.js';
+import { getActiveKeepAliveCount, hasActiveKeepAliveAudio } from '../../shared/keep-alive.js';
 import { createChimeWavUrl, createHiddenAudio, createSilenceWavUrl } from './audio.js';
 
 const LOG = '[iOS后台保活]';
 const SILENCE_DURATION_SEC = 15;
 const MAX_KEEP_ALIVE_MS = 10 * 60 * 1000;
 const STOP_GRACE_MS = 1500;
-const TRIGGER_SELECTOR = '#send_but, #option_regenerate, #option_continue, .swipe_right, .swipe_left, .mes_edit_done';
+const TRIGGER_SELECTOR =
+  '#send_but, #option_regenerate, #option_continue, .swipe_right, .swipe_left, .mes_edit_done, .mes_narrate';
 
 function isIOSDevice() {
   const ua = navigator.userAgent || '';
@@ -114,6 +115,16 @@ export default {
       }, MAX_KEEP_ALIVE_MS);
     }
 
+    function pauseSilenceElement() {
+      try {
+        if (!silenceAudio.paused) {
+          silenceAudio.pause();
+        }
+      } catch (err) {
+        console.warn(LOG, '暂停静音保活失败', err);
+      }
+    }
+
     function stopSilenceNow() {
       if (stopGraceTimer !== null) {
         clearTimeout(stopGraceTimer);
@@ -123,13 +134,17 @@ export default {
         clearTimeout(maxTimeoutTimer);
         maxTimeoutTimer = null;
       }
-      try {
-        if (!silenceAudio.paused) {
-          silenceAudio.pause();
-        }
-      } catch (err) {
-        console.warn(LOG, '停止静音保活失败', err);
+      pauseSilenceElement();
+    }
+
+    function yieldToExternalAudio() {
+      if (disposed) return;
+      if (stopGraceTimer !== null) {
+        clearTimeout(stopGraceTimer);
+        stopGraceTimer = null;
       }
+      refreshMaxTimeout();
+      pauseSilenceElement();
     }
 
     function startSilenceNow() {
@@ -141,6 +156,10 @@ export default {
       }
 
       refreshMaxTimeout();
+      if (hasActiveKeepAliveAudio()) {
+        pauseSilenceElement();
+        return;
+      }
       if (!chimePlaying) {
         updateMediaSession('AI 正在生成回复…');
       }
@@ -174,8 +193,15 @@ export default {
       if (disposed) return;
       const hasRemaining = getActiveKeepAliveCount() > 0;
       const body = detail?.body || 'AI 回复已完成';
-      updateMediaSession(hasRemaining ? '✅ 已完成一条回复，后台继续中…' : '✅ AI 回复已完成');
       tryWebNotification(body);
+
+      // 若已有真实音频（如 TTS）正在发声，不播提示音、不覆盖其锁屏 MediaSession
+      if (hasActiveKeepAliveAudio()) {
+        refreshMaxTimeout();
+        return;
+      }
+
+      updateMediaSession(hasRemaining ? '✅ 已完成一条回复，后台继续中…' : '✅ AI 回复已完成');
 
       if (!chimeReady) {
         chimeAudio.src = chimeUrl;
@@ -208,7 +234,11 @@ export default {
 
         if (getActiveKeepAliveCount() > 0) {
           refreshMaxTimeout();
-          updateMediaSession('AI 正在生成回复…');
+          if (hasActiveKeepAliveAudio()) {
+            pauseSilenceElement();
+          } else {
+            updateMediaSession('AI 正在生成回复…');
+          }
         } else if (gesturePrewarmTimer === null) {
           stopSilenceNow();
         }
@@ -241,7 +271,11 @@ export default {
           clearTimeout(gesturePrewarmTimer);
           gesturePrewarmTimer = null;
         }
-        startSilenceNow();
+        if (hasActiveKeepAliveAudio()) {
+          yieldToExternalAudio();
+        } else {
+          startSilenceNow();
+        }
       } else {
         scheduleStopIfIdle();
       }
@@ -261,7 +295,10 @@ export default {
 
         if (ok1) {
           unlocked = true;
-          if (getActiveKeepAliveCount() === 0 && gesturePrewarmTimer === null && !chimePlaying) {
+          if (
+            hasActiveKeepAliveAudio() ||
+            (getActiveKeepAliveCount() === 0 && gesturePrewarmTimer === null && !chimePlaying)
+          ) {
             silenceAudio.pause();
           }
         }

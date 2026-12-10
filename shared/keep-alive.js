@@ -16,19 +16,23 @@ function emitState() {
   bus.emit('keepalive:state', {
     activeCount: activeLeases.size,
     leaseIds: Array.from(activeLeases.keys()),
+    hasActiveAudio: hasActiveKeepAliveAudio(),
   });
 }
 
 /**
- * 声明一项需要后台保活的活动租约（同一 leaseId 重复调用幂等）。
+ * 声明或更新一项需要后台保活的活动租约。
+ * 当 meta.providesAudio 变化时也会通知消费端无缝切换静音兜底与真实音频。
  * @param {string} leaseId 唯一租约标识
- * @param {object} [meta] 可选附加信息
+ * @param {{ providesAudio?: boolean, [key: string]: any }} [meta] 可选附加信息
  */
 export function acquireKeepAlive(leaseId, meta = undefined) {
   if (!leaseId) return;
-  const existed = activeLeases.has(leaseId);
-  activeLeases.set(leaseId, { acquiredAt: Date.now(), meta });
-  if (!existed) {
+  const prev = activeLeases.get(leaseId);
+  const prevAudio = Boolean(prev?.meta?.providesAudio);
+  const nextAudio = Boolean(meta?.providesAudio);
+  activeLeases.set(leaseId, { acquiredAt: prev?.acquiredAt ?? Date.now(), meta });
+  if (!prev || prevAudio !== nextAudio) {
     emitState();
   }
 }
@@ -59,6 +63,16 @@ export function releaseKeepAlive(leaseId, { notify = false, title = '', body = '
  */
 export function getActiveKeepAliveCount() {
   return activeLeases.size;
+}
+
+/**
+ * 检查当前是否存在自带真实音频输出的活跃保活租约（例如 TTS 正在发声）。
+ */
+export function hasActiveKeepAliveAudio() {
+  for (const entry of activeLeases.values()) {
+    if (entry?.meta?.providesAudio) return true;
+  }
+  return false;
 }
 
 /**
