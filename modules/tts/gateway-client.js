@@ -108,6 +108,44 @@ export function buildSpeechIrPayload({
 }
 
 /**
+ * 过滤音色列表（支持按名称或 ID 大小写不敏感子串搜索）。
+ * @param {Array<{ name: string, voice_id: string }>} voices
+ * @param {string} query
+ */
+export function filterVoicesByQuery(voices, query) {
+  if (!Array.isArray(voices)) return [];
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q) return voices;
+  return voices.filter(
+    v =>
+      String(v?.name || '').toLowerCase().includes(q) ||
+      String(v?.voice_id || '').toLowerCase().includes(q),
+  );
+}
+
+/**
+ * 将角色绑定对象转换为 /api/listening 的 role_voices 覆盖格式。
+ * @param {Record<string, { backend?: string, voice?: string }>} roleBindings
+ * @returns {Record<string, { backend?: string, voice?: string }>}
+ */
+export function buildRoleVoicesMap(roleBindings) {
+  if (!roleBindings || typeof roleBindings !== 'object') return {};
+  const out = {};
+  for (const [rawRole, rawSpec] of Object.entries(roleBindings)) {
+    const role = String(rawRole ?? '').trim();
+    if (!role || !rawSpec || typeof rawSpec !== 'object') continue;
+    const backend = String(rawSpec.backend ?? '').trim();
+    const voice = String(rawSpec.voice ?? '').trim();
+    if (!backend && !voice) continue;
+    const entry = {};
+    if (backend) entry.backend = backend;
+    if (voice) entry.voice = voice;
+    out[role] = entry;
+  }
+  return out;
+}
+
+/**
  * 构造多角色听书请求体（POST /api/listening）。
  */
 export function buildListeningPayload({
@@ -118,6 +156,7 @@ export function buildListeningPayload({
   standardQuotesOnly = false,
   defaultVoice = '',
   defaultBackend = '',
+  roleVoices,
   enableCategoryFallback,
   language = 'zh',
   speed = 1,
@@ -144,6 +183,11 @@ export function buildListeningPayload({
 
   const cleanVoice = String(defaultVoice ?? '').trim();
   if (cleanVoice) payload.default_voice = cleanVoice;
+
+  const normalizedRoleVoices = buildRoleVoicesMap(roleVoices);
+  if (Object.keys(normalizedRoleVoices).length > 0) {
+    payload.role_voices = normalizedRoleVoices;
+  }
 
   if (standardQuotesOnly) {
     payload.quote_pairs = [...STANDARD_QUOTE_PAIRS];

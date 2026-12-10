@@ -1,0 +1,217 @@
+/* TTS Gateway 模块扩展样式（角色后端/说话人并排配置与可搜索音色浮层） */
+
+.stk-tts-role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stk-tts-role-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.stk-tts-role-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.stk-tts-role-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--SmartThemeBodyColor, inherit);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stk-tts-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--SmartThemeBodyColor, inherit);
+  opacity: 0.55;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, background 0.14s ease;
+}
+
+.stk-tts-icon-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.stk-tts-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
+.stk-tts-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.stk-tts-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  margin: 0;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: rgba(0, 0, 0, 0.24);
+  color: var(--SmartThemeBodyColor, inherit);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.stk-tts-picker-trigger:hover {
+  border-color: color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.28)) 100%, rgba(255, 255, 255, 0.25));
+}
+
+.stk-tts-picker-trigger:focus-visible {
+  border-color: rgba(120, 162, 214, 0.58);
+}
+
+.stk-tts-picker-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stk-tts-picker-label.is-placeholder {
+  opacity: 0.55;
+}
+
+.stk-tts-picker-caret {
+  font-size: 10px;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.stk-tts-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 999;
+  width: max(100%, 210px);
+  max-width: min(280px, 85vw);
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+  background: var(--SmartThemeBlurTintColor, rgba(22, 24, 30, 0.97));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  box-sizing: border-box;
+}
+
+.stk-tts-popover[hidden] {
+  display: none !important;
+}
+
+.stk-tts-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  margin: 0;
+  border-radius: 5px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: rgba(0, 0, 0, 0.32);
+  color: var(--SmartThemeBodyColor, inherit);
+  font-size: 12px;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.stk-tts-search:focus {
+  border-color: rgba(120, 162, 214, 0.65);
+}
+
+.stk-tts-options {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stk-tts-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  margin: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--SmartThemeBodyColor, inherit);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.stk-tts-option:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.stk-tts-option.is-active {
+  background: rgba(96, 142, 198, 0.32);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.stk-tts-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stk-tts-empty {
+  padding: 8px 6px;
+  font-size: 11.5px;
+  opacity: 0.58;
+  text-align: center;
+}
+
+.stk-tts-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stk-tts-add-row > .stk-input {
+  flex: 1;
+  min-width: 0;
+}

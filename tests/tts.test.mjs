@@ -7,11 +7,13 @@ import {
   TTS_GATEWAY_PROVIDER_NAME,
   buildAuthHeaders,
   buildListeningPayload,
+  buildRoleVoicesMap,
   buildSpeechIrPayload,
   cleanStMessageText,
   fetchGatewayBackends,
   fetchGatewayVoices,
   fetchListeningPresets,
+  filterVoicesByQuery,
 } from '../modules/tts/gateway-client.js';
 import { createGatewayTtsProviderClass } from '../modules/tts/gateway-provider.js';
 import {
@@ -93,6 +95,10 @@ test('SpeechIR 与 Listening 请求体及鉴权头构造正确', () => {
     dialogue: true,
     standardQuotesOnly: true,
     defaultBackend: 'cosyvoice3',
+    roleVoices: {
+      张三: { backend: 'gsv', voice: 'v_zhang' },
+      空项: { backend: '', voice: '' },
+    },
     speed: 1.0,
     format: 'wav',
     stream: true,
@@ -104,6 +110,20 @@ test('SpeechIR 与 Listening 请求体及鉴权头构造正确', () => {
   assert.equal(listen.stream, true);
   assert.equal(listen.response_mode, 'audio');
   assert.deepEqual(listen.quote_pairs, [...STANDARD_QUOTE_PAIRS]);
+  assert.deepEqual(listen.role_voices, { 张三: { backend: 'gsv', voice: 'v_zhang' } });
+  assert.deepEqual(
+    buildRoleVoicesMap({ A: { backend: 'b1', voice: 'v1' }, B: { backend: '', voice: '' } }),
+    { A: { backend: 'b1', voice: 'v1' } },
+  );
+
+  // 音色搜索过滤同时匹配名称与 ID
+  const voices = [
+    { name: '温柔女声', voice_id: 'female_gentle_01' },
+    { name: '沉稳男声', voice_id: 'male_calm_02' },
+  ];
+  assert.equal(filterVoicesByQuery(voices, '温柔').length, 1);
+  assert.equal(filterVoicesByQuery(voices, 'CALM')[0].voice_id, 'male_calm_02');
+  assert.equal(filterVoicesByQuery(voices, '').length, 2);
 });
 
 test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端与音色独立拉取', async () => {
@@ -339,7 +359,7 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
   const chatMetadata = {};
   const mockSt = {
     getContext: () => ({
-      chat: [{ mes: '张三笑道：“今天天气真好！”' }],
+      chat: [{ name: '张三', mes: '张三笑道：“今天天气真好！”' }],
       chatMetadata,
       saveChat: () => {
         saveChatCount++;
@@ -379,17 +399,17 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
     stopImmediatePropagation: () => { stopped = true; },
   });
 
-  // 关闭 listenMode 时放行
+  // 关闭 listenMode 且无角色绑定时放行
   assert.equal(
     handleNarrateButtonClickCapture(makeEvent(), {
       st: mockSt,
-      settings: { listenMode: false },
+      settings: { listenMode: false, roleBindings: {} },
     }),
     false,
   );
   assert.equal(prevented, false);
 
-  // 开启 listenMode 时接管并请求 POST /api/listening（携带当前聊天预设）
+  // 关闭 listenMode 但配置了该角色专属后端+说话人时，接管并走 SpeechIR
   const seen = [];
   const mockFetch = async (url, init) => {
     seen.push({ url, body: JSON.parse(init.body) });
@@ -399,7 +419,32 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
   assert.equal(
     handleNarrateButtonClickCapture(makeEvent(), {
       st: mockSt,
-      settings: { listenMode: true, narration: true, dialogue: true, presetId: 'global_p' },
+      settings: {
+        listenMode: false,
+        roleBindings: { 张三: { backend: 'gsv', voice: 'v_zhang' } },
+      },
+      fetchImpl: mockFetch,
+    }),
+    true,
+  );
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(seen[0].url, 'http://gw.local:8000/api/ir/speech?response_mode=audio');
+  assert.equal(seen[0].body.route.backend, 'gsv');
+  assert.equal(seen[0].body.route.voice, 'v_zhang');
+
+  // 开启 listenMode 时接管并请求 POST /api/listening（携带当前聊天预设 + 角色覆盖）
+  prevented = false;
+  stopped = false;
+  assert.equal(
+    handleNarrateButtonClickCapture(makeEvent(), {
+      st: mockSt,
+      settings: {
+        listenMode: true,
+        narration: true,
+        dialogue: true,
+        presetId: 'global_p',
+        roleBindings: { 张三: { backend: 'cosyvoice3', voice: 'v_cosy' } },
+      },
       fetchImpl: mockFetch,
     }),
     true,
@@ -407,8 +452,9 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
   assert.equal(prevented, true);
   assert.equal(stopped, true);
   await new Promise(r => setTimeout(r, 20));
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].url, 'http://gw.local:8000/api/listening');
-  assert.equal(seen[0].body.preset_id, 'chat_p');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].url, 'http://gw.local:8000/api/listening');
+  assert.equal(seen[1].body.preset_id, 'chat_p');
+  assert.deepEqual(seen[1].body.role_voices, { 张三: { backend: 'cosyvoice3', voice: 'v_cosy' } });
   ttsModule.service.stop();
 });

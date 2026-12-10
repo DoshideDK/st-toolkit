@@ -9,8 +9,10 @@ import { LOG_PREFIX, SETTINGS_KEY } from '../../core/meta.js';
 import {
   DEFAULT_GATEWAY_SETTINGS,
   TTS_GATEWAY_PROVIDER_NAME,
+  buildRoleVoicesMap,
   cleanStMessageText,
   requestListening,
+  requestSpeechIr,
 } from './gateway-client.js';
 import { createGatewayTtsProviderClass } from './gateway-provider.js';
 import { createGatewayPlayer } from './player.js';
@@ -98,6 +100,63 @@ export function speakListenMessage(
           narration: settings.narration !== false,
           dialogue: settings.dialogue !== false,
           standardQuotesOnly: Boolean(settings.standardQuotesOnly),
+          roleVoices: settings.roleBindings,
+          stream: useStream,
+        },
+        { fetchImpl, signal },
+      ),
+    { playbackRate, stream: useStream, interrupt },
+  );
+}
+
+/**
+ * 若未开听书模式但消息发送者在角色音色表里配了专属后端/说话人，直接按该角色配置走 SpeechIR 流式播报。
+ */
+export function speakRoleMessage(
+  text,
+  roleName,
+  { interrupt = true, st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
+) {
+  const roleMap = buildRoleVoicesMap(settings?.roleBindings);
+  const spec = roleName ? roleMap[String(roleName).trim()] : null;
+  if (!spec) return false;
+
+  const cleaned = cleanStMessageText(text);
+  if (!cleaned) return false;
+
+  const providerSettings = getProviderSettings(st);
+  const playbackRate = getPlaybackRate(st);
+  const useStream = Boolean(providerSettings.stream) && providerSettings.format === 'wav';
+
+  if (settings?.standardQuotesOnly) {
+    return player.enqueue(
+      signal =>
+        requestListening(
+          providerSettings,
+          {
+            text: cleaned,
+            narration: false,
+            dialogue: true,
+            standardQuotesOnly: true,
+            defaultBackend: spec.backend || providerSettings.backend,
+            defaultVoice: spec.voice || '',
+            enableCategoryFallback: false,
+            stream: useStream,
+          },
+          { fetchImpl, signal },
+        ),
+      { playbackRate, stream: useStream, interrupt },
+    );
+  }
+
+  return player.enqueue(
+    signal =>
+      requestSpeechIr(
+        providerSettings,
+        {
+          text: cleaned,
+          backend: spec.backend || providerSettings.backend,
+          voice: spec.voice || '',
           stream: useStream,
         },
         { fetchImpl, signal },
@@ -151,7 +210,6 @@ export function handleNarrateButtonClickCapture(
   e,
   { st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
 ) {
-  if (!settings?.listenMode) return false;
   const rawTarget = e?.target;
   const target = rawTarget?.nodeType === 1 ? rawTarget : rawTarget?.parentElement;
   if (!target || typeof target.closest !== 'function') return false;
@@ -167,7 +225,9 @@ export function handleNarrateButtonClickCapture(
   if (!msg) return false;
 
   const text = resolveMessageText(st, msg);
-  const handled = speakListenMessage(text, { interrupt: true, st, settings, fetchImpl });
+  const handled = settings?.listenMode
+    ? speakListenMessage(text, { interrupt: true, st, settings, fetchImpl })
+    : speakRoleMessage(text, msg.name, { interrupt: true, st, settings, fetchImpl });
   if (!handled) return false;
 
   e.preventDefault?.();
@@ -180,7 +240,7 @@ export default {
   id: 'tts',
   name: 'TTS Gateway',
   description:
-    '注册 TTS Gateway（对接 SpeechIR 与统一音色库），并提供基于 /api/listening 的多角色流式听书模式。',
+    '注册 TTS Gateway（对接 SpeechIR 与统一音色库），支持按角色独立配置后端/说话人及 /api/listening 多角色流式听书。',
   defaultSettings: {
     enabled: true,
     listenMode: false,
@@ -190,6 +250,7 @@ export default {
     dialogue: true,
     standardQuotesOnly: false,
     presetId: '',
+    roleBindings: {},
   },
 
   service: {
@@ -212,10 +273,11 @@ export default {
     });
   },
 
-  enable({ st, settings, onCleanup }) {
+  enable({ st, settings, loadStyle, onCleanup }) {
     activeSt = st;
     activeSettings = settings;
 
+    loadStyle?.(new URL('./style.css', import.meta.url).href);
     ensureProviderRegistered(st);
 
     const onNarrateClick = e => handleNarrateButtonClickCapture(e, { st, settings });

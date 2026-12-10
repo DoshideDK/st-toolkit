@@ -192,15 +192,9 @@ export function createGatewayTtsProviderClass({
         <label for="stk_gw_token">API Token (Bearer, optional):</label>
         <input id="stk_gw_token" type="password" class="text_pole" maxlength="250" value="${escapeAttr(s.auth_token)}" autocomplete="off"/>
 
-        <div style="display:flex;align-items:center;gap:6px;margin:4px 0;">
-          <button id="stk_gw_sync_btn" type="button" class="menu_button" style="width:auto;padding:4px 10px;">
-            <i class="fa-solid fa-rotate"></i>
-            <span>刷新后端与音色</span>
-          </button>
-          <small id="stk_gw_status" style="opacity:0.75;"></small>
-        </div>
+        <small id="stk_gw_status" style="display:block;opacity:0.7;margin:2px 0 4px;"></small>
 
-        <label for="stk_gw_backend">Backend:</label>
+        <label for="stk_gw_backend">Default Backend:</label>
         <select id="stk_gw_backend"><option value="">Auto</option></select>
 
         <label for="stk_gw_format">Audio Format:</label>
@@ -271,9 +265,6 @@ export function createGatewayTtsProviderClass({
       $('#stk_gw_language').on('change', () => this.onSettingsChange({ immediate: true }));
       $('#stk_gw_speed').on('input', () => this.onSettingsChange({ immediate: false }));
       $('#stk_gw_stream').on('change', () => this.onSettingsChange({ immediate: true }));
-      $('#stk_gw_sync_btn').on('click', () => {
-        void this.syncAll({ reloadBackends: true, notifyNative: true });
-      });
 
       await this.checkReady();
     }
