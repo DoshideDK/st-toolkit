@@ -804,6 +804,155 @@ test('patchWavHeader 与 iOS <audio> 流式 WAV 头部修补及干净清理', as
   );
 });
 
+test('iOS 前台默认走流式 Web Audio 共享上下文，后台才切 <audio> 通道', async () => {
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  let ctxCreated = 0;
+  let ctxClosed = 0;
+  let scheduledCount = 0;
+  let resumedCount = 0;
+  let hidden = false;
+
+  class MockAudioContext {
+    constructor() {
+      ctxCreated++;
+      this.state = 'suspended';
+      this.currentTime = 0;
+      this.sampleRate = 48000;
+      this.destination = {};
+    }
+    resume() {
+      resumedCount++;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    close() {
+      ctxClosed++;
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+    createBuffer(channels, frameCount, sr) {
+      const chs = Array.from({ length: channels }, () => new Float32Array(frameCount));
+      return {
+        duration: frameCount / sr,
+        getChannelData: idx => chs[idx],
+      };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        playbackRate: { value: 1 },
+        onended: null,
+        connect() {},
+        disconnect() {},
+        stop() {},
+        start() {
+          scheduledCount++;
+          queueMicrotask(() => this.onended?.());
+        },
+      };
+    }
+  }
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    },
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      get hidden() {
+        return hidden;
+      },
+      get visibilityState() {
+        return hidden ? 'hidden' : 'visible';
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      AudioContext: MockAudioContext,
+    },
+  });
+
+  try {
+    const channels = [];
+    let audioPlayCalls = 0;
+    const player = createGatewayPlayer({
+      createObjectURL: () => 'blob:bg-audio',
+      revokeObjectURL: () => {},
+      createAudio: () => ({
+        src: '',
+        defaultPlaybackRate: 1,
+        playbackRate: 1,
+        onended: null,
+        onerror: null,
+        removeAttribute() {},
+        load() {},
+        pause() {},
+        play() {
+          audioPlayCalls++;
+          setTimeout(() => this.onended?.(), 5);
+          return Promise.resolve();
+        },
+      }),
+      onStateChange: s => {
+        if (s.audioActive) channels.push(s.channel);
+      },
+    });
+
+    // 1. 用户手势解锁共享 AudioContext
+    player.unlockAudio();
+    assert.equal(ctxCreated, 1);
+    assert.equal(resumedCount, 1);
+
+    // 2. iOS 前台（hidden=false）：走流式 Web Audio，且复用共享上下文、播完不关闭
+    const wav = makeWavBytes([100, -100, 200, -200], 24000, 1);
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(wav);
+        controller.close();
+      },
+    });
+    player.enqueue(
+      async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+      { stream: true, title: 'iOS 前台流式' },
+    );
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(ctxCreated, 1);
+    assert.equal(ctxClosed, 0);
+    assert.ok(scheduledCount >= 2);
+    assert.equal(audioPlayCalls, 0);
+    assert.equal(channels[0], 'webaudio');
+
+    // 3. iOS 切后台（hidden=true）：自动切到 <audio> 通道
+    hidden = true;
+    player.enqueue(
+      async () => new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+      { stream: true, title: 'iOS 后台播放' },
+    );
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(audioPlayCalls, 1);
+    assert.equal(channels[1], 'audio');
+  } finally {
+    if (origNavigator) Object.defineProperty(globalThis, 'navigator', origNavigator);
+    else delete globalThis.navigator;
+    if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
+    else delete globalThis.document;
+    if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
+    else delete globalThis.window;
+  }
+});
+
 test('tts 模块：切聊天不中断、排队/插队策略、bg:task:done 自动朗读与去重', async () => {
   assert.equal(ttsModule.defaultSettings.queueMode, 'interrupt');
   assert.equal(resolveInterrupt(undefined, { queueMode: 'interrupt' }), true);

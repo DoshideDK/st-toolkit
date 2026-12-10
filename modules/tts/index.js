@@ -16,7 +16,7 @@ import {
   requestSpeechIr,
 } from './gateway-client.js';
 import { createGatewayTtsProviderClass } from './gateway-provider.js';
-import { createGatewayPlayer } from './player.js';
+import { createGatewayPlayer, isIOSDevice } from './player.js';
 import { renderGatewayTtsSettings } from './settings-ui.js';
 
 const CHAT_PRESET_METADATA_KEY = `${SETTINGS_KEY}_tts_preset_id`;
@@ -300,10 +300,11 @@ export default {
 
     // 同步播放器活动状态至通用后台保活租约：
     // - 请求网关等待期间由静音保活兜底；
-    // - 真实音频开始发声时声明 providesAudio: true，无缝接管保活。
-    player.setStateListener(({ active, audioActive }) => {
+    // - iOS 走 <audio> 通道时由真实音频无缝接管；iOS 前台走 Web Audio 流式时保留静音保活托底，防止中途锁屏断音。
+    player.setStateListener(({ active, audioActive, channel }) => {
       if (active) {
-        acquireKeepAlive(TTS_KEEPALIVE_LEASE, { providesAudio: Boolean(audioActive) });
+        const providesAudio = Boolean(audioActive && (!isIOSDevice() || channel === 'audio'));
+        acquireKeepAlive(TTS_KEEPALIVE_LEASE, { providesAudio });
       } else {
         releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
       }

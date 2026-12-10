@@ -209,10 +209,10 @@ function createReusableAudioElement() {
  */
 export function createGatewayPlayer({
   createAudio = null,
-  createAudioContext = defaultCreateAudioContext,
+  createAudioContext = null,
   createObjectURL = blob => URL.createObjectURL(blob),
   revokeObjectURL = url => URL.revokeObjectURL(url),
-  preferAudioElement = () => isIOSDevice() || isPageInBackground(),
+  preferAudioElement = () => isPageInBackground(),
   onStateChange = null,
 } = {}) {
   let queue = [];
@@ -220,6 +220,7 @@ export function createGatewayPlayer({
   let paused = false;
   let audioActive = false;
   let currentTitle = '';
+  let currentChannel = '';
   let runToken = 0;
   let activeAbort = null;
   let activeCleanup = null;
@@ -230,8 +231,9 @@ export function createGatewayPlayer({
   let sharedAudioUnlocked = false;
   let sharedAudioUnlocking = false;
   let sharedAudioBusy = false;
+  let sharedAudioCtx = null;
   let stateListener = typeof onStateChange === 'function' ? onStateChange : null;
-  let lastEmitted = { active: false, audioActive: false, paused: false, title: '' };
+  let lastEmitted = { active: false, audioActive: false, paused: false, title: '', channel: '' };
 
   function getMediaSession() {
     try {
@@ -298,17 +300,20 @@ export function createGatewayPlayer({
       audioActive: Boolean(next.audioActive),
       paused: Boolean(next.paused),
       title: String(next.title || ''),
+      channel: String(next.channel || ''),
     };
     playing = state.active;
     audioActive = state.audioActive;
     paused = state.paused;
     currentTitle = state.title;
+    currentChannel = state.channel;
 
     if (
       state.active === lastEmitted.active &&
       state.audioActive === lastEmitted.audioActive &&
       state.paused === lastEmitted.paused &&
-      state.title === lastEmitted.title
+      state.title === lastEmitted.title &&
+      state.channel === lastEmitted.channel
     ) {
       return;
     }
@@ -331,10 +336,49 @@ export function createGatewayPlayer({
     return { audio: sharedAudio, reusable: true };
   }
 
+  function acquireAudioContext(sampleRate) {
+    if (typeof createAudioContext === 'function') {
+      const ctx = createAudioContext(sampleRate);
+      return ctx ? { ctx, shared: false } : null;
+    }
+    if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+      return { ctx: sharedAudioCtx, shared: true };
+    }
+    // 共享上下文使用硬件默认采样率，AudioBuffer 自动重采样，避免 iOS 脱离手势后新建上下文被挂起
+    const ctx = defaultCreateAudioContext();
+    if (!ctx) return null;
+    sharedAudioCtx = ctx;
+    return { ctx, shared: true };
+  }
+
+  function unlockAudioContext() {
+    if (typeof createAudioContext === 'function') return;
+    const handle = acquireAudioContext();
+    if (!handle?.ctx) return;
+    const { ctx } = handle;
+    try {
+      if ((ctx.state === 'suspended' || ctx.state === 'interrupted') && typeof ctx.resume === 'function') {
+        void ctx.resume().catch(() => {});
+      }
+      // 播放 1 帧空缓冲区完成 iOS Safari Web Audio 解锁
+      if (typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function') {
+        const buf = ctx.createBuffer(1, 1, ctx.sampleRate || DEFAULT_SAMPLE_RATE);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(ctx.destination);
+        src.start(0);
+      }
+    } catch (_) {
+      // 忽略
+    }
+  }
+
   /**
-   * 在用户手势内无感解锁共享 <audio> 通道，供 iOS 后台及异步队列连续播报复用。
+   * 在用户手势内无感解锁共享 Web Audio 上下文与共享 <audio> 通道，
+   * 供 iOS 前台流式秒开及后台队列连续播报复用。
    */
   function unlockAudio() {
+    unlockAudioContext();
     if (typeof createAudio === 'function') return;
     if (sharedAudioUnlocked || sharedAudioUnlocking || sharedAudioBusy || audioActive) return;
     const { audio } = getOrCreateAudio();
@@ -406,7 +450,7 @@ export function createGatewayPlayer({
     runToken++;
     queue = [];
     cleanupActive();
-    emitState({ active: false, audioActive: false, paused: false, title: '' });
+    emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
   }
 
   function skip() {
@@ -417,13 +461,13 @@ export function createGatewayPlayer({
   function pause() {
     if (!playing || paused || typeof activePauseFn !== 'function') return;
     activePauseFn();
-    emitState({ active: true, audioActive: false, paused: true, title: currentTitle });
+    emitState({ active: true, audioActive: false, paused: true, title: currentTitle, channel: currentChannel });
   }
 
   function resume() {
     if (!playing || !paused || typeof activeResumeFn !== 'function') return;
     activeResumeFn();
-    emitState({ active: true, audioActive: true, paused: false, title: currentTitle });
+    emitState({ active: true, audioActive: true, paused: false, title: currentTitle, channel: currentChannel });
   }
 
   function playBlobAudio(blob, playbackRate, token, title) {
@@ -512,7 +556,7 @@ export function createGatewayPlayer({
             () => {
               if (!settled && token === runToken) {
                 sharedAudioUnlocked = true;
-                emitState({ active: true, audioActive: true, paused: false, title });
+                emitState({ active: true, audioActive: true, paused: false, title, channel: 'audio' });
               }
             },
             err => {
@@ -521,7 +565,7 @@ export function createGatewayPlayer({
             },
           );
         } else {
-          emitState({ active: true, audioActive: true, paused: false, title });
+          emitState({ active: true, audioActive: true, paused: false, title, channel: 'audio' });
         }
       } catch (err) {
         console.warn('[tts] audio.play() 异常:', err);
@@ -535,6 +579,7 @@ export function createGatewayPlayer({
     const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
 
     let ctx = null;
+    let ctxIsShared = false;
     let headerParsed = false;
     let headerBuf = new Uint8Array(0);
     let leftover = new Uint8Array(0);
@@ -554,7 +599,13 @@ export function createGatewayPlayer({
     });
 
     const onVisibilityChange = () => {
-      if (!closed && ctx && ctx.state === 'suspended' && !paused && typeof ctx.resume === 'function') {
+      if (
+        !closed &&
+        ctx &&
+        (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
+        !paused &&
+        typeof ctx.resume === 'function'
+      ) {
         void ctx.resume().catch(() => {});
       }
     };
@@ -582,10 +633,13 @@ export function createGatewayPlayer({
       }
       sources.clear();
       if (ctx) {
-        const toClose = ctx;
+        const toRelease = ctx;
+        const shared = ctxIsShared;
         ctx = null;
-        if (typeof toClose.close === 'function') {
-          void toClose.close().catch(() => {});
+        ctxIsShared = false;
+        // 共享 AudioContext 保持常驻解锁态，仅关闭独占上下文
+        if (!shared && typeof toRelease.close === 'function') {
+          void toRelease.close().catch(() => {});
         }
       }
       if (activeCleanup === teardown) {
@@ -620,8 +674,10 @@ export function createGatewayPlayer({
       if (!samples || samples.length === 0) return;
 
       if (!ctx) {
-        ctx = createAudioContext(sampleRate);
-        if (!ctx) return;
+        const handle = acquireAudioContext(sampleRate);
+        if (!handle?.ctx) return;
+        ctx = handle.ctx;
+        ctxIsShared = handle.shared;
         activePauseFn = () => {
           if (ctx && typeof ctx.suspend === 'function') {
             void ctx.suspend().catch(() => {});
@@ -633,7 +689,11 @@ export function createGatewayPlayer({
           }
         };
       }
-      if (ctx.state === 'suspended' && !paused && typeof ctx.resume === 'function') {
+      if (
+        (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
+        !paused &&
+        typeof ctx.resume === 'function'
+      ) {
         void ctx.resume().catch(() => {});
       }
 
@@ -673,7 +733,7 @@ export function createGatewayPlayer({
 
       if (!startedAudible) {
         startedAudible = true;
-        emitState({ active: true, audioActive: true, paused: false, title });
+        emitState({ active: true, audioActive: true, paused: false, title, channel: 'webaudio' });
       }
     };
 
@@ -753,15 +813,14 @@ export function createGatewayPlayer({
         job.stream &&
         isWavContentType(contentType) &&
         response.body &&
-        typeof response.body.getReader === 'function' &&
-        typeof createAudioContext === 'function';
+        typeof response.body.getReader === 'function';
 
       if (canStreamWav) {
         // 探测是否具备 AudioContext（无 Web Audio 环境回退 Blob）
-        const probeCtx = createAudioContext(DEFAULT_SAMPLE_RATE);
-        if (probeCtx) {
-          if (typeof probeCtx.close === 'function') {
-            void probeCtx.close().catch(() => {});
+        const probe = acquireAudioContext(DEFAULT_SAMPLE_RATE);
+        if (probe?.ctx) {
+          if (!probe.shared && typeof probe.ctx.close === 'function') {
+            void probe.ctx.close().catch(() => {});
           }
           await playProgressiveWav(response, job.playbackRate, token, job.title);
           continue;
@@ -783,7 +842,7 @@ export function createGatewayPlayer({
 
     if (token === runToken) {
       activeAbort = null;
-      emitState({ active: false, audioActive: false, paused: false, title: '' });
+      emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
     }
   }
 
