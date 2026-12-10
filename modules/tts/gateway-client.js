@@ -157,14 +157,43 @@ export function buildListeningPayload({
 }
 
 /**
- * 拉取网关可用音色列表（GET /api/voices）。
+ * 拉取网关已启用的 TTS 后端列表（GET /api/plugins?kind=backend_tts）。
+ */
+export async function fetchGatewayBackends(rawSettings, { fetchImpl = fetch, signal } = {}) {
+  const s = { ...DEFAULT_GATEWAY_SETTINGS, ...(rawSettings || {}) };
+  const endpoint = trimTrailingSlash(s.endpoint);
+  if (!endpoint) return [];
+
+  const response = await fetchImpl(`${endpoint}/api/plugins?kind=backend_tts`, {
+    method: 'GET',
+    headers: buildAuthHeaders(s.auth_token, { Accept: 'application/json' }),
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+  }
+
+  const data = await response.json();
+  const list = Array.isArray(data?.plugins) ? data.plugins : [];
+  return list
+    .filter(p => p && p.enabled !== false && String(p.id || '').trim())
+    .map(p => ({
+      id: String(p.id).trim(),
+      name: String(p.display_name || p.id).trim(),
+    }));
+}
+
+/**
+ * 拉取指定后端的可用音色列表（GET /api/voices?backend=...）。
+ * 音色 ID 与展示名均保持纯粹，不混入后端前缀或后缀。
  */
 export async function fetchGatewayVoices(rawSettings, { fetchImpl = fetch, signal } = {}) {
   const s = { ...DEFAULT_GATEWAY_SETTINGS, ...(rawSettings || {}) };
   const endpoint = trimTrailingSlash(s.endpoint);
   if (!endpoint) return [];
 
-  const query = s.backend ? `?backend=${encodeURIComponent(String(s.backend).trim())}` : '';
+  const backendId = String(s.backend ?? '').trim();
+  const query = backendId ? `?backend=${encodeURIComponent(backendId)}` : '';
   const response = await fetchImpl(`${endpoint}/api/voices${query}`, {
     method: 'GET',
     headers: buildAuthHeaders(s.auth_token, { Accept: 'application/json' }),
@@ -176,22 +205,21 @@ export async function fetchGatewayVoices(rawSettings, { fetchImpl = fetch, signa
 
   const data = await response.json();
   const list = Array.isArray(data?.voices) ? data.voices : [];
-  return list
-    .map(v => {
-      const voiceId = String(v?.folded_id || v?.id || '').trim();
-      if (!voiceId) return null;
-      const display = String(v?.name || v?.id || voiceId).trim();
-      const backend = String(v?.backend || '').trim();
-      const label = backend && !display.includes(backend) ? `${display} [${backend}]` : display;
-      return {
-        name: label,
-        voice_id: voiceId,
-        preview_url: false,
-        lang: Array.isArray(v?.languages) && v.languages[0] ? String(v.languages[0]) : 'zh-CN',
-        backend,
-      };
-    })
-    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const v of list) {
+    const voiceId = String(v?.id || '').trim();
+    if (!voiceId || seen.has(voiceId)) continue;
+    seen.add(voiceId);
+    const display = String(v?.name || voiceId).trim();
+    out.push({
+      name: display,
+      voice_id: voiceId,
+      preview_url: false,
+      lang: Array.isArray(v?.languages) && v.languages[0] ? String(v.languages[0]) : 'zh-CN',
+    });
+  }
+  return out;
 }
 
 /**

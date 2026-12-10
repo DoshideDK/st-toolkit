@@ -9,6 +9,7 @@ import {
   buildListeningPayload,
   buildSpeechIrPayload,
   cleanStMessageText,
+  fetchGatewayBackends,
   fetchGatewayVoices,
   fetchListeningPresets,
 } from '../modules/tts/gateway-client.js';
@@ -105,16 +106,28 @@ test('SpeechIR 与 Listening 请求体及鉴权头构造正确', () => {
   assert.deepEqual(listen.quote_pairs, [...STANDARD_QUOTE_PAIRS]);
 });
 
-test('fetchGatewayVoices 与 fetchListeningPresets 正确解析网关响应', async () => {
+test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端与音色独立拉取', async () => {
   const calls = [];
   const mockFetch = async (url, init) => {
     calls.push({ url, init });
+    if (url.includes('/api/plugins')) {
+      return new Response(
+        JSON.stringify({
+          plugins: [
+            { id: 'fake_tts', display_name: 'Fake TTS', enabled: true },
+            { id: 'cosyvoice3', display_name: 'CosyVoice3', enabled: true },
+            { id: 'disabled_be', display_name: 'Disabled', enabled: false },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
     if (url.includes('/api/voices')) {
       return new Response(
         JSON.stringify({
           voices: [
-            { id: 'v1', folded_id: 'cosy__v1', name: '角色A', backend: 'cosy', languages: ['zh'] },
-            { id: 'v2', name: '角色B', backend: 'gsv' },
+            { id: 'v1', folded_id: 'cosyvoice3__v1', name: '角色A', backend: 'cosyvoice3', languages: ['zh'] },
+            { id: 'v2', name: '角色B', backend: 'cosyvoice3' },
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -131,18 +144,34 @@ test('fetchGatewayVoices 与 fetchListeningPresets 正确解析网关响应', as
     throw new Error(`Unexpected URL: ${url}`);
   };
 
-  const cfg = { endpoint: 'http://gw.local:8000/', auth_token: 'tok-1', backend: 'cosy' };
+  const cfg = { endpoint: 'http://gw.local:8000/', auth_token: 'tok-1', backend: 'cosyvoice3' };
+  const backends = await fetchGatewayBackends(cfg, { fetchImpl: mockFetch });
+  assert.deepEqual(backends, [
+    { id: 'fake_tts', name: 'Fake TTS' },
+    { id: 'cosyvoice3', name: 'CosyVoice3' },
+  ]);
+  assert.equal(calls[0].url, 'http://gw.local:8000/api/plugins?kind=backend_tts');
+
   const voices = await fetchGatewayVoices(cfg, { fetchImpl: mockFetch });
   assert.equal(voices.length, 2);
-  assert.equal(voices[0].voice_id, 'cosy__v1');
-  assert.equal(voices[0].name, '角色A [cosy]');
-  assert.equal(calls[0].url, 'http://gw.local:8000/api/voices?backend=cosy');
-  assert.equal(calls[0].init.headers.Authorization, 'Bearer tok-1');
+  // 音色 ID 与展示名纯粹，不混入后端名或 folded_id
+  assert.equal(voices[0].voice_id, 'v1');
+  assert.equal(voices[0].name, '角色A');
+  assert.equal(calls[1].url, 'http://gw.local:8000/api/voices?backend=cosyvoice3');
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer tok-1');
 
   const presets = await fetchListeningPresets(cfg, { fetchImpl: mockFetch });
   assert.deepEqual(presets, [
     { id: 'p1', name: '夜雨剧场', description: '多角色', roleCount: 2 },
   ]);
+
+  // Provider 首次加载且未选后端时，自动选首个启用的非 fake_tts 后端并拉取其音色
+  const ProviderClass = createGatewayTtsProviderClass({ fetchImpl: mockFetch });
+  const provider = new ProviderClass();
+  provider.settings = { ...DEFAULT_GATEWAY_SETTINGS, endpoint: 'http://gw.local:8000', backend: '' };
+  await provider.checkReady();
+  assert.equal(provider.settings.backend, 'cosyvoice3');
+  assert.equal(provider.voices[0].voice_id, 'v1');
 });
 
 test('GatewayTtsProvider：单角色走 SpeechIR，开启仅标准双引号走 /api/listening 并处理 204 静默', async () => {

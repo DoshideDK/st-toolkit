@@ -12,6 +12,7 @@ import {
   LANGUAGE_OPTIONS,
   TTS_GATEWAY_PROVIDER_NAME,
   cleanStMessageText,
+  fetchGatewayBackends,
   fetchGatewayVoices,
   requestListening,
   requestSpeechIr,
@@ -66,11 +67,44 @@ export function createGatewayTtsProviderClass({
     settings;
     ready = false;
     separator = '. ';
+    backends = [];
     voices = [];
     defaultSettings = { ...DEFAULT_GATEWAY_SETTINGS };
 
     processText(text) {
       return cleanStMessageText(String(text ?? ''));
+    }
+
+    renderBackendOptions() {
+      if (typeof $ !== 'function') return;
+      const $select = $('#stk_gw_backend');
+      if (!$select.length) return;
+
+      const current = String(this.settings?.backend ?? '').trim();
+      let html = '<option value="">Auto</option>';
+      let found = !current;
+      for (const b of this.backends) {
+        const selected = b.id === current ? ' selected="selected"' : '';
+        if (selected) found = true;
+        html += `<option value="${escapeAttr(b.id)}"${selected}>${escapeAttr(b.name)}</option>`;
+      }
+      if (current && !found) {
+        html += `<option value="${escapeAttr(current)}" selected="selected">${escapeAttr(current)}</option>`;
+      }
+      $select.html(html);
+      $select.val(current);
+    }
+
+    async fetchBackends() {
+      const list = await fetchGatewayBackends(this.settings, { fetchImpl });
+      this.backends = list;
+      if (!this.settings.backend && list.length > 0) {
+        const preferred = list.find(b => b.id !== 'fake_tts') || list[0];
+        this.settings.backend = preferred.id;
+        saveTtsProviderSettings?.();
+      }
+      this.renderBackendOptions();
+      return list;
     }
 
     async fetchVoices() {
@@ -99,8 +133,8 @@ export function createGatewayTtsProviderClass({
         <label for="stk_gw_token">API Token (Bearer, optional):</label>
         <input id="stk_gw_token" type="password" class="text_pole" maxlength="250" value="${escapeAttr(s.auth_token)}" autocomplete="off"/>
 
-        <label for="stk_gw_backend">Backend (optional):</label>
-        <input id="stk_gw_backend" type="text" class="text_pole" maxlength="100" value="${escapeAttr(s.backend)}" placeholder="留空表示自动路由"/>
+        <label for="stk_gw_backend">Backend:</label>
+        <select id="stk_gw_backend"><option value="">Auto</option></select>
 
         <label for="stk_gw_format">Audio Format:</label>
         <select id="stk_gw_format">${formatOptions}</select>
@@ -119,6 +153,10 @@ export function createGatewayTtsProviderClass({
     }
 
     onSettingsChange() {
+      const prevBackend = this.settings.backend;
+      const prevEndpoint = this.settings.endpoint;
+      const prevToken = this.settings.auth_token;
+
       this.settings.endpoint = String($('#stk_gw_endpoint').val() ?? '').trim();
       this.settings.auth_token = String($('#stk_gw_token').val() ?? '').trim();
       this.settings.backend = String($('#stk_gw_backend').val() ?? '').trim();
@@ -130,6 +168,13 @@ export function createGatewayTtsProviderClass({
 
       $('#stk_gw_speed_output').text(this.settings.speed);
       saveTtsProviderSettings?.();
+
+      if (this.settings.endpoint !== prevEndpoint || this.settings.auth_token !== prevToken) {
+        void this.checkReady();
+      } else if (this.settings.backend !== prevBackend) {
+        this.voices = [];
+        void this.fetchVoices().catch(() => {});
+      }
     }
 
     async loadSettings(settings) {
@@ -137,16 +182,16 @@ export function createGatewayTtsProviderClass({
 
       $('#stk_gw_endpoint').val(this.settings.endpoint);
       $('#stk_gw_token').val(this.settings.auth_token);
-      $('#stk_gw_backend').val(this.settings.backend);
+      this.renderBackendOptions();
       $('#stk_gw_format').val(this.settings.format);
       $('#stk_gw_language').val(this.settings.language);
       $('#stk_gw_speed').val(this.settings.speed);
       $('#stk_gw_speed_output').text(this.settings.speed);
       $('#stk_gw_stream').prop('checked', Boolean(this.settings.stream));
 
-      $('#stk_gw_endpoint').on('input', () => this.onSettingsChange());
-      $('#stk_gw_token').on('input', () => this.onSettingsChange());
-      $('#stk_gw_backend').on('input', () => this.onSettingsChange());
+      $('#stk_gw_endpoint').on('change', () => this.onSettingsChange());
+      $('#stk_gw_token').on('change', () => this.onSettingsChange());
+      $('#stk_gw_backend').on('change', () => this.onSettingsChange());
       $('#stk_gw_format').on('change', () => this.onSettingsChange());
       $('#stk_gw_language').on('change', () => this.onSettingsChange());
       $('#stk_gw_speed').on('input', () => this.onSettingsChange());
@@ -156,6 +201,7 @@ export function createGatewayTtsProviderClass({
     }
 
     async checkReady() {
+      await Promise.allSettled([this.fetchBackends()]);
       await Promise.allSettled([this.fetchVoices()]);
     }
 
