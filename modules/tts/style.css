@@ -1,4 +1,4 @@
-/* TTS Gateway 模块扩展样式（角色后端/说话人并排配置与可搜索音色浮层） */
+/* TTS Gateway 模块统一样式（零原生 select/按钮混杂，与 styles/panel.css 同源） */
 
 .stk-tts-role-list {
   display: flex;
@@ -9,11 +9,11 @@
 .stk-tts-role-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
-  background: rgba(0, 0, 0, 0.16);
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+  background: rgba(0, 0, 0, 0.18);
 }
 
 .stk-tts-role-head {
@@ -24,7 +24,7 @@
 }
 
 .stk-tts-role-name {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--SmartThemeBodyColor, inherit);
   overflow: hidden;
@@ -36,23 +36,45 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   margin: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.05);
   color: var(--SmartThemeBodyColor, inherit);
-  opacity: 0.55;
+  font-size: 11px;
+  opacity: 0.85;
   cursor: pointer;
   flex-shrink: 0;
-  transition: opacity 0.14s ease, background 0.14s ease;
+  outline: none;
+  box-sizing: border-box;
+  transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease;
 }
 
 .stk-tts-icon-btn:hover {
   opacity: 1;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.28)) 100%, rgba(255, 255, 255, 0.25));
+}
+
+.stk-tts-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.stk-tts-icon-btn.is-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.stk-tts-icon-btn.is-danger:hover {
+  border-color: rgba(226, 85, 85, 0.55);
+  background: rgba(226, 85, 85, 0.14);
+  color: #f48787;
 }
 
 .stk-tts-pair {
@@ -62,6 +84,7 @@
   align-items: center;
 }
 
+/* 统一自定义下拉触发器与弹层 */
 .stk-tts-picker {
   position: relative;
   min-width: 0;
@@ -81,6 +104,7 @@
   background: rgba(0, 0, 0, 0.24);
   color: var(--SmartThemeBodyColor, inherit);
   font-size: 12px;
+  line-height: 28px;
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
@@ -90,10 +114,13 @@
 
 .stk-tts-picker-trigger:hover {
   border-color: color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.28)) 100%, rgba(255, 255, 255, 0.25));
+  background: rgba(0, 0, 0, 0.3);
 }
 
-.stk-tts-picker-trigger:focus-visible {
-  border-color: rgba(120, 162, 214, 0.58);
+.stk-tts-picker-trigger:focus-visible,
+.stk-tts-picker.is-open > .stk-tts-picker-trigger {
+  border-color: rgba(120, 162, 214, 0.62);
+  background: rgba(0, 0, 0, 0.32);
 }
 
 .stk-tts-picker-label {
@@ -112,24 +139,36 @@
   font-size: 10px;
   opacity: 0.6;
   flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.stk-tts-picker.is-open > .stk-tts-picker-trigger .stk-tts-picker-caret {
+  transform: rotate(180deg);
 }
 
 .stk-tts-popover {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  left: 0;
   z-index: 999;
-  width: max(100%, 210px);
-  max-width: min(280px, 85vw);
+  width: max(100%, 180px);
+  max-width: min(260px, 82vw);
   padding: 6px;
   border-radius: 8px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
-  background: var(--SmartThemeBlurTintColor, rgba(22, 24, 30, 0.97));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: var(--SmartThemeBlurTintColor, rgba(20, 22, 28, 0.97));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
   display: flex;
   flex-direction: column;
   gap: 5px;
   box-sizing: border-box;
+}
+
+.stk-tts-picker.is-align-right > .stk-tts-popover {
+  left: auto;
+  right: 0;
 }
 
 .stk-tts-popover[hidden] {
@@ -143,7 +182,7 @@
   margin: 0;
   border-radius: 5px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
-  background: rgba(0, 0, 0, 0.32);
+  background: rgba(0, 0, 0, 0.34);
   color: var(--SmartThemeBodyColor, inherit);
   font-size: 12px;
   box-sizing: border-box;
@@ -175,9 +214,11 @@
   background: transparent;
   color: var(--SmartThemeBodyColor, inherit);
   font-size: 12px;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
+  transition: background 0.12s ease;
 }
 
 .stk-tts-option:hover {
@@ -185,7 +226,7 @@
 }
 
 .stk-tts-option.is-active {
-  background: rgba(96, 142, 198, 0.32);
+  background: rgba(96, 142, 198, 0.36);
   color: #ffffff;
   font-weight: 600;
 }
@@ -205,6 +246,65 @@
   text-align: center;
 }
 
+/* 统一语速步进输入（无浏览器原生 number 箭头） */
+.stk-tts-stepper {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: rgba(0, 0, 0, 0.24);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.stk-tts-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--SmartThemeBodyColor, inherit);
+  font-size: 11px;
+  opacity: 0.72;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.stk-tts-step-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.stk-tts-step-val {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--SmartThemeBodyColor, inherit);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.stk-tts-step-val::-webkit-outer-spin-button,
+.stk-tts-step-val::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 .stk-tts-add-row {
   display: flex;
   align-items: center;
@@ -214,4 +314,9 @@
 .stk-tts-add-row > .stk-input {
   flex: 1;
   min-width: 0;
+}
+
+.stk-tts-add-row > .stk-tts-icon-btn {
+  width: 30px;
+  height: 30px;
 }
