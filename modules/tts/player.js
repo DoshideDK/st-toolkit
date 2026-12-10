@@ -210,6 +210,8 @@ function createReusableAudioElement() {
 export function createGatewayPlayer({
   createAudio = null,
   createAudioContext = null,
+  acquireBackgroundAudio = null,
+  releaseBackgroundAudio = null,
   createObjectURL = blob => URL.createObjectURL(blob),
   revokeObjectURL = url => URL.revokeObjectURL(url),
   preferAudioElement = () => isPageInBackground(),
@@ -326,14 +328,20 @@ export function createGatewayPlayer({
     }
   }
 
-  function getOrCreateAudio() {
+  function getOrCreateAudio({ preferBorrowed = false } = {}) {
+    if (preferBorrowed && typeof acquireBackgroundAudio === 'function') {
+      const borrowed = acquireBackgroundAudio();
+      if (borrowed) {
+        return { audio: borrowed, reusable: false, borrowed: true };
+      }
+    }
     if (typeof createAudio === 'function') {
-      return { audio: createAudio(), reusable: false };
+      return { audio: createAudio(), reusable: false, borrowed: false };
     }
     if (!sharedAudio) {
       sharedAudio = createReusableAudioElement();
     }
-    return { audio: sharedAudio, reusable: true };
+    return { audio: sharedAudio, reusable: true, borrowed: false };
   }
 
   function acquireAudioContext(sampleRate) {
@@ -478,7 +486,7 @@ export function createGatewayPlayer({
       }
 
       const url = createObjectURL(blob);
-      const { audio, reusable } = getOrCreateAudio();
+      const { audio, reusable, borrowed } = getOrCreateAudio({ preferBorrowed: true });
       let settled = false;
       if (reusable) {
         sharedAudioBusy = true;
@@ -495,14 +503,18 @@ export function createGatewayPlayer({
         try {
           audio.onended = null;
           audio.onerror = null;
-          audio.pause?.();
-          if (typeof audio.removeAttribute === 'function') {
-            audio.removeAttribute('src');
-            if (reusable) {
-              audio.load?.();
-            }
+          if (borrowed) {
+            releaseBackgroundAudio?.(audio);
           } else {
-            audio.src = '';
+            audio.pause?.();
+            if (typeof audio.removeAttribute === 'function') {
+              audio.removeAttribute('src');
+              if (reusable) {
+                audio.load?.();
+              }
+            } else {
+              audio.src = '';
+            }
           }
         } catch (_) {
           // 忽略
@@ -543,6 +555,7 @@ export function createGatewayPlayer({
         finish();
       };
 
+      audio.loop = false;
       audio.src = url;
       if (Number.isFinite(playbackRate) && playbackRate > 0) {
         audio.defaultPlaybackRate = playbackRate;

@@ -26,9 +26,12 @@ import { st } from '../core/st-bridge.js';
 import { bus } from '../core/bus.js';
 import {
   acquireKeepAlive,
+  acquireKeepAliveAudioElement,
   getActiveKeepAliveCount,
   hasActiveKeepAliveAudio,
   releaseKeepAlive,
+  releaseKeepAliveAudioElement,
+  shouldSuppressKeepAliveNotify,
 } from '../shared/keep-alive.js';
 import iosKeepAliveModule from '../modules/ios-keep-alive/index.js';
 import ttsModule, {
@@ -603,8 +606,31 @@ test('shared/keep-alive 与 ios-keep-alive：真实音频无缝接管保活，�
     assert.equal(chimeAudio.playCalls, chimeCallsBefore);
     assert.equal(metadataHistory.length, metaCountBeforeNotify);
 
-    // TTS 回到等待下一句（providesAudio: false）-> 静音立即无缝切回兜底
-    acquireKeepAlive('test:tts2', { providesAudio: false });
+    // TTS 处于合成等待阶段（providesAudio: false, suppressNotify: true）时，同样跳过叮咚提示音
+    acquireKeepAlive('test:bg3');
+    acquireKeepAlive('test:tts2', { providesAudio: false, suppressNotify: true });
+    assert.equal(shouldSuppressKeepAliveNotify(), true);
+    assert.equal(silenceAudio.paused, false);
+    releaseKeepAlive('test:bg3', { notify: true, body: '后台已完成' });
+    assert.equal(chimeAudio.playCalls, chimeCallsBefore);
+
+    // 后台借用活跃 silenceAudio 通道原地切换 TTS 音频，借出期间不误暂停，归还后自动恢复静音循环
+    const origSilenceSrc = silenceAudio.src;
+    const borrowed = acquireKeepAliveAudioElement();
+    assert.equal(borrowed, silenceAudio);
+    assert.equal(acquireKeepAliveAudioElement(), null);
+    borrowed.loop = false;
+    borrowed.src = 'blob:tts-bg-audio';
+    borrowed.playbackRate = 1.25;
+    acquireKeepAlive('test:tts2', { providesAudio: true, suppressNotify: true });
+    assert.equal(borrowed.paused, false);
+
+    // 归还通道后，silenceAudio 恢复 loop=true、playbackRate=1、原静音 src
+    acquireKeepAlive('test:tts2', { providesAudio: false, suppressNotify: true });
+    releaseKeepAliveAudioElement(borrowed);
+    assert.equal(silenceAudio.loop, true);
+    assert.equal(silenceAudio.playbackRate, 1);
+    assert.equal(silenceAudio.src, origSilenceSrc);
     assert.equal(silenceAudio.paused, false);
 
     // 全部租约释放
@@ -612,6 +638,7 @@ test('shared/keep-alive 与 ios-keep-alive：真实音频无缝接管保活，�
   } finally {
     for (const fn of cleanups) fn();
     releaseKeepAlive('test:bg2', { notify: false });
+    releaseKeepAlive('test:bg3', { notify: false });
     releaseKeepAlive('test:tts2', { notify: false });
     if (origNavigator) Object.defineProperty(globalThis, 'navigator', origNavigator);
     else delete globalThis.navigator;

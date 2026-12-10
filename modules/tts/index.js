@@ -6,7 +6,12 @@
  */
 
 import { LOG_PREFIX, SETTINGS_KEY } from '../../core/meta.js';
-import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
+import {
+  acquireKeepAlive,
+  acquireKeepAliveAudioElement,
+  releaseKeepAlive,
+  releaseKeepAliveAudioElement,
+} from '../../shared/keep-alive.js';
 import {
   DEFAULT_GATEWAY_SETTINGS,
   TTS_GATEWAY_PROVIDER_NAME,
@@ -36,7 +41,10 @@ let providerRegistered = false;
 let activeSettings = null;
 let activeSt = null;
 let syncUiCallback = null;
-const player = createGatewayPlayer();
+const player = createGatewayPlayer({
+  acquireBackgroundAudio: acquireKeepAliveAudioElement,
+  releaseBackgroundAudio: releaseKeepAliveAudioElement,
+});
 
 export function getGatewaySettings(settings = activeSettings) {
   const s = settings || {};
@@ -299,12 +307,12 @@ export default {
     activeSettings = settings;
 
     // 同步播放器活动状态至通用后台保活租约：
-    // - 请求网关等待期间由静音保活兜底；
+    // - 请求网关等待期间声明 suppressNotify: true，抑制后台叮咚提示音（把完成提醒让给 TTS）；
     // - iOS 走 <audio> 通道时由真实音频无缝接管；iOS 前台走 Web Audio 流式时保留静音保活托底，防止中途锁屏断音。
     player.setStateListener(({ active, audioActive, channel }) => {
       if (active) {
         const providesAudio = Boolean(audioActive && (!isIOSDevice() || channel === 'audio'));
-        acquireKeepAlive(TTS_KEEPALIVE_LEASE, { providesAudio });
+        acquireKeepAlive(TTS_KEEPALIVE_LEASE, { providesAudio, suppressNotify: true });
       } else {
         releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
       }

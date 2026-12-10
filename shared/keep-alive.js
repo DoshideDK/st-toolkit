@@ -11,28 +11,32 @@ import { st } from '../core/st-bridge.js';
 
 const activeLeases = new Map();
 let nativeTrackerInitialized = false;
+let audioChannelHost = null;
 
 function emitState() {
   bus.emit('keepalive:state', {
     activeCount: activeLeases.size,
     leaseIds: Array.from(activeLeases.keys()),
     hasActiveAudio: hasActiveKeepAliveAudio(),
+    suppressNotify: shouldSuppressKeepAliveNotify(),
   });
 }
 
 /**
  * 声明或更新一项需要后台保活的活动租约。
- * 当 meta.providesAudio 变化时也会通知消费端无缝切换静音兜底与真实音频。
+ * 当 meta.providesAudio 或 meta.suppressNotify 变化时也会通知消费端无缝切换。
  * @param {string} leaseId 唯一租约标识
- * @param {{ providesAudio?: boolean, [key: string]: any }} [meta] 可选附加信息
+ * @param {{ providesAudio?: boolean, suppressNotify?: boolean, [key: string]: any }} [meta] 可选附加信息
  */
 export function acquireKeepAlive(leaseId, meta = undefined) {
   if (!leaseId) return;
   const prev = activeLeases.get(leaseId);
   const prevAudio = Boolean(prev?.meta?.providesAudio);
   const nextAudio = Boolean(meta?.providesAudio);
+  const prevSuppress = Boolean(prev?.meta?.suppressNotify);
+  const nextSuppress = Boolean(meta?.suppressNotify);
   activeLeases.set(leaseId, { acquiredAt: prev?.acquiredAt ?? Date.now(), meta });
-  if (!prev || prevAudio !== nextAudio) {
+  if (!prev || prevAudio !== nextAudio || prevSuppress !== nextSuppress) {
     emitState();
   }
 }
@@ -73,6 +77,53 @@ export function hasActiveKeepAliveAudio() {
     if (entry?.meta?.providesAudio) return true;
   }
   return false;
+}
+
+/**
+ * 检查当前是否存在声明替代完成提示音的活跃保活租约（例如 TTS 正在合成或播报）。
+ */
+export function shouldSuppressKeepAliveNotify() {
+  for (const entry of activeLeases.values()) {
+    if (entry?.meta?.suppressNotify || entry?.meta?.providesAudio) return true;
+  }
+  return false;
+}
+
+/**
+ * 注册后台保活音频通道宿主（如 ios-keep-alive），允许业务模块在后台借用其活跃 <audio> 原地切换音轨。
+ * @param {{ acquireChannel?: () => HTMLAudioElement | null, releaseChannel?: (audio: HTMLAudioElement) => void } | null} host
+ * @returns {() => void} 注销函数
+ */
+export function registerKeepAliveAudioHost(host) {
+  audioChannelHost = host && typeof host === 'object' ? host : null;
+  return () => {
+    if (audioChannelHost === host) {
+      audioChannelHost = null;
+    }
+  };
+}
+
+/**
+ * 尝试借用保活宿主当前活跃的后台 <audio> 通道；无宿主或不可用时返回 null。
+ */
+export function acquireKeepAliveAudioElement() {
+  try {
+    return audioChannelHost?.acquireChannel?.() || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 归还借用的后台 <audio> 通道，由宿主无缝恢复静音兜底或收尾。
+ */
+export function releaseKeepAliveAudioElement(audio) {
+  if (!audio) return;
+  try {
+    audioChannelHost?.releaseChannel?.(audio);
+  } catch (_) {
+    // 忽略
+  }
 }
 
 /**

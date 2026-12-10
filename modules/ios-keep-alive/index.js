@@ -7,7 +7,12 @@
  * - 每次收到完成通知（keepalive:notify）且页面在后台时，立即播放一次轻柔提示音，不中断进行中的保活
  * - 仅当所有活动租约归零且提示音播完后，才停止静音保活收尾
  */
-import { getActiveKeepAliveCount, hasActiveKeepAliveAudio } from '../../shared/keep-alive.js';
+import {
+  getActiveKeepAliveCount,
+  hasActiveKeepAliveAudio,
+  registerKeepAliveAudioHost,
+  shouldSuppressKeepAliveNotify,
+} from '../../shared/keep-alive.js';
 import { createChimeWavUrl, createHiddenAudio, createSilenceWavUrl } from './audio.js';
 
 const LOG = '[iOS后台保活]';
@@ -78,6 +83,7 @@ export default {
     let unlocking = false;
     let chimeReady = false;
     let chimePlaying = false;
+    let channelBorrowed = false;
     let disposed = false;
 
     let maxTimeoutTimer = null;
@@ -116,6 +122,7 @@ export default {
     }
 
     function pauseSilenceElement() {
+      if (channelBorrowed) return;
       try {
         if (!silenceAudio.paused) {
           silenceAudio.pause();
@@ -156,11 +163,14 @@ export default {
       }
 
       refreshMaxTimeout();
+      if (channelBorrowed) {
+        return;
+      }
       if (hasActiveKeepAliveAudio()) {
         pauseSilenceElement();
         return;
       }
-      if (!chimePlaying) {
+      if (!chimePlaying && !shouldSuppressKeepAliveNotify()) {
         updateMediaSession('AI 正在生成回复…');
       }
 
@@ -195,8 +205,8 @@ export default {
       const body = detail?.body || 'AI 回复已完成';
       tryWebNotification(body);
 
-      // 若已有真实音频（如 TTS）正在发声，不播提示音、不覆盖其锁屏 MediaSession
-      if (hasActiveKeepAliveAudio()) {
+      // 若已有真实音频（如 TTS）正在发声或正在合成准备播报，跳过提示音、不覆盖其锁屏 MediaSession
+      if (hasActiveKeepAliveAudio() || shouldSuppressKeepAliveNotify()) {
         refreshMaxTimeout();
         return;
       }
@@ -296,8 +306,9 @@ export default {
         if (ok1) {
           unlocked = true;
           if (
-            hasActiveKeepAliveAudio() ||
-            (getActiveKeepAliveCount() === 0 && gesturePrewarmTimer === null && !chimePlaying)
+            !channelBorrowed &&
+            (hasActiveKeepAliveAudio() ||
+              (getActiveKeepAliveCount() === 0 && gesturePrewarmTimer === null && !chimePlaying))
           ) {
             silenceAudio.pause();
           }
@@ -343,6 +354,38 @@ export default {
     document.addEventListener('touchend', unlockAudioOnGesture, true);
     document.addEventListener('keydown', unlockAudioOnGesture, true);
     document.addEventListener('click', onDocumentClickCapture, true);
+
+    // 向通用保活协议暴露活跃 <audio> 通道，供后台真实语音（如 TTS）原地切换音轨，
+    // 避免 iOS Safari 后台启动静止 <audio> 被系统挂起到切回前台才播放。
+    const unregisterAudioHost = registerKeepAliveAudioHost({
+      acquireChannel() {
+        if (disposed || channelBorrowed) return null;
+        channelBorrowed = true;
+        if (stopGraceTimer !== null) {
+          clearTimeout(stopGraceTimer);
+          stopGraceTimer = null;
+        }
+        refreshMaxTimeout();
+        return silenceAudio;
+      },
+      releaseChannel(audio) {
+        if (!channelBorrowed || audio !== silenceAudio) return;
+        channelBorrowed = false;
+        if (disposed) return;
+        try {
+          silenceAudio.onended = null;
+          silenceAudio.onerror = null;
+          silenceAudio.loop = true;
+          silenceAudio.defaultPlaybackRate = 1;
+          silenceAudio.playbackRate = 1;
+          silenceAudio.src = silenceUrl;
+        } catch (err) {
+          console.warn(LOG, '恢复静音保活音轨失败', err);
+        }
+        syncKeepAliveState();
+      },
+    });
+    onCleanup(unregisterAudioHost);
 
     onCleanup(bus.on('keepalive:state', () => syncKeepAliveState()));
     onCleanup(
