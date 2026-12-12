@@ -112,7 +112,7 @@ export function speakListenMessage(
   const cfg = getGatewaySettings(settings);
   const playbackRate = getPlaybackRate(st);
   const presetId = resolveEffectivePresetId(st, settings);
-  const useStream = Boolean(cfg.stream) && cfg.format === 'wav';
+  const useStream = Boolean(cfg.stream);
   const shouldInterrupt = resolveInterrupt(interrupt, settings);
 
   return player.enqueue(
@@ -151,7 +151,7 @@ export function speakRoleMessage(
 
   const cfg = getGatewaySettings(settings);
   const playbackRate = getPlaybackRate(st);
-  const useStream = Boolean(cfg.stream) && cfg.format === 'wav';
+  const useStream = Boolean(cfg.stream);
   const shouldInterrupt = resolveInterrupt(interrupt, settings);
   const resolvedTitle = title || String(roleName || '').trim();
 
@@ -265,8 +265,7 @@ export function handleNarrateButtonClickCapture(
 export default {
   id: 'tts',
   name: 'TTS Gateway',
-  description:
-    '统一管理语音网关连接、角色后端/说话人映射与 /api/listening 多角色流式听书。',
+  description: '连接语音网关，支持多角色听书与流式播报。',
   defaultSettings: {
     enabled: true,
     ...DEFAULT_GATEWAY_SETTINGS,
@@ -345,7 +344,17 @@ export default {
     ensureProviderRegistered(st);
 
     const onNarrateClick = e => handleNarrateButtonClickCapture(e, { st, settings });
-    const onUnlockGesture = () => player.unlockAudio();
+    const removeUnlockListeners = () => {
+      if (typeof document === 'undefined' || typeof document.removeEventListener !== 'function') return;
+      document.removeEventListener('touchend', onUnlockGesture, true);
+      document.removeEventListener('click', onUnlockGesture, true);
+      document.removeEventListener('keydown', onUnlockGesture, true);
+    };
+    const onUnlockGesture = () => {
+      if (player.unlockAudio()) {
+        removeUnlockListeners();
+      }
+    };
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('touchend', onUnlockGesture, true);
       document.addEventListener('click', onUnlockGesture, true);
@@ -401,10 +410,8 @@ export default {
     onCleanup(() => {
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('click', onNarrateClick, true);
-        document.removeEventListener('touchend', onUnlockGesture, true);
-        document.removeEventListener('click', onUnlockGesture, true);
-        document.removeEventListener('keydown', onUnlockGesture, true);
       }
+      removeUnlockListeners();
       for (const unsub of unsubs) unsub();
       player.setStateListener(null);
       player.stop();

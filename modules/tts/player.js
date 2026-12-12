@@ -1,8 +1,10 @@
 /**
- * TTS Gateway 播放器（支持流式 WAV 边下边播、iOS/后台共享 <audio> 通道、
- * MediaSession 锁屏控制、排队/插队播放与 AbortController 立即打断）。
+ * TTS Gateway 播放器：
+ * - WAV / PCM：Web Audio 抗卡顿流式播放，支持起播预缓冲、合包、自适应欠载重缓冲与边沿微淡化
+ * - MP3：MediaSource Extensions 渐进式流式播放，不支持时自动回落 <audio>
+ * - iOS / 后台：支持借用保活 <audio> 通道原地切换、MediaSession 锁屏控制与插队就绪原子切换
  *
- * 纯原生 ESM + Web Audio API（无 AudioWorklet Blob URL，避免 CSP 限制）。
+ * 纯原生 ESM，零构建、无 AudioWorklet Blob URL。
  */
 
 const DEFAULT_SAMPLE_RATE = 24000;
@@ -12,9 +14,13 @@ const DEFAULT_AUDIO_FORMAT = 1;
 const MAX_HEADER_PROBE_BYTES = 4096;
 const WAV_UNKNOWN_SIZE = 0xffffffff;
 
-// 极短 44.1kHz 16-bit 静音 WAV Data URL，仅用于 iOS 用户手势解锁共享 <audio> 元素
-const TINY_SILENCE_WAV_URL =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAACA';
+const INITIAL_BUFFER_MS = 120;
+const COALESCE_MS = 40;
+const LOW_WATER_SEC = 0.08;
+const MIN_REBUFFER_MS = 400;
+const MAX_REBUFFER_MS = 1500;
+const SCHEDULE_LEAD_SEC = 0.03;
+const FADE_MS = 4;
 
 function readAscii(bytes, offset, length) {
   let out = '';
@@ -33,17 +39,90 @@ function concatBytes(a, b) {
   return merged;
 }
 
+function concatFloat32(chunks) {
+  if (chunks.length === 0) return new Float32Array(0);
+  if (chunks.length === 1) return chunks[0];
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
+
+function applyEdgeFade(samples, channels, fadeFrames, { fadeIn = false, fadeOut = false } = {}) {
+  if ((!fadeIn && !fadeOut) || fadeFrames <= 0 || samples.length === 0) return;
+  const ch = Math.max(1, channels);
+  const totalFrames = Math.floor(samples.length / ch);
+  if (totalFrames <= 1) return;
+  const maxPerSide = fadeIn && fadeOut ? Math.floor(totalFrames / 2) : totalFrames;
+  const effFade = Math.min(fadeFrames, maxPerSide);
+  if (effFade <= 0) return;
+
+  if (fadeIn) {
+    for (let i = 0; i < effFade; i++) {
+      const gain = 0.5 * (1 - Math.cos((Math.PI * i) / effFade));
+      const base = i * ch;
+      for (let c = 0; c < ch; c++) samples[base + c] *= gain;
+    }
+  }
+  if (fadeOut) {
+    const startFrame = totalFrames - effFade;
+    for (let i = 0; i < effFade; i++) {
+      const dist = effFade - 1 - i;
+      const gain = 0.5 * (1 - Math.cos((Math.PI * dist) / effFade));
+      const base = (startFrame + i) * ch;
+      for (let c = 0; c < ch; c++) samples[base + c] *= gain;
+    }
+  }
+}
+
 export function isIOSDevice() {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
   if (/iPhone|iPad|iPod/i.test(ua)) return true;
-  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
-  return false;
+  return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 }
 
 function isPageInBackground() {
   if (typeof document === 'undefined') return false;
   return document.hidden === true || document.visibilityState === 'hidden';
+}
+
+function isPcmStreamContentType(contentType) {
+  const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
+  return (
+    ct === 'audio/wav' ||
+    ct === 'audio/x-wav' ||
+    ct === 'audio/wave' ||
+    ct === 'audio/pcm' ||
+    ct === 'audio/l16'
+  );
+}
+
+function isWavContentType(contentType) {
+  const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
+  return ct === 'audio/wav' || ct === 'audio/x-wav' || ct === 'audio/wave';
+}
+
+function isMpegContentType(contentType) {
+  const ct = String(contentType || '').toLowerCase().split(';')[0].trim();
+  return ct === 'audio/mpeg' || ct === 'audio/mp3';
+}
+
+export function supportsMseAudioMpeg() {
+  if (typeof window === 'undefined') return false;
+  const Ctor = window.MediaSource;
+  return Boolean(
+    typeof Ctor === 'function' &&
+      typeof Ctor.isTypeSupported === 'function' &&
+      Ctor.isTypeSupported('audio/mpeg') &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function',
+  );
 }
 
 /**
@@ -136,8 +215,7 @@ function defaultCreateAudioContext(sampleRate) {
 }
 
 /**
- * 修补流式 WAV 头部中的占位长度（0xFFFFFFFF / 0 / 越界值），
- * 避免 iOS Safari / AVFoundation `<audio>` 拒绝解码流式 WAV Blob。
+ * 修补流式 WAV 头部中的占位长度，避免 Safari / AVFoundation `<audio>` 拒绝解码。
  * 非 WAV 或头部长度已合法时返回 null。
  * @param {Uint8Array} bytes
  * @returns {Uint8Array | null}
@@ -174,21 +252,14 @@ export function patchWavHeader(bytes) {
 async function normalizePlayableBlob(blob, contentType) {
   if (!blob || blob.size < 44) return blob;
   const maybeWav = isWavContentType(contentType) || isWavContentType(blob.type);
-  if (!maybeWav) return blob;
-  if (typeof blob.arrayBuffer !== 'function') return blob;
+  if (!maybeWav || typeof blob.arrayBuffer !== 'function') return blob;
   try {
     const buf = await blob.arrayBuffer();
     const patched = patchWavHeader(new Uint8Array(buf));
-    if (!patched) return blob;
-    return new Blob([patched], { type: 'audio/wav' });
+    return patched ? new Blob([patched], { type: 'audio/wav' }) : blob;
   } catch (_) {
     return blob;
   }
-}
-
-function isWavContentType(contentType) {
-  const ct = String(contentType || '').toLowerCase();
-  return ct.includes('audio/wav') || ct.includes('audio/x-wav') || ct.includes('audio/wave');
 }
 
 function createReusableAudioElement() {
@@ -205,11 +276,78 @@ function createReusableAudioElement() {
 }
 
 /**
+ * 读取 WAV / PCM 流头并攒够起播预缓冲（或到达流尾），
+ * 既消除预加载与播放双份头解析，也保证插队切换瞬间零静音真空期。
+ */
+async function readPcmStreamStart(reader, signal, contentType, initialBufferMs = INITIAL_BUFFER_MS) {
+  const isRawPcm = !isWavContentType(contentType);
+  let headerParsed = isRawPcm;
+  let headerBuf = new Uint8Array(0);
+  let audioFormat = DEFAULT_AUDIO_FORMAT;
+  let sampleRate = DEFAULT_SAMPLE_RATE;
+  let numChannels = DEFAULT_NUM_CHANNELS;
+  let bitsPerSample = DEFAULT_BITS_PER_SAMPLE;
+  let initialPcm = new Uint8Array(0);
+  let streamDone = false;
+
+  while (!signal.aborted) {
+    const { done, value } = await reader.read();
+    if (done) {
+      streamDone = true;
+      break;
+    }
+    if (!value || value.byteLength === 0) continue;
+
+    if (!headerParsed) {
+      headerBuf = concatBytes(headerBuf, value);
+      const parsed = parseWavHeader(headerBuf);
+      if (parsed) {
+        headerParsed = true;
+        audioFormat = parsed.audioFormat;
+        sampleRate = parsed.sampleRate;
+        numChannels = parsed.numChannels;
+        bitsPerSample = parsed.bitsPerSample;
+        const rem = headerBuf.slice(parsed.dataOffset);
+        headerBuf = new Uint8Array(0);
+        if (rem.byteLength > 0) initialPcm = concatBytes(initialPcm, rem);
+      } else if (
+        (headerBuf.byteLength >= 4 && readAscii(headerBuf, 0, 4) !== 'RIFF') ||
+        headerBuf.byteLength >= MAX_HEADER_PROBE_BYTES
+      ) {
+        headerParsed = true;
+        initialPcm = concatBytes(initialPcm, headerBuf);
+        headerBuf = new Uint8Array(0);
+      }
+    } else {
+      initialPcm = concatBytes(initialPcm, value);
+    }
+
+    if (headerParsed) {
+      const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
+      const frameBytes = Math.max(2, bytesPerSample * Math.max(1, numChannels));
+      const targetFrames = Math.max(1, Math.round((sampleRate * initialBufferMs) / 1000));
+      if (initialPcm.byteLength >= targetFrames * frameBytes) break;
+    }
+  }
+
+  return {
+    reader,
+    audioFormat,
+    sampleRate,
+    numChannels,
+    bitsPerSample,
+    initialPcm,
+    streamDone,
+  };
+}
+
+/**
  * 创建网关音频队列播放器。
  */
 export function createGatewayPlayer({
   createAudio = null,
   createAudioContext = null,
+  createMediaSource = null,
   acquireBackgroundAudio = null,
   releaseBackgroundAudio = null,
   createObjectURL = blob => URL.createObjectURL(blob),
@@ -233,10 +371,8 @@ export function createGatewayPlayer({
   let preemptSeq = 0;
 
   let sharedAudio = null;
-  let sharedAudioUnlocked = false;
-  let sharedAudioUnlocking = false;
-  let sharedAudioBusy = false;
   let sharedAudioCtx = null;
+  let audioCtxUnlocked = false;
   let stateListener = typeof onStateChange === 'function' ? onStateChange : null;
   let lastEmitted = { active: false, audioActive: false, paused: false, title: '', channel: '' };
 
@@ -295,7 +431,7 @@ export function createGatewayPlayer({
         }
       }
     } catch (_) {
-      // 忽略不支持 MediaSession 的环境
+      // 忽略
     }
   }
 
@@ -347,6 +483,15 @@ export function createGatewayPlayer({
     return { audio: sharedAudio, reusable: true, borrowed: false };
   }
 
+  function hasWebAudioSupport() {
+    if (typeof createAudioContext === 'function') return true;
+    return typeof window !== 'undefined' && Boolean(window.AudioContext || window.webkitAudioContext);
+  }
+
+  function hasMseMpegSupport() {
+    return typeof createMediaSource === 'function' || supportsMseAudioMpeg();
+  }
+
   function acquireAudioContext(sampleRate) {
     if (typeof createAudioContext === 'function') {
       const ctx = createAudioContext(sampleRate);
@@ -355,83 +500,39 @@ export function createGatewayPlayer({
     if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
       return { ctx: sharedAudioCtx, shared: true };
     }
-    // 共享上下文使用硬件默认采样率，AudioBuffer 自动重采样，避免 iOS 脱离手势后新建上下文被挂起
     const ctx = defaultCreateAudioContext();
     if (!ctx) return null;
     sharedAudioCtx = ctx;
     return { ctx, shared: true };
   }
 
-  function unlockAudioContext() {
-    if (typeof createAudioContext === 'function') return;
+  /**
+   * 一次性手势解锁共享 Web Audio 上下文，已运行后立即跳过，避免重复写入空 buffer。
+   * @returns {boolean} 是否已处于解锁态
+   */
+  function unlockAudio() {
+    if (typeof createAudioContext === 'function') return true;
+    if (audioCtxUnlocked && sharedAudioCtx && sharedAudioCtx.state === 'running') {
+      return true;
+    }
     const handle = acquireAudioContext();
-    if (!handle?.ctx) return;
+    if (!handle?.ctx) return false;
     const { ctx } = handle;
     try {
       if ((ctx.state === 'suspended' || ctx.state === 'interrupted') && typeof ctx.resume === 'function') {
         void ctx.resume().catch(() => {});
       }
-      // 播放 1 帧空缓冲区完成 iOS Safari Web Audio 解锁
-      if (typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function') {
+      if (!audioCtxUnlocked && typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function') {
         const buf = ctx.createBuffer(1, 1, ctx.sampleRate || DEFAULT_SAMPLE_RATE);
         const src = ctx.createBufferSource();
         src.buffer = buf;
         src.connect(ctx.destination);
         src.start(0);
       }
+      audioCtxUnlocked = true;
+      return ctx.state === 'running';
     } catch (_) {
-      // 忽略
-    }
-  }
-
-  /**
-   * 在用户手势内无感解锁共享 Web Audio 上下文与共享 <audio> 通道，
-   * 供 iOS 前台流式秒开及后台队列连续播报复用。
-   */
-  function unlockAudio() {
-    unlockAudioContext();
-    if (typeof createAudio === 'function') return;
-    if (sharedAudioUnlocked || sharedAudioUnlocking || sharedAudioBusy || audioActive) return;
-    const { audio } = getOrCreateAudio();
-    if (!audio || typeof audio.play !== 'function') return;
-
-    sharedAudioUnlocking = true;
-    const hasSrc =
-      typeof audio.getAttribute === 'function'
-        ? Boolean(audio.getAttribute('src'))
-        : Boolean(audio.src);
-    if (!hasSrc) {
-      audio.src = TINY_SILENCE_WAV_URL;
-    }
-    try {
-      const p = audio.play();
-      if (p && typeof p.then === 'function') {
-        p.then(
-          () => {
-            sharedAudioUnlocking = false;
-            sharedAudioUnlocked = true;
-            // 若已被真实音频接管则不要暂停或篡改 src
-            if (!sharedAudioBusy && !audioActive) {
-              try {
-                audio.pause?.();
-              } catch (_) {
-                // 忽略
-              }
-            }
-          },
-          () => {
-            sharedAudioUnlocking = false;
-          },
-        );
-      } else {
-        sharedAudioUnlocking = false;
-        sharedAudioUnlocked = true;
-        if (!sharedAudioBusy && !audioActive) {
-          audio.pause?.();
-        }
-      }
-    } catch (_) {
-      sharedAudioUnlocking = false;
+      return false;
     }
   }
 
@@ -495,6 +596,71 @@ export function createGatewayPlayer({
     emitState({ active: true, audioActive: true, paused: false, title: currentTitle, channel: currentChannel });
   }
 
+  function resetAudioElement(audio, { reusable = false, borrowed = false } = {}) {
+    try {
+      audio.onended = null;
+      audio.onerror = null;
+      if (borrowed) {
+        releaseBackgroundAudio?.(audio);
+        return;
+      }
+      audio.pause?.();
+      if (typeof audio.removeAttribute === 'function') {
+        audio.removeAttribute('src');
+        if (reusable) audio.load?.();
+      } else {
+        audio.src = '';
+      }
+    } catch (_) {
+      // 忽略
+    }
+  }
+
+  function bindAudioPauseResume(audio) {
+    activePauseFn = () => {
+      try {
+        audio.pause?.();
+      } catch (_) {
+        // 忽略
+      }
+    };
+    activeResumeFn = () => {
+      try {
+        const p = audio.play?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {
+        // 忽略
+      }
+    };
+  }
+
+  function startAudioElementPlayback(audio, token, title, onReject) {
+    try {
+      const p = audio.play?.();
+      if (p && typeof p.then === 'function') {
+        p.then(
+          () => {
+            if (token === runToken) {
+              emitState({ active: true, audioActive: true, paused: false, title, channel: 'audio' });
+            }
+          },
+          err => onReject?.(err),
+        );
+      } else {
+        emitState({ active: true, audioActive: true, paused: false, title, channel: 'audio' });
+      }
+    } catch (err) {
+      onReject?.(err);
+    }
+  }
+
+  function applyAudioRate(audio, playbackRate) {
+    if (Number.isFinite(playbackRate) && playbackRate > 0) {
+      audio.defaultPlaybackRate = playbackRate;
+      audio.playbackRate = playbackRate;
+    }
+  }
+
   function playBlobAudio(blob, playbackRate, token, title) {
     return new Promise(resolve => {
       if (token !== runToken || !blob || blob.size === 0) {
@@ -505,122 +671,200 @@ export function createGatewayPlayer({
       const url = createObjectURL(blob);
       const { audio, reusable, borrowed } = getOrCreateAudio({ preferBorrowed: true });
       let settled = false;
-      if (reusable) {
-        sharedAudioBusy = true;
-      }
 
       const finish = () => {
         if (settled) return;
         settled = true;
-        if (reusable) {
-          sharedAudioBusy = false;
-        }
         activePauseFn = null;
         activeResumeFn = null;
-        try {
-          audio.onended = null;
-          audio.onerror = null;
-          if (borrowed) {
-            releaseBackgroundAudio?.(audio);
-          } else {
-            audio.pause?.();
-            if (typeof audio.removeAttribute === 'function') {
-              audio.removeAttribute('src');
-              if (reusable) {
-                audio.load?.();
-              }
-            } else {
-              audio.src = '';
-            }
-          }
-        } catch (_) {
-          // 忽略
-        }
+        resetAudioElement(audio, { reusable, borrowed });
         try {
           revokeObjectURL(url);
         } catch (_) {
           // 忽略
         }
-        if (activeCleanup === finish) {
-          activeCleanup = null;
-        }
+        if (activeCleanup === finish) activeCleanup = null;
         resolve();
       };
 
       activeCleanup = finish;
-      activePauseFn = () => {
-        try {
-          audio.pause?.();
-        } catch (_) {
-          // 忽略
-        }
-      };
-      activeResumeFn = () => {
-        try {
-          const p = audio.play?.();
-          if (p && typeof p.catch === 'function') {
-            p.catch(() => {});
-          }
-        } catch (_) {
-          // 忽略
-        }
-      };
-
+      bindAudioPauseResume(audio);
       audio.onended = finish;
       audio.onerror = err => {
         console.warn('[tts] Blob 音频播放失败:', err);
         finish();
       };
-
       audio.loop = false;
       audio.src = url;
-      if (Number.isFinite(playbackRate) && playbackRate > 0) {
-        audio.defaultPlaybackRate = playbackRate;
-        audio.playbackRate = playbackRate;
-      }
-
-      try {
-        const p = audio.play?.();
-        if (p && typeof p.then === 'function') {
-          p.then(
-            () => {
-              if (!settled && token === runToken) {
-                sharedAudioUnlocked = true;
-                emitState({ active: true, audioActive: true, paused: false, title, channel: 'audio' });
-              }
-            },
-            err => {
-              console.warn('[tts] audio.play() 被拒绝:', err);
-              finish();
-            },
-          );
-        } else {
-          emitState({ active: true, audioActive: true, paused: false, title, channel: 'audio' });
+      applyAudioRate(audio, playbackRate);
+      startAudioElementPlayback(audio, token, title, err => {
+        if (!settled) {
+          console.warn('[tts] audio.play() 被拒绝:', err);
+          finish();
         }
-      } catch (err) {
-        console.warn('[tts] audio.play() 异常:', err);
-        finish();
-      }
+      });
     });
   }
 
-  async function playProgressiveWav(response, playbackRate, token, title, preloaded = null) {
-    const reader = preloaded ? preloaded.reader : response.body.getReader();
+  /**
+   * 渐进式 MP3 流式播放（MediaSource Extensions），不缓存整段历史 Blob。
+   */
+  async function playProgressiveMp3(preloaded, playbackRate, token, title) {
+    const { reader, firstChunk, streamDone: initialDone } = preloaded;
+    const ms = typeof createMediaSource === 'function' ? createMediaSource() : new window.MediaSource();
+    const { audio, reusable } = getOrCreateAudio({ preferBorrowed: false });
+    if (!ms || !audio) {
+      void reader.cancel().catch(() => {});
+      return;
+    }
+
+    return new Promise(resolve => {
+      let settled = false;
+      let streamDone = Boolean(initialDone);
+      let endOfStreamCalled = false;
+      let playInitiated = false;
+      let sourceBuffer = null;
+      const appendQueue = firstChunk?.byteLength > 0 ? [firstChunk] : [];
+      const msUrl = createObjectURL(ms);
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        activePauseFn = null;
+        activeResumeFn = null;
+        void reader.cancel().catch(() => {});
+        resetAudioElement(audio, { reusable, borrowed: false });
+        try {
+          revokeObjectURL(msUrl);
+        } catch (_) {
+          // 忽略
+        }
+        if (activeCleanup === finish) activeCleanup = null;
+        resolve();
+      };
+
+      const tryPlay = () => {
+        if (settled || playInitiated || token !== runToken) return;
+        playInitiated = true;
+        startAudioElementPlayback(audio, token, title, () => {
+          if (!settled) finish();
+        });
+      };
+
+      const pump = () => {
+        if (settled || !sourceBuffer || sourceBuffer.updating) return;
+        if (appendQueue.length > 0) {
+          let total = 0;
+          for (const c of appendQueue) total += c.byteLength;
+          const batch = new Uint8Array(total);
+          let off = 0;
+          for (const c of appendQueue) {
+            batch.set(c, off);
+            off += c.byteLength;
+          }
+          appendQueue.length = 0;
+          try {
+            sourceBuffer.appendBuffer(batch);
+          } catch (_) {
+            finish();
+          }
+          return;
+        }
+        if (streamDone && !endOfStreamCalled && ms.readyState === 'open') {
+          endOfStreamCalled = true;
+          try {
+            ms.endOfStream();
+          } catch (_) {
+            // 忽略
+          }
+          tryPlay();
+        }
+      };
+
+      activeCleanup = finish;
+      bindAudioPauseResume(audio);
+      ms.addEventListener(
+        'sourceopen',
+        () => {
+          if (settled) return;
+          try {
+            sourceBuffer = ms.addSourceBuffer('audio/mpeg');
+            sourceBuffer.addEventListener('updateend', () => {
+              if (settled) return;
+              tryPlay();
+              pump();
+            });
+            sourceBuffer.addEventListener('error', () => finish());
+            pump();
+          } catch (_) {
+            finish();
+          }
+        },
+        { once: true },
+      );
+
+      audio.onended = finish;
+      audio.onerror = finish;
+      audio.loop = false;
+      audio.src = msUrl;
+      applyAudioRate(audio, playbackRate);
+
+      void (async () => {
+        try {
+          while (!settled && !streamDone && token === runToken) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              appendQueue.push(value);
+              pump();
+            }
+          }
+          streamDone = true;
+          pump();
+        } catch (err) {
+          if (err?.name !== 'AbortError') console.warn('[tts] 流式 MP3 播放异常:', err);
+          finish();
+        }
+      })();
+    });
+  }
+
+  /**
+   * 抗卡顿、抗爆破流式 PCM 播放：
+   * 120ms 起播预缓冲 + 40ms 合包 + 30ms 余量 + 自适应欠载重缓冲 + 4ms 升余弦边沿微淡化 + 软停淡出。
+   */
+  async function playProgressivePcm(preloaded, playbackRate, token, title) {
+    const {
+      reader,
+      audioFormat,
+      sampleRate,
+      numChannels,
+      bitsPerSample,
+      initialPcm,
+      streamDone: initialDone,
+    } = preloaded;
     const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+    const channels = Math.max(1, numChannels);
+    const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
+    const frameBytes = Math.max(2, bytesPerSample * channels);
+    const fadeFrames = Math.max(1, Math.round((sampleRate * FADE_MS) / 1000));
+    const initialBufferFrames = Math.max(1, Math.round((sampleRate * INITIAL_BUFFER_MS) / 1000));
+    const coalesceFrames = Math.max(1, Math.round((sampleRate * COALESCE_MS) / 1000));
 
     let ctx = null;
     let ctxIsShared = false;
-    let headerParsed = Boolean(preloaded);
-    let headerBuf = new Uint8Array(0);
-    let leftover = preloaded?.leftover || new Uint8Array(0);
-    let audioFormat = preloaded?.audioFormat ?? DEFAULT_AUDIO_FORMAT;
-    let sampleRate = preloaded?.sampleRate ?? DEFAULT_SAMPLE_RATE;
-    let numChannels = preloaded?.numChannels ?? DEFAULT_NUM_CHANNELS;
-    let bitsPerSample = preloaded?.bitsPerSample ?? DEFAULT_BITS_PER_SAMPLE;
+    let outputGain = null;
+    let leftover = new Uint8Array(0);
+    let pendingFloats = [];
+    let pendingFrames = 0;
+    let totalReceivedFrames = 0;
+    let firstChunkAtMs = null;
     let nextStartTime = 0;
-    let streamDone = Boolean(preloaded?.streamDone);
+    let streamDone = Boolean(initialDone);
     let closed = false;
     let startedAudible = false;
+    let isRebuffering = false;
+    let needsFadeIn = true;
     const sources = new Set();
 
     let resolveEnded;
@@ -643,82 +887,112 @@ export function createGatewayPlayer({
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
-    const teardown = () => {
+    const teardown = ({ hard = false } = {}) => {
       if (closed) return;
       closed = true;
       activePauseFn = null;
       activeResumeFn = null;
+      pendingFloats = [];
+      pendingFrames = 0;
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
       void reader.cancel().catch(() => {});
-      for (const src of sources) {
+
+      // 被打断时若支持 GainNode，先快速淡出 6ms 再停源，消除硬切爆破音
+      const activeSources = [...sources];
+      sources.clear();
+      const canSoftRamp =
+        hard &&
+        activeSources.length > 0 &&
+        outputGain &&
+        ctx &&
+        typeof outputGain.gain?.linearRampToValueAtTime === 'function';
+
+      const stopNodes = () => {
+        for (const src of activeSources) {
+          try {
+            src.onended = null;
+            src.stop();
+            src.disconnect();
+          } catch (_) {
+            // 忽略
+          }
+        }
         try {
-          src.onended = null;
-          src.stop();
-          src.disconnect();
+          outputGain?.disconnect?.();
         } catch (_) {
           // 忽略
         }
-      }
-      sources.clear();
-      if (ctx) {
-        const toRelease = ctx;
-        const shared = ctxIsShared;
-        ctx = null;
-        ctxIsShared = false;
-        // 共享 AudioContext 保持常驻解锁态，仅关闭独占上下文
-        if (!shared && typeof toRelease.close === 'function') {
-          void toRelease.close().catch(() => {});
+        outputGain = null;
+        if (ctx) {
+          const toRelease = ctx;
+          const shared = ctxIsShared;
+          ctx = null;
+          ctxIsShared = false;
+          if (!shared && typeof toRelease.close === 'function') {
+            void toRelease.close().catch(() => {});
+          }
         }
+      };
+
+      if (canSoftRamp) {
+        try {
+          const now = ctx.currentTime;
+          outputGain.gain.cancelScheduledValues?.(now);
+          outputGain.gain.setValueAtTime(outputGain.gain.value ?? 1, now);
+          outputGain.gain.linearRampToValueAtTime(0, now + 0.006);
+          setTimeout(stopNodes, 10);
+        } catch (_) {
+          stopNodes();
+        }
+      } else {
+        stopNodes();
       }
-      if (activeCleanup === teardown) {
-        activeCleanup = null;
-      }
+
+      if (activeCleanup === cleanupHard) activeCleanup = null;
       resolveEnded();
     };
 
-    activeCleanup = teardown;
+    const cleanupHard = () => teardown({ hard: true });
+    activeCleanup = cleanupHard;
 
-    const schedulePcm = rawPcm => {
-      if (closed || token !== runToken || rawPcm.byteLength === 0) return;
-
-      const combined = concatBytes(leftover, rawPcm);
-      const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
-      const frameBytes = Math.max(2, bytesPerSample * Math.max(1, numChannels));
-      const alignedLen = Math.floor(combined.byteLength / frameBytes) * frameBytes;
-      if (alignedLen === 0) {
-        leftover = combined;
-        return;
+    const getRebufferTargetFrames = () => {
+      let targetMs = MIN_REBUFFER_MS;
+      if (firstChunkAtMs !== null && totalReceivedFrames > 0) {
+        const audioSec = totalReceivedFrames / sampleRate;
+        const elapsedSec = Math.max(0.05, (Date.now() - firstChunkAtMs) / 1000);
+        const rtf = elapsedSec / audioSec;
+        if (rtf > 0.9) {
+          targetMs = Math.min(MAX_REBUFFER_MS, Math.round(MIN_REBUFFER_MS * (1 + (rtf - 0.85) * 2.5)));
+        }
       }
+      return Math.max(1, Math.round((sampleRate * targetMs) / 1000));
+    };
 
-      const aligned = combined.slice(0, alignedLen);
-      leftover = combined.slice(alignedLen);
-
-      let samples = null;
-      if (audioFormat === 1 && bitsPerSample === 16) {
-        samples = int16BytesToFloat32(aligned);
-      } else if (audioFormat === 3 && bitsPerSample === 32) {
-        samples = float32BytesToFloat32(aligned);
+    const ensureCtx = () => {
+      if (ctx) return true;
+      const handle = acquireAudioContext(sampleRate);
+      if (!handle?.ctx) return false;
+      ctx = handle.ctx;
+      ctxIsShared = handle.shared;
+      if (typeof ctx.createGain === 'function') {
+        outputGain = ctx.createGain();
+        outputGain.connect(ctx.destination);
       }
-      if (!samples || samples.length === 0) return;
+      activePauseFn = () => {
+        if (ctx && typeof ctx.suspend === 'function') void ctx.suspend().catch(() => {});
+      };
+      activeResumeFn = () => {
+        if (ctx && typeof ctx.resume === 'function') void ctx.resume().catch(() => {});
+      };
+      return true;
+    };
 
-      if (!ctx) {
-        const handle = acquireAudioContext(sampleRate);
-        if (!handle?.ctx) return;
-        ctx = handle.ctx;
-        ctxIsShared = handle.shared;
-        activePauseFn = () => {
-          if (ctx && typeof ctx.suspend === 'function') {
-            void ctx.suspend().catch(() => {});
-          }
-        };
-        activeResumeFn = () => {
-          if (ctx && typeof ctx.resume === 'function') {
-            void ctx.resume().catch(() => {});
-          }
-        };
-      }
+    const flushPending = isFinal => {
+      if (closed || token !== runToken || pendingFloats.length === 0) return;
+      if (!ensureCtx()) return;
+
       if (
         (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
         !paused &&
@@ -727,9 +1001,42 @@ export function createGatewayPlayer({
         void ctx.resume().catch(() => {});
       }
 
-      const channels = Math.max(1, numChannels);
-      const frameCount = Math.floor(samples.length / channels);
-      if (frameCount <= 0) return;
+      const merged = concatFloat32(pendingFloats);
+      const totalFrames = Math.floor(merged.length / channels);
+      if (totalFrames <= 0) {
+        pendingFloats = [];
+        pendingFrames = 0;
+        return;
+      }
+
+      // 非末尾 flush 保留最后 4ms（fadeFrames）作为尾缓冲，保证流尾必经 4ms 微淡出归零
+      let samples = merged;
+      let frameCount = totalFrames;
+      if (!isFinal) {
+        if (totalFrames <= fadeFrames) return;
+        const emitFrames = totalFrames - fadeFrames;
+        const splitIdx = emitFrames * channels;
+        samples = merged.slice(0, splitIdx);
+        const tailSlice = merged.slice(splitIdx);
+        pendingFloats = [tailSlice];
+        pendingFrames = fadeFrames;
+        frameCount = emitFrames;
+      } else {
+        pendingFloats = [];
+        pendingFrames = 0;
+      }
+
+      const now = ctx.currentTime;
+      const hasGap = nextStartTime <= now;
+      const useLead = !startedAudible || isRebuffering || hasGap;
+      const startAt = Math.max(useLead ? now + SCHEDULE_LEAD_SEC : now, nextStartTime);
+      const doFadeIn = needsFadeIn || !startedAudible || isRebuffering || hasGap;
+      isRebuffering = false;
+      needsFadeIn = false;
+
+      if (doFadeIn || isFinal) {
+        applyEdgeFade(samples, channels, fadeFrames, { fadeIn: doFadeIn, fadeOut: isFinal });
+      }
 
       const buffer = ctx.createBuffer(channels, frameCount, sampleRate);
       if (channels === 1) {
@@ -748,15 +1055,14 @@ export function createGatewayPlayer({
       if (src.playbackRate && typeof src.playbackRate === 'object') {
         src.playbackRate.value = rate;
       }
-      src.connect(ctx.destination);
+      src.connect(outputGain || ctx.destination);
 
-      const startAt = Math.max(ctx.currentTime, nextStartTime);
       nextStartTime = startAt + buffer.duration / rate;
       sources.add(src);
       src.onended = () => {
         sources.delete(src);
-        if (streamDone && sources.size === 0) {
-          teardown();
+        if (streamDone && sources.size === 0 && pendingFrames === 0) {
+          teardown({ hard: false });
         }
       };
       src.start(startAt);
@@ -767,45 +1073,66 @@ export function createGatewayPlayer({
       }
     };
 
-    try {
-      if (preloaded?.initialPcm?.byteLength > 0) {
-        schedulePcm(preloaded.initialPcm);
+    const pushPcmBytes = rawPcm => {
+      if (closed || token !== runToken || !rawPcm || rawPcm.byteLength === 0) return;
+
+      const combined = concatBytes(leftover, rawPcm);
+      const alignedLen = Math.floor(combined.byteLength / frameBytes) * frameBytes;
+      if (alignedLen === 0) {
+        leftover = combined;
+        return;
+      }
+      const aligned = combined.slice(0, alignedLen);
+      leftover = combined.slice(alignedLen);
+
+      let samples = null;
+      if (audioFormat === 1 && bitsPerSample === 16) {
+        samples = int16BytesToFloat32(aligned);
+      } else if (audioFormat === 3 && bitsPerSample === 32) {
+        samples = float32BytesToFloat32(aligned);
+      }
+      if (!samples || samples.length === 0) return;
+
+      const frames = Math.floor(samples.length / channels);
+      if (firstChunkAtMs === null) firstChunkAtMs = Date.now();
+      totalReceivedFrames += frames;
+      pendingFloats.push(samples);
+      pendingFrames += frames;
+
+      if (!startedAudible) {
+        if (pendingFrames >= initialBufferFrames) flushPending(false);
+        return;
       }
 
+      if (!isRebuffering && ctx && nextStartTime > 0 && ctx.currentTime >= nextStartTime) {
+        isRebuffering = true;
+        needsFadeIn = true;
+      }
+      if (isRebuffering) {
+        if (pendingFrames >= getRebufferTargetFrames()) flushPending(false);
+        return;
+      }
+
+      const bufferedAheadSec = ctx ? nextStartTime - ctx.currentTime : 0;
+      if (pendingFrames >= coalesceFrames || bufferedAheadSec <= LOW_WATER_SEC) {
+        flushPending(false);
+      }
+    };
+
+    try {
+      if (initialPcm?.byteLength > 0) {
+        pushPcmBytes(initialPcm);
+      }
       while (!closed && !streamDone && token === runToken) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (!value || value.byteLength === 0) continue;
-
-        if (!headerParsed) {
-          headerBuf = concatBytes(headerBuf, value);
-          const parsed = parseWavHeader(headerBuf);
-          if (parsed) {
-            headerParsed = true;
-            audioFormat = parsed.audioFormat;
-            sampleRate = parsed.sampleRate;
-            numChannels = parsed.numChannels;
-            bitsPerSample = parsed.bitsPerSample;
-            const rem = headerBuf.slice(parsed.dataOffset);
-            headerBuf = new Uint8Array(0);
-            if (rem.byteLength > 0) schedulePcm(rem);
-          } else if (
-            (headerBuf.byteLength >= 4 && readAscii(headerBuf, 0, 4) !== 'RIFF') ||
-            headerBuf.byteLength >= MAX_HEADER_PROBE_BYTES
-          ) {
-            headerParsed = true;
-            const raw = headerBuf;
-            headerBuf = new Uint8Array(0);
-            schedulePcm(raw);
-          }
-        } else {
-          schedulePcm(value);
-        }
+        if (value && value.byteLength > 0) pushPcmBytes(value);
       }
 
       streamDone = true;
+      flushPending(true);
       if (sources.size === 0) {
-        teardown();
+        teardown({ hard: false });
       } else {
         await endedPromise;
       }
@@ -813,13 +1140,12 @@ export function createGatewayPlayer({
       if (err?.name !== 'AbortError') {
         console.warn('[tts] 流式 WAV 播放异常:', err);
       }
-      teardown();
+      teardown({ hard: false });
     }
   }
 
   /**
-   * 预加载一条语音直到具备立即发声条件（流式 WAV 读到首块可播 PCM，或 Blob 下载并修补完 WAV 头），
-   * 用于插队模式下「旧语音持续播、新语音就绪瞬间原子切换」的零真空期交接。
+   * 预加载一条语音直到具备立即发声条件，用于插队模式零真空期原子切换。
    */
   async function prepareJob(job, signal) {
     let response = null;
@@ -838,98 +1164,52 @@ export function createGatewayPlayer({
 
     const contentType = response.headers?.get?.('content-type') || '';
     const useAudioElem = Boolean(preferAudioElement?.());
-    const canStreamWav =
-      !useAudioElem &&
-      job.stream &&
-      isWavContentType(contentType) &&
-      response.body &&
-      typeof response.body.getReader === 'function';
+    const hasReader = Boolean(response.body && typeof response.body.getReader === 'function');
 
-    if (canStreamWav) {
-      const probe = acquireAudioContext(DEFAULT_SAMPLE_RATE);
-      if (probe?.ctx) {
-        if (!probe.shared && typeof probe.ctx.close === 'function') {
-          void probe.ctx.close().catch(() => {});
-        }
-        const reader = response.body.getReader();
-        let headerParsed = false;
-        let headerBuf = new Uint8Array(0);
-        let audioFormat = DEFAULT_AUDIO_FORMAT;
-        let sampleRate = DEFAULT_SAMPLE_RATE;
-        let numChannels = DEFAULT_NUM_CHANNELS;
-        let bitsPerSample = DEFAULT_BITS_PER_SAMPLE;
-        let initialPcm = new Uint8Array(0);
-        let streamDone = false;
-
-        try {
-          while (!signal.aborted) {
-            const { done, value } = await reader.read();
-            if (done) {
-              streamDone = true;
-              break;
-            }
-            if (!value || value.byteLength === 0) continue;
-
-            if (!headerParsed) {
-              headerBuf = concatBytes(headerBuf, value);
-              const parsed = parseWavHeader(headerBuf);
-              if (parsed) {
-                headerParsed = true;
-                audioFormat = parsed.audioFormat;
-                sampleRate = parsed.sampleRate;
-                numChannels = parsed.numChannels;
-                bitsPerSample = parsed.bitsPerSample;
-                const rem = headerBuf.slice(parsed.dataOffset);
-                headerBuf = new Uint8Array(0);
-                if (rem.byteLength > 0) initialPcm = concatBytes(initialPcm, rem);
-              } else if (
-                (headerBuf.byteLength >= 4 && readAscii(headerBuf, 0, 4) !== 'RIFF') ||
-                headerBuf.byteLength >= MAX_HEADER_PROBE_BYTES
-              ) {
-                headerParsed = true;
-                initialPcm = concatBytes(initialPcm, headerBuf);
-                headerBuf = new Uint8Array(0);
-              }
-            } else {
-              initialPcm = concatBytes(initialPcm, value);
-            }
-
-            const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
-            const frameBytes = Math.max(2, bytesPerSample * Math.max(1, numChannels));
-            if (headerParsed && initialPcm.byteLength >= frameBytes) {
-              break;
-            }
-          }
-        } catch (err) {
-          void reader.cancel().catch(() => {});
-          if (err?.name !== 'AbortError') {
-            console.warn('[tts] 预加载流式 WAV 失败:', err);
-          }
-          return null;
-        }
-
-        if (signal.aborted || initialPcm.byteLength === 0) {
+    // 1. WAV / PCM 实时流式
+    if (!useAudioElem && job.stream && isPcmStreamContentType(contentType) && hasReader && hasWebAudioSupport()) {
+      const reader = response.body.getReader();
+      try {
+        const preloaded = await readPcmStreamStart(reader, signal, contentType);
+        if (signal.aborted || preloaded.initialPcm.byteLength === 0) {
           void reader.cancel().catch(() => {});
           return null;
         }
-
-        return {
-          kind: 'stream',
-          response,
-          preloaded: {
-            reader,
-            audioFormat,
-            sampleRate,
-            numChannels,
-            bitsPerSample,
-            initialPcm,
-            leftover: new Uint8Array(0),
-            streamDone,
-          },
-        };
+        return { kind: 'pcm_stream', preloaded };
+      } catch (err) {
+        void reader.cancel().catch(() => {});
+        if (err?.name !== 'AbortError') console.warn('[tts] 预加载流式 PCM 失败:', err);
+        return null;
       }
     }
 
+    // 2. MP3 MSE 渐进流式
+    if (!useAudioElem && job.stream && isMpegContentType(contentType) && hasReader && hasMseMpegSupport()) {
+      const reader = response.body.getReader();
+      try {
+        let firstChunk = new Uint8Array(0);
+        let streamDone = false;
+        while (!signal.aborted && firstChunk.byteLength === 0) {
+          const { done, value } = await reader.read();
+          if (done) {
+            streamDone = true;
+            break;
+          }
+          if (value && value.byteLength > 0) firstChunk = value;
+        }
+        if (signal.aborted || firstChunk.byteLength === 0) {
+          void reader.cancel().catch(() => {});
+          return null;
+        }
+        return { kind: 'mp3_stream', preloaded: { reader, firstChunk, streamDone } };
+      } catch (err) {
+        void reader.cancel().catch(() => {});
+        if (err?.name !== 'AbortError') console.warn('[tts] 预加载流式 MP3 失败:', err);
+        return null;
+      }
+    }
+
+    // 3. <audio> Blob 兜底（含 iOS 后台借用通道、OGG/FLAC 及非流式模式）
     try {
       const rawBlob = await response.blob();
       if (signal.aborted || !rawBlob || rawBlob.size === 0) return null;
@@ -945,7 +1225,7 @@ export function createGatewayPlayer({
   }
 
   function disposePrepared(prepared) {
-    if (prepared?.kind === 'stream') {
+    if (prepared?.kind === 'pcm_stream' || prepared?.kind === 'mp3_stream') {
       void prepared.preloaded?.reader?.cancel?.().catch(() => {});
     }
   }
@@ -955,8 +1235,10 @@ export function createGatewayPlayer({
       disposePrepared(prepared);
       return;
     }
-    if (prepared.kind === 'stream') {
-      await playProgressiveWav(prepared.response, job.playbackRate, token, job.title, prepared.preloaded);
+    if (prepared.kind === 'pcm_stream') {
+      await playProgressivePcm(prepared.preloaded, job.playbackRate, token, job.title);
+    } else if (prepared.kind === 'mp3_stream') {
+      await playProgressiveMp3(prepared.preloaded, job.playbackRate, token, job.title);
     } else if (prepared.kind === 'blob') {
       await playBlobAudio(prepared.blob, job.playbackRate, token, job.title);
     }
@@ -974,23 +1256,18 @@ export function createGatewayPlayer({
       }
 
       const job = queue.shift();
-      // 请求合成等待期间（TTFB）先标记为 active 但 audioActive: false，由静音保活兜底
       emitState({ active: true, audioActive: false, paused: false, title: job.title, channel: '' });
 
       const controller = new AbortController();
       activeAbort = controller;
 
       const prepared = await prepareJob(job, controller.signal);
-      if (activeAbort === controller) {
-        activeAbort = null;
-      }
+      if (activeAbort === controller) activeAbort = null;
       if (token !== runToken) {
         disposePrepared(prepared);
         break;
       }
-      if (!prepared) {
-        continue;
-      }
+      if (!prepared) continue;
 
       await playPrepared(job, prepared, token);
     }
@@ -998,7 +1275,6 @@ export function createGatewayPlayer({
     if (token === runToken) {
       activeAbort = null;
       if (pendingPreempt) {
-        // 旧语音已自然播完但插队语音仍在预加载中：保持 active 维持保活租约，等待就绪接管
         emitState({
           active: true,
           audioActive: false,
@@ -1027,14 +1303,12 @@ export function createGatewayPlayer({
       pendingPreempt = null;
 
       if (!prepared) {
-        // 新插队为 204 静默或请求失败：不打断正在播的旧语音；若旧语音已播完且无后续则正常收尾
         if (!audioActive && queue.length === 0 && !activeAbort) {
           emitState({ active: false, audioActive: false, paused: false, title: '', channel: '' });
         }
         return;
       }
 
-      // 新语音已就绪：同一时刻停止旧语音并无缝切入新语音
       const nextToken = ++runToken;
       cleanupActive();
       void drainQueue(nextToken, { job, prepared });
@@ -1047,7 +1321,6 @@ export function createGatewayPlayer({
 
     if (interrupt) {
       if (audioActive) {
-        // 正在发声时插队：不立刻掐断当前语音，先清空旧排队并后台预加载新语音，就绪瞬间原子切换
         queue = [];
         startPreemptPrepare(job);
         return true;

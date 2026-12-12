@@ -82,7 +82,7 @@ export function createGatewayTtsProviderClass({
     get settingsHtml() {
       return `
         <small style="display:block;opacity:0.75;line-height:1.45;margin:4px 0;">
-          <b>${TTS_GATEWAY_PROVIDER_NAME}</b> 的网关地址、API Token、默认后端、角色音色与听书预设已统一收口至工具箱「TTS Gateway」面板管理。
+          请在工具箱「${TTS_GATEWAY_PROVIDER_NAME}」面板配置。
         </small>
       `;
     }

@@ -74,8 +74,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_stream">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">WAV 流式播放</span>
-          <span class="${P}-hint">WAV 格式下边合成边播，降低首字延迟。</span>
+          <span class="${P}-row-title">流式播放</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_stream" type="checkbox" />
@@ -87,8 +86,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_listen_mode">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">启用多角色听书模式</span>
-          <span class="${P}-hint">通过 /api/listening 自动分角色流式播报；点击消息朗读按钮时接管。</span>
+          <span class="${P}-row-title">多角色听书</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_listen_mode" type="checkbox" />
@@ -98,8 +96,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_auto_play">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">AI 回复完成时自动播报</span>
-          <span class="${P}-hint">含后台生成完成的回复，建议关闭 ST 原生 TTS 自动生成。</span>
+          <span class="${P}-row-title">自动播报</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_auto_play" type="checkbox" />
@@ -114,7 +111,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_narrate_user">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">同时播报用户消息</span>
+          <span class="${P}-row-title">播报用户消息</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_narrate_user" type="checkbox" />
@@ -146,8 +143,7 @@ export function renderGatewayTtsSettings(
 
       <label class="${P}-row" for="${ID}_standard_quotes">
         <span class="${P}-row-text">
-          <span class="${P}-row-title">仅朗读标准双引号</span>
-          <span class="${P}-hint">仅识别 "" / “” / ＂＂，忽略 «» / 「」 / 『』。</span>
+          <span class="${P}-row-title">仅标准双引号</span>
         </span>
         <span class="${P}-switch is-sm">
           <input id="${ID}_standard_quotes" type="checkbox" />

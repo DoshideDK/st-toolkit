@@ -2,8 +2,8 @@
  * TTS Gateway HTTP 客户端与 SillyTavern 消息文本清洗（纯函数，零 DOM 依赖）。
  *
  * 对接统一语音网关：
- * - 单角色合成：POST /api/ir/speech?response_mode=audio (SpeechIR)
- * - 多角色听书：POST /api/listening (支持流式渐进 WAV 与 204 静默)
+ * - 单角色合成：POST /api/ir/speech?response_mode=audio
+ * - 多角色听书：POST /api/listening
  * - 音色列表：GET /api/voices
  * - 多角色预设：GET /api/novel/presets
  */
@@ -349,7 +349,7 @@ export async function requestListening(rawSettings, params, { fetchImpl = fetch,
     method: 'POST',
     headers: buildAuthHeaders(s.auth_token, {
       'Content-Type': 'application/json',
-      Accept: 'audio/wav, audio/*, application/octet-stream',
+      Accept: 'audio/*, application/octet-stream',
     }),
     body: JSON.stringify(body),
     signal,

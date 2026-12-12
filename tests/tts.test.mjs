@@ -1111,10 +1111,12 @@ test('插队无缝切换：旧语音持续发声直到新语音就绪再原子�
     },
   });
 
-  // 旧流持续播放中（不结束）
+  // 旧流持续播放中（推入超过 120ms 起播预缓冲且不关闭流）
+  const longPcm = new Int16Array(3200).fill(12000);
+  const longWav = makeWavBytes(longPcm, 24000, 1);
   const oldStream = new ReadableStream({
     start(controller) {
-      controller.enqueue(wav);
+      controller.enqueue(longWav);
     },
   });
   streamPlayer.enqueue(
@@ -1130,7 +1132,7 @@ test('插队无缝切换：旧语音持续发声直到新语音就绪再原子�
   const newStream = new ReadableStream({
     start(controller) {
       pushNewChunk = () => {
-        controller.enqueue(wav);
+        controller.enqueue(longWav);
         controller.close();
       };
     },
@@ -1147,8 +1149,8 @@ test('插队无缝切换：旧语音持续发声直到新语音就绪再原子�
   pushNewChunk();
   await new Promise(r => setTimeout(r, 25));
   assert.equal(activeSources[0].stopped, true);
-  assert.equal(activeSources.length, 2);
-  assert.equal(activeSources[1].stopped, false);
+  assert.ok(activeSources.length >= 2);
+  assert.equal(activeSources.at(-1).stopped, false);
   streamPlayer.stop();
 });
 
@@ -1295,4 +1297,227 @@ test('tts 模块：切聊天不中断、排队/插队策略、bg:task:done 自�
     for (const fn of cleanups) fn();
     globalThis.fetch = origFetch;
   }
+});
+
+test('流式 PCM 抗爆破微淡化、软停 GainNode、一次性解锁与全格式透传 stream:true', async () => {
+  // 1. 恒定非零直流偏置音频经流式播放后首尾平滑淡化到 0，且打断时经 GainNode 软停
+  const dcSamples = new Int16Array(3600).fill(20000);
+  const dcWav = makeWavBytes(dcSamples, 24000, 1);
+  const renderedBuffers = [];
+  let rampTargets = [];
+
+  const mockCtx = {
+    currentTime: 0,
+    state: 'running',
+    destination: {},
+    createGain() {
+      return {
+        gain: {
+          value: 1,
+          cancelScheduledValues() {},
+          setValueAtTime() {},
+          linearRampToValueAtTime(val) {
+            rampTargets.push(val);
+          },
+        },
+        connect() {},
+        disconnect() {},
+      };
+    },
+    createBuffer(channels, frameCount, sr) {
+      const chs = Array.from({ length: channels }, () => new Float32Array(frameCount));
+      return {
+        duration: frameCount / sr,
+        getChannelData: idx => chs[idx],
+        _chs: chs,
+      };
+    },
+    createBufferSource() {
+      return {
+        buffer: null,
+        playbackRate: { value: 1 },
+        onended: null,
+        connect() {},
+        disconnect() {},
+        stop() {},
+        start() {
+          renderedBuffers.push(new Float32Array(this.buffer._chs[0]));
+          queueMicrotask(() => this.onended?.());
+        },
+      };
+    },
+    close() {
+      return Promise.resolve();
+    },
+  };
+
+  const pcmPlayer = createGatewayPlayer({
+    preferAudioElement: () => false,
+    createAudioContext: () => mockCtx,
+  });
+
+  pcmPlayer.enqueue(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(dcWav);
+            c.close();
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'audio/wav' } },
+      ),
+    { stream: true },
+  );
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(renderedBuffers.length >= 1);
+  const firstBuf = renderedBuffers[0];
+  const lastBuf = renderedBuffers.at(-1);
+  assert.equal(firstBuf[0], 0);
+  assert.ok(Math.abs(firstBuf[Math.floor(firstBuf.length / 2)]) > 0.5);
+  assert.equal(lastBuf[lastBuf.length - 1], 0);
+
+  // 2. 非 WAV 格式（MP3 / OGG / FLAC）开启 stream 时直接透传 stream: true 给网关
+  const sentPayloads = [];
+  const captureFetch = async (url, init) => {
+    sentPayloads.push({ url, body: JSON.parse(init.body) });
+    return new Response(null, { status: 204 });
+  };
+  const mockSt = {
+    getContext: () => ({
+      chat: [{ name: '张三', mes: '全格式流式测试。' }],
+      chatMetadata: {},
+      extensionSettings: { tts: { playback_rate: 1 } },
+    }),
+  };
+  const btnEl = {
+    nodeType: 1,
+    closest: sel => (sel === '.mes_narrate' ? btnEl : sel === '.mes' ? { getAttribute: () => '0' } : null),
+  };
+  for (const fmt of ['mp3', 'ogg', 'flac']) {
+    handleNarrateButtonClickCapture(
+      { target: btnEl, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} },
+      {
+        st: mockSt,
+        settings: {
+          endpoint: 'http://gw.local:8000',
+          format: fmt,
+          stream: true,
+          listenMode: true,
+        },
+        fetchImpl: captureFetch,
+      },
+    );
+  }
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(sentPayloads.length, 3);
+  for (const item of sentPayloads) {
+    assert.equal(item.body.stream, true);
+  }
+});
+
+test('createGatewayPlayer：MP3 流式走 MediaSource 渐进追加并回收 ObjectURL', async () => {
+  const appended = [];
+  let endOfStreamCalls = 0;
+  let revokedUrl = '';
+  let playCalls = 0;
+
+  const makeMockMs = () => {
+    const listeners = new Map();
+    const ms = {
+      readyState: 'closed',
+      addEventListener(ev, fn) {
+        listeners.set(ev, fn);
+      },
+      addSourceBuffer(mime) {
+        assert.equal(mime, 'audio/mpeg');
+        const sbListeners = new Map();
+        return {
+          updating: false,
+          addEventListener(ev, fn) {
+            sbListeners.set(ev, fn);
+          },
+          appendBuffer(buf) {
+            appended.push(new Uint8Array(buf));
+            queueMicrotask(() => sbListeners.get('updateend')?.());
+          },
+        };
+      },
+      endOfStream() {
+        endOfStreamCalls++;
+        this.readyState = 'ended';
+      },
+      _open() {
+        this.readyState = 'open';
+        listeners.get('sourceopen')?.();
+      },
+    };
+    return ms;
+  };
+
+  let mockMs = null;
+  let mockAudio = null;
+  const player = createGatewayPlayer({
+    preferAudioElement: () => false,
+    createMediaSource: () => {
+      mockMs = makeMockMs();
+      return mockMs;
+    },
+    createObjectURL: () => 'blob:mse-mp3',
+    revokeObjectURL: url => {
+      revokedUrl = url;
+    },
+    createAudio: () => {
+      mockAudio = {
+        src: '',
+        loop: false,
+        defaultPlaybackRate: 1,
+        playbackRate: 1,
+        onended: null,
+        onerror: null,
+        removeAttribute() {},
+        load() {},
+        pause() {},
+        play() {
+          playCalls++;
+          return Promise.resolve();
+        },
+      };
+      return mockAudio;
+    },
+  });
+
+  const frame1 = new Uint8Array([0xff, 0xfb, 0x90, 0xc4, 1, 2, 3, 4]);
+  const frame2 = new Uint8Array([0xff, 0xfb, 0x90, 0xc4, 5, 6, 7, 8]);
+  player.enqueue(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(frame1);
+            c.enqueue(frame2);
+            c.close();
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'audio/mpeg' } },
+      ),
+    { playbackRate: 1.2, stream: true, title: 'MP3 流式' },
+  );
+
+  await new Promise(r => setTimeout(r, 15));
+  assert.ok(mockMs);
+  assert.equal(mockAudio.src, 'blob:mse-mp3');
+  assert.equal(mockAudio.playbackRate, 1.2);
+  mockMs._open();
+  await new Promise(r => setTimeout(r, 25));
+
+  const mergedBytes = appended.reduce((sum, arr) => sum + arr.byteLength, 0);
+  assert.equal(mergedBytes, frame1.byteLength + frame2.byteLength);
+  assert.equal(endOfStreamCalls, 1);
+  assert.equal(playCalls, 1);
+
+  mockAudio.onended?.();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(revokedUrl, 'blob:mse-mp3');
+  assert.equal(player.isPlaying(), false);
 });
