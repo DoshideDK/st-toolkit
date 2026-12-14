@@ -21,12 +21,12 @@ const emit = defineEmits(['select', 'toggle-swipe']);
 
 const loc = computed(() => {
   if (props.entry.isOnCurrentMainline) {
-    return { label: '当前主线', dotClass: 'bg-emerald-400', badgeClass: 'border-emerald-400/40 bg-emerald-400/14 text-emerald-300' };
+    return { label: '当前主线', dotClass: 'bg-emerald-400', badgeClass: 'border-emerald-400/35 bg-emerald-400/12 text-emerald-300' };
   }
   if (props.entry.isSameFloorAltSwipe) {
-    return { label: '同层 Swipe', dotClass: 'bg-sky-400', badgeClass: 'border-sky-400/40 bg-sky-400/14 text-sky-300' };
+    return { label: '同层 Swipe', dotClass: 'bg-sky-400', badgeClass: 'border-sky-400/35 bg-sky-400/12 text-sky-300' };
   }
-  return { label: '隐藏分支', dotClass: 'bg-amber-400', badgeClass: 'border-amber-400/40 bg-amber-400/14 text-amber-300' };
+  return { label: '隐藏分支', dotClass: 'bg-amber-400', badgeClass: 'border-amber-400/35 bg-amber-400/12 text-amber-300' };
 });
 
 const queryActive = computed(() => Boolean(props.searchResult?.compiled?.active));
@@ -54,13 +54,13 @@ const trailText = computed(() => {
 <template>
   <div
     :data-entry-id="entry.id"
-    class="group flex flex-col gap-1 rounded-xl border px-2.5 py-2 cursor-pointer transition-colors"
+    class="group flex flex-col gap-1 rounded-xl border px-3 py-2 cursor-pointer transition-colors"
     :class="[
       selected
-        ? 'border-accent/70 bg-accent/14 shadow-sm'
+        ? 'border-accent-border bg-accent-subtle shadow-sm'
         : matchInfo
           ? 'border-amber-400/40 bg-amber-400/8 hover:bg-amber-400/14'
-          : 'border-border/80 bg-surface-elevated hover:border-border-strong hover:bg-surface-hover',
+          : 'border-border-soft bg-surface-elevated hover:border-border-strong hover:bg-surface-hover',
       isDimmed ? 'opacity-45' : '',
     ]"
     @click="emit('select', entry.id)"
@@ -79,7 +79,7 @@ const trailText = computed(() => {
 
       <span class="h-2 w-2 shrink-0 rounded-full" :class="loc.dotClass" :title="loc.label" />
       <span class="font-mono text-[11px] font-semibold text-fg-muted">#{{ entry.mesId }}</span>
-      <span class="truncate text-xs font-medium text-fg max-w-[140px]">{{ entry.name }}</span>
+      <span class="truncate text-xs font-medium text-fg max-w-[150px]">{{ entry.name }}</span>
       <EyeOff v-if="entry.isSystem" class="h-3 w-3 shrink-0 text-fg-dim" title="该楼层已被隐藏" />
 
       <span v-if="entry.swipeCount > 1" class="stk-badge text-[10px]" :class="loc.badgeClass">
@@ -97,12 +97,12 @@ const trailText = computed(() => {
         +{{ entry.childEntryCount }}
       </span>
 
-      <span v-if="matchInfo" class="stk-badge text-[10px] border-amber-400/50 bg-amber-400/18 text-amber-200">
+      <span v-if="matchInfo" class="stk-badge text-[10px] border-amber-400/45 bg-amber-400/16 text-amber-200">
         命中 {{ matchInfo.matchCount }}
       </span>
       <span
         v-else-if="subtreeHits && subtreeHits.childHits > 0 && !isExpanded"
-        class="stk-badge text-[10px] border-amber-400/40 bg-amber-400/12 text-amber-300"
+        class="stk-badge text-[10px] border-amber-400/35 bg-amber-400/10 text-amber-300"
       >
         子树命中 {{ subtreeHits.childHits }}
       </span>

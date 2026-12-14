@@ -14,11 +14,18 @@ export default defineConfig({
       'fg-muted': 'var(--stk-fg-muted)',
       'fg-dim': 'var(--stk-fg-dim)',
       border: 'var(--stk-border)',
+      'border-soft': 'var(--stk-border-soft)',
       'border-strong': 'var(--stk-border-strong)',
       accent: 'var(--stk-accent)',
+      'accent-subtle': 'var(--stk-accent-subtle)',
       'accent-soft': 'var(--stk-accent-soft)',
+      'accent-strong': 'var(--stk-accent-strong)',
+      'accent-border': 'var(--stk-accent-border)',
       gold: 'var(--stk-gold)',
       danger: 'var(--stk-danger)',
+      'danger-soft': 'var(--stk-danger-soft)',
+      'danger-hover': 'var(--stk-danger-hover)',
+      'danger-border': 'var(--stk-danger-border)',
       success: 'var(--stk-success)',
     },
   },
@@ -26,18 +33,18 @@ export default defineConfig({
     'stk-btn':
       'inline-flex items-center justify-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-fg cursor-pointer select-none transition-colors hover:bg-surface-hover hover:border-border-strong disabled:opacity-45 disabled:cursor-not-allowed',
     'stk-btn-primary':
-      'stk-btn border-accent/55 bg-accent/20 text-fg hover:bg-accent/30 hover:border-accent/75',
+      'inline-flex items-center justify-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1.5 text-xs font-semibold text-fg cursor-pointer select-none transition-colors hover:bg-accent-strong disabled:opacity-45 disabled:cursor-not-allowed',
     'stk-btn-danger':
-      'stk-btn border-danger/45 bg-danger/14 text-danger hover:bg-danger/24 hover:border-danger/70',
+      'inline-flex items-center justify-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-2.5 py-1.5 text-xs font-medium text-danger cursor-pointer select-none transition-colors hover:bg-danger-hover disabled:opacity-45 disabled:cursor-not-allowed',
     'stk-btn-ghost':
       'inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs text-fg-muted cursor-pointer select-none transition-colors hover:bg-surface-hover hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed',
     'stk-chip':
       'inline-flex items-center gap-1 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-[11px] text-fg-muted cursor-pointer select-none transition-colors hover:bg-surface-hover hover:text-fg',
     'stk-chip-active':
-      'border-accent/65 bg-accent/22 text-fg font-medium',
+      'border-accent-border bg-accent-soft text-fg font-semibold',
     'stk-input':
-      'w-full rounded-lg border border-border bg-black/25 px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-dim outline-none transition-colors focus:border-accent/75',
+      'w-full rounded-lg border border-border bg-black/28 px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-dim outline-none transition-colors focus:border-accent-border focus:bg-black/38',
     'stk-badge':
-      'inline-flex items-center gap-1 rounded-full border border-border bg-surface-subtle px-2 py-0.5 text-[11px] leading-tight text-fg-muted whitespace-nowrap',
+      'inline-flex items-center gap-1 rounded-full border border-border-soft bg-surface-subtle px-2 py-0.5 text-[11px] leading-tight text-fg-muted whitespace-nowrap',
   },
 });

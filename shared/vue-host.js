@@ -49,12 +49,18 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     target = document.body,
     injectCss = true,
     isolateKeyboard = 'editable',
+    hostVars = null,
   } = options;
 
   const host = document.createElement('div');
   if (id) host.id = id;
   host.className = `${CSS_PREFIX}-shadow-host`;
   host.style.setProperty('display', 'contents', 'important');
+  if (hostVars && typeof hostVars === 'object') {
+    for (const [key, val] of Object.entries(hostVars)) {
+      host.style.setProperty(key, val);
+    }
+  }
   target.appendChild(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });

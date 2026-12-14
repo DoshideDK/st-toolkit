@@ -37,6 +37,9 @@ function copyExtensionDistributionFiles() {
       if (!shadowCssText.includes('--stk-surface')) {
         throw new Error('Build verification failed: dist/shadow.css is missing --stk-surface tokens');
       }
+      if (/background-color:var\(--stk-(?:accent|danger)\)[;}]/.test(shadowCssText)) {
+        throw new Error('Build verification failed: opaque --stk-accent/--stk-danger background detected in shadow.css');
+      }
 
       const panelSrc = path.join(__dirname, 'styles', 'panel.css');
       const panelDestDir = path.join(distDir, 'styles');

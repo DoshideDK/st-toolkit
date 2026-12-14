@@ -34,7 +34,7 @@ const portalTarget = inject(PORTAL_TARGET_KEY, undefined);
     @update:model-value="v => emit('update:modelValue', v)"
   >
     <SelectTrigger
-      class="inline-flex items-center justify-between gap-2 rounded-lg border border-border bg-black/25 px-2.5 py-1.5 text-xs text-fg outline-none transition-colors hover:border-border-strong focus:border-accent/75 disabled:opacity-45 disabled:cursor-not-allowed"
+      class="inline-flex items-center justify-between gap-2 rounded-lg border border-border bg-black/25 px-2.5 py-1.5 text-xs text-fg outline-none transition-colors hover:border-border-strong focus:border-accent-border disabled:opacity-45 disabled:cursor-not-allowed"
       :class="triggerClass"
     >
       <SelectValue :placeholder="placeholder" class="truncate" />

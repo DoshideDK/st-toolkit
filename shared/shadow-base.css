@@ -1,23 +1,32 @@
 /* Shadow DOM 通用基础复位与 SillyTavern 主题变量桥接 */
 :host {
-  --stk-surface: color-mix(in srgb, var(--SmartThemeBlurTintColor, rgba(20, 22, 29, 0.96)) 94%, #0d1016);
-  --stk-surface-elevated: rgba(255, 255, 255, 0.045);
-  --stk-surface-subtle: rgba(255, 255, 255, 0.06);
-  --stk-surface-hover: rgba(255, 255, 255, 0.11);
-  --stk-fg: var(--SmartThemeBodyColor, #e8edf5);
-  --stk-fg-muted: color-mix(in srgb, var(--stk-fg) 72%, transparent);
+  --stk-surface: color-mix(in srgb, var(--SmartThemeBlurTintColor, rgba(22, 24, 30, 0.96)) 96%, #0e1016);
+  --stk-surface-elevated: rgba(255, 255, 255, 0.038);
+  --stk-surface-subtle: rgba(255, 255, 255, 0.05);
+  --stk-surface-hover: rgba(255, 255, 255, 0.095);
+  --stk-fg: var(--SmartThemeBodyColor, #e8e8ee);
+  --stk-fg-muted: color-mix(in srgb, var(--stk-fg) 70%, transparent);
   --stk-fg-dim: color-mix(in srgb, var(--stk-fg) 48%, transparent);
-  --stk-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
-  --stk-border-strong: rgba(255, 255, 255, 0.26);
-  --stk-accent: var(--SmartThemeQuoteColor, #7ab8ff);
-  --stk-accent-soft: color-mix(in srgb, var(--stk-accent) 20%, transparent);
-  --stk-gold: #eab308;
+  --stk-border: color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16)) 82%, transparent);
+  --stk-border-soft: color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 55%, transparent);
+  --stk-border-strong: color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.28)) 100%, rgba(255, 255, 255, 0.18));
+
+  /* 显式半透明语义色，避免 UnoCSS presetWind3 丢弃 CSS 变量上的 /alpha 修饰符 */
+  --stk-accent: var(--SmartThemeQuoteColor, #6ea8fe);
+  --stk-accent-subtle: color-mix(in srgb, var(--stk-accent) 13%, transparent);
+  --stk-accent-soft: color-mix(in srgb, var(--stk-accent) 22%, transparent);
+  --stk-accent-strong: color-mix(in srgb, var(--stk-accent) 30%, rgba(255, 255, 255, 0.08));
+  --stk-accent-border: color-mix(in srgb, var(--stk-accent) 62%, transparent);
+  --stk-gold: #c9a25e;
   --stk-danger: #f87171;
+  --stk-danger-soft: rgba(248, 113, 113, 0.13);
+  --stk-danger-hover: rgba(248, 113, 113, 0.22);
+  --stk-danger-border: rgba(248, 113, 113, 0.45);
   --stk-success: #4ade80;
 
-  font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+  font-family: var(--mainFontFamily, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--stk-fg);
   color-scheme: dark;
   -webkit-font-smoothing: antialiased;
@@ -49,6 +58,22 @@ mark {
   color: #fef08a;
   padding: 0 2px;
   border-radius: 3px;
+}
+
+/* 书卷暗金弹窗入场动效 */
+@keyframes stk-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.stk-pop-in {
+  animation: stk-pop-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* 细滚动条 */

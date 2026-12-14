@@ -15,7 +15,7 @@ const emit = defineEmits(['update:modelValue']);
     <SwitchRoot
       :model-value="modelValue"
       :disabled="disabled"
-      class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-border bg-black/35 p-0.5 transition-colors data-[state=checked]:border-accent/70 data-[state=checked]:bg-accent/55"
+      class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-border bg-black/35 p-0.5 transition-colors data-[state=checked]:border-accent-border data-[state=checked]:bg-accent-strong"
       @update:model-value="v => emit('update:modelValue', v)"
     >
       <SwitchThumb

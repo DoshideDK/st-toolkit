@@ -4,7 +4,6 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
-  DialogOverlay,
   DialogPortal,
   DialogRoot,
   DialogTitle,
@@ -31,28 +30,43 @@ function handleOpenChange(val) {
   if (!val) emit('close');
 }
 
+function handleBackdropClick() {
+  if (props.closeOnOutside) {
+    handleOpenChange(false);
+  }
+}
+
 function handleInteractOutside(e) {
-  if (!props.closeOnOutside) e.preventDefault();
+  // 统一由自定义遮罩处理外部点击，避免 Reka UI 跨 Shadow DOM 误判外部点击
+  e.preventDefault();
 }
 </script>
 
 <template>
-  <DialogRoot :open="open" @update:open="handleOpenChange">
+  <!-- modal=false 禁用 aria-hidden 全页遍历与 body-scroll-lock 重排，彻底避免大聊天首开卡死 -->
+  <DialogRoot :open="open" :modal="false" @update:open="handleOpenChange">
     <DialogPortal :to="portalTarget">
-      <DialogOverlay
-        class="fixed inset-0 bg-black/62 backdrop-blur-sm"
+      <div
+        v-if="open"
+        class="fixed inset-0 bg-black/65 backdrop-blur-sm"
         :class="overlayClass"
         :style="{ zIndex }"
+        @mousedown.stop
+        @touchstart.stop
+        @click="handleBackdropClick"
       />
       <DialogContent
         class="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col overflow-hidden rounded-2xl border border-border bg-surface text-fg shadow-2xl outline-none"
         :class="contentClass"
         :style="{ zIndex: zIndex + 1 }"
+        @mousedown.stop
+        @touchstart.stop
         @interact-outside="handleInteractOutside"
+        @open-auto-focus.prevent
       >
         <div
           v-if="!hideHeader"
-          class="flex items-center justify-between gap-3 border-b border-border px-4 py-3 shrink-0"
+          class="flex items-center justify-between gap-3 border-b border-border-soft px-4 py-3 shrink-0"
         >
           <div class="min-w-0 flex-1">
             <DialogTitle class="m-0 truncate text-sm font-semibold text-fg">
@@ -83,7 +97,7 @@ function handleInteractOutside(e) {
 
         <div
           v-if="$slots.footer"
-          class="flex items-center justify-end gap-2 border-t border-border px-4 py-2.5 shrink-0"
+          class="flex items-center justify-end gap-2 border-t border-border-soft px-4 py-2.5 shrink-0"
         >
           <slot name="footer" />
         </div>

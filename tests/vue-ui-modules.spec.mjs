@@ -150,7 +150,56 @@ describe('BranchExplorerModal (Vue 3 + Reka UI + TanStack Virtual)', () => {
     await nextTick();
     expect(handle.shadowRoot.textContent).toContain('全部展开');
 
+    // 验证 modal=false 不会对宿主页面元素写入 aria-hidden 或锁死 body 滚动
+    expect(document.body.style.overflow).not.toBe('hidden');
+    expect(document.body.getAttribute('aria-hidden')).toBeNull();
+
     handle.unmount();
+  });
+
+  it('大聊天首次打开不会触发重排卡死，且对宿主 DOM 零 aria-hidden 侵入', async () => {
+    const fakeHostSibling = document.createElement('div');
+    fakeHostSibling.id = 'sheld';
+    document.body.appendChild(fakeHostSibling);
+
+    const bigChat = Array.from({ length: 1200 }, (_, i) => ({
+      is_user: i % 2 === 1,
+      name: i % 2 === 1 ? 'User' : 'AI',
+      mes: `第 ${i} 层长消息内容 `.repeat(30),
+      swipes: i % 10 === 0 ? [`第 ${i} 层版本 A`, `第 ${i} 层版本 B`] : undefined,
+      swipe_id: i % 10 === 0 ? 0 : undefined,
+    }));
+
+    const ctx = {
+      settings: { includeReasoning: false },
+      saveSettings: vi.fn(),
+      getService: vi.fn(() => null),
+      st: {
+        getContext: () => ({
+          chat: bigChat,
+          characterId: 0,
+          groupId: null,
+          characters: [{ name: 'BigChar', chat: 'big-chat', avatar: 'char.png' }],
+        }),
+        getCurrentChatFileName: () => 'big-chat',
+      },
+    };
+
+    const t0 = performance.now();
+    const handle = mountShadowApp(
+      BranchExplorerModal,
+      { ctx, open: true, openNonce: 1, focusSearchOnOpen: false, refreshNonce: 0, onClose: vi.fn() },
+      { injectCss: false, isolateKeyboard: 'always' },
+    );
+    await flushTicks(4);
+    const elapsed = performance.now() - t0;
+
+    expect(elapsed).toBeLessThan(2000);
+    expect(fakeHostSibling.getAttribute('aria-hidden')).toBeNull();
+    expect(handle.shadowRoot.textContent).toContain('主线 1200 层');
+
+    handle.unmount();
+    fakeHostSibling.remove();
   });
 });
 

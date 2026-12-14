@@ -281,8 +281,8 @@ function worldbookBadges(preset) {
   const stateBooks =
     preset.entryStates && typeof preset.entryStates === 'object' ? Object.keys(preset.entryStates).length : 0;
   return [
-    { label: `全局 ${globalCount} 本`, cls: 'border-amber-400/40 bg-amber-400/12 text-amber-200' },
-    { label: preset.recordEntries ? `含条目状态 · ${stateBooks} 本` : '仅切换世界书', cls: '' },
+    { label: `全局 ${globalCount} 本`, variant: 'gold' },
+    { label: preset.recordEntries ? `含条目状态 · ${stateBooks} 本` : '仅切换世界书' },
   ];
 }
 
@@ -293,18 +293,18 @@ function connectionBadges(snapshot) {
   const badges = [
     connName
       ? exists
-        ? { label: `连接: ${connName}`, cls: 'border-sky-400/40 bg-sky-400/12 text-sky-200', title: `API 连接配置：${connName}` }
-        : { label: `${connName} · 不存在`, cls: 'opacity-60', title: '酒馆中未找到此连接配置' }
-      : { label: '未记录连接', cls: 'opacity-60' },
+        ? { label: `连接: ${connName}`, variant: 'conn', title: `API 连接配置：${connName}` }
+        : { label: `${connName} · 不存在`, variant: 'faint', title: '酒馆中未找到此连接配置' }
+      : { label: '未记录连接', variant: 'faint' },
   ];
   if (snapshot.recordWorldbooks === false) {
-    badges.push({ label: '仅切换预设', cls: '' });
+    badges.push({ label: '仅切换预设' });
   } else {
     const globalCount = safeArray(snapshot.global).length;
     const stateBooks =
       snapshot.entryStates && typeof snapshot.entryStates === 'object' ? Object.keys(snapshot.entryStates).length : 0;
-    badges.push({ label: `全局 ${globalCount} 本`, cls: 'border-amber-400/40 bg-amber-400/12 text-amber-200' });
-    badges.push({ label: snapshot.recordEntries ? `含条目状态 · ${stateBooks} 本` : '不含条目状态', cls: '' });
+    badges.push({ label: `全局 ${globalCount} 本`, variant: 'gold' });
+    badges.push({ label: snapshot.recordEntries ? `含条目状态 · ${stateBooks} 本` : '不含条目状态' });
   }
   return badges;
 }
@@ -317,27 +317,27 @@ function characterBadges(snapshot) {
   const badges = [
     charName
       ? exists
-        ? { label: `角色: ${charName}`, cls: 'border-emerald-400/40 bg-emerald-400/12 text-emerald-200', title: `角色卡：${charName}` }
-        : { label: `${charName} · 不存在`, cls: 'opacity-60', title: '酒馆中未找到此角色卡' }
-      : { label: '未记录角色', cls: 'opacity-60' },
+        ? { label: `角色: ${charName}`, variant: 'char', title: `角色卡：${charName}` }
+        : { label: `${charName} · 不存在`, variant: 'faint', title: '酒馆中未找到此角色卡' }
+      : { label: '未记录角色', variant: 'faint' },
   ];
   if (snapshot.recordConnection && text(snapshot.connectionProfileName).trim()) {
     const connName = text(snapshot.connectionProfileName).trim();
     const connExists = hasConnectionProfileName(connName);
     badges.push(
       connExists
-        ? { label: `连接: ${connName}`, cls: 'border-sky-400/40 bg-sky-400/12 text-sky-200' }
-        : { label: `${connName} · 不存在`, cls: 'opacity-60' },
+        ? { label: `连接: ${connName}`, variant: 'conn' }
+        : { label: `${connName} · 不存在`, variant: 'faint' },
     );
   }
   if (snapshot.recordWorldbooks) {
     const globalCount = safeArray(snapshot.global).length;
     const stateBooks =
       snapshot.entryStates && typeof snapshot.entryStates === 'object' ? Object.keys(snapshot.entryStates).length : 0;
-    badges.push({ label: `全局 ${globalCount} 本`, cls: 'border-amber-400/40 bg-amber-400/12 text-amber-200' });
-    badges.push({ label: snapshot.recordEntries ? `含条目状态 · ${stateBooks} 本` : '不含条目状态', cls: '' });
+    badges.push({ label: `全局 ${globalCount} 本`, variant: 'gold' });
+    badges.push({ label: snapshot.recordEntries ? `含条目状态 · ${stateBooks} 本` : '不含条目状态' });
   }
-  if (badges.length === 1) badges.push({ label: '仅切换角色', cls: '' });
+  if (badges.length === 1) badges.push({ label: '仅切换角色' });
   return badges;
 }
 
@@ -838,9 +838,9 @@ watch(
 
 <template>
   <section
-    v-show="open"
-    class="fixed z-[10020] flex flex-col overflow-hidden rounded-2xl border border-border bg-surface text-fg shadow-2xl backdrop-blur-md"
-    :class="state.draggingWindow ? 'select-none' : ''"
+    v-if="open"
+    class="wbm-window stk-pop-in fixed z-[10020] flex flex-col overflow-hidden"
+    :class="state.draggingWindow ? 'is-dragging select-none' : ''"
     :style="{
       left: `${winRect.x}px`,
       top: `${winRect.y}px`,
@@ -852,27 +852,27 @@ watch(
   >
     <!-- 可拖动顶栏 -->
     <header
-      class="flex items-center gap-2.5 border-b border-border px-3.5 py-2.5 cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"
+      class="wbm-header flex items-center gap-3.5 px-4 py-3.5 cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"
       @pointerdown="e => startWindowPointer(e, 'move')"
     >
-      <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/18 text-accent">
+      <div class="wbm-brand-icon flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg">
         <Library class="h-4 w-4" />
       </div>
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 text-sm font-semibold text-fg leading-tight">{{ MODULE_TITLE }}</h2>
-        <p class="m-0 mt-0.5 truncate text-[11px] text-fg-muted">{{ statsText }}</p>
+        <h2 class="wbm-title m-0 leading-tight">{{ MODULE_TITLE }}</h2>
+        <p class="m-0 mt-0.5 truncate text-[11.5px] text-[#a69b8a]">{{ statsText }}</p>
       </div>
 
-      <div class="flex items-center gap-1 shrink-0" @pointerdown.stop>
-        <button type="button" class="stk-btn" title="把全部预设导出为备份文件" @click="exportPresets">
+      <div class="flex items-center gap-1.5 shrink-0 cursor-default" @pointerdown.stop>
+        <button type="button" class="wbm-btn" title="把全部预设导出为备份文件" @click="exportPresets">
           <Download class="h-3.5 w-3.5" />
           <span class="hidden sm:inline">导出</span>
         </button>
-        <button type="button" class="stk-btn" title="从备份文件导入预设" @click="fileInputRef?.click()">
+        <button type="button" class="wbm-btn" title="从备份文件导入预设" @click="fileInputRef?.click()">
           <Upload class="h-3.5 w-3.5" />
           <span class="hidden sm:inline">导入</span>
         </button>
-        <button type="button" class="stk-btn-ghost h-7 w-7 p-0" title="关闭" @click="emit('close')">
+        <button type="button" class="wbm-btn wbm-icon-only" title="关闭" @click="emit('close')">
           <X class="h-4 w-4" />
         </button>
         <input
@@ -887,45 +887,36 @@ watch(
 
     <!-- 三标签页 -->
     <TabsRoot v-model="state.activeTab" class="flex flex-1 flex-col min-h-0">
-      <TabsList class="flex items-center gap-1 border-b border-border bg-black/15 px-3 py-1.5 shrink-0">
-        <TabsTrigger
-          value="worldbooks"
-          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-fg-muted cursor-pointer transition-colors hover:text-fg data-[state=active]:bg-accent/20 data-[state=active]:text-fg data-[state=active]:font-medium"
-        >
+      <TabsList class="wbm-tabs flex flex-wrap items-center gap-1.5 px-4 py-2 shrink-0">
+        <TabsTrigger value="worldbooks" class="wbm-tab">
           <BookMarked class="h-3.5 w-3.5" />
           <span>全局世界书</span>
-          <span class="stk-badge text-[10px] px-1.5">{{ state.worldbookPresets.length }}</span>
+          <span class="wbm-tab-count">{{ state.worldbookPresets.length }}</span>
         </TabsTrigger>
 
-        <TabsTrigger
-          value="connections"
-          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-fg-muted cursor-pointer transition-colors hover:text-fg data-[state=active]:bg-accent/20 data-[state=active]:text-fg data-[state=active]:font-medium"
-        >
+        <TabsTrigger value="connections" class="wbm-tab">
           <Plug class="h-3.5 w-3.5" />
           <span>连接预设</span>
-          <span class="stk-badge text-[10px] px-1.5">{{ state.connectionSnapshots.length }}</span>
+          <span class="wbm-tab-count">{{ state.connectionSnapshots.length }}</span>
         </TabsTrigger>
 
-        <TabsTrigger
-          value="characters"
-          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-fg-muted cursor-pointer transition-colors hover:text-fg data-[state=active]:bg-accent/20 data-[state=active]:text-fg data-[state=active]:font-medium"
-        >
+        <TabsTrigger value="characters" class="wbm-tab">
           <User class="h-3.5 w-3.5" />
           <span>角色快照</span>
-          <span class="stk-badge text-[10px] px-1.5">{{ state.characterSnapshots.length }}</span>
+          <span class="wbm-tab-count">{{ state.characterSnapshots.length }}</span>
         </TabsTrigger>
       </TabsList>
 
-      <div class="flex-1 overflow-y-auto p-3.5">
+      <div class="wbm-body flex-1 overflow-y-auto px-4 py-4">
         <TabsContent value="worldbooks" class="flex flex-col gap-3 outline-none">
-          <div class="flex items-start justify-between gap-3">
+          <div class="wbm-sec-head flex items-start justify-between gap-3 pb-3">
             <div>
-              <h3 class="m-0 text-xs font-semibold text-fg">全局世界书</h3>
-              <p class="m-0 mt-0.5 text-[11px] text-fg-muted">
+              <h3 class="m-0 text-[13.5px] font-semibold tracking-[0.02em] text-[#ebe4d8]">全局世界书</h3>
+              <p class="m-0 mt-0.5 text-[11.5px] leading-relaxed text-[#6e6559]">
                 快速切换全局启用的世界书组合，可选记录每本世界书内条目的开关与触发模式。
               </p>
             </div>
-            <button type="button" class="stk-btn-primary shrink-0" :disabled="state.busy" @click="openEditorModal('worldbook')">
+            <button type="button" class="wbm-btn is-gold shrink-0" :disabled="state.busy" @click="openEditorModal('worldbook')">
               <Plus class="h-3.5 w-3.5" />保存当前
             </button>
           </div>
@@ -944,21 +935,21 @@ watch(
             @rename="(id, name) => renameItem('worldbookPresets', id, name)"
             @reorder="next => reorderItems('worldbookPresets', next)"
           >
-            <template #empty-icon><BookMarked class="h-6 w-6 opacity-40" /></template>
+            <template #empty-icon><BookMarked class="h-5 w-5 text-[#c9a25e] opacity-55" /></template>
           </SnapshotList>
         </TabsContent>
 
         <TabsContent value="connections" class="flex flex-col gap-3 outline-none">
-          <div class="flex items-start justify-between gap-3">
+          <div class="wbm-sec-head flex items-start justify-between gap-3 pb-3">
             <div>
-              <h3 class="m-0 text-xs font-semibold text-fg">连接预设</h3>
-              <p class="m-0 mt-0.5 text-[11px] text-fg-muted">
+              <h3 class="m-0 text-[13.5px] font-semibold tracking-[0.02em] text-[#ebe4d8]">连接预设</h3>
+              <p class="m-0 mt-0.5 text-[11.5px] leading-relaxed text-[#6e6559]">
                 记录当前选中的 API 连接配置名称，可选附带全局世界书组合与条目状态，一键切换。
               </p>
             </div>
             <button
               type="button"
-              class="stk-btn-primary shrink-0"
+              class="wbm-btn is-gold shrink-0"
               :disabled="state.busy || !connAvailable"
               @click="openEditorModal('connection')"
             >
@@ -968,9 +959,9 @@ watch(
 
           <div
             v-if="!connAvailable"
-            class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border py-10 px-4 text-center text-xs text-fg-dim"
+            class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[rgba(214,188,148,0.2)] bg-[rgba(255,248,235,0.012)] px-5 py-8 text-center text-xs text-[#6e6559]"
           >
-            <PlugZap class="h-6 w-6 opacity-40" />
+            <PlugZap class="h-5 w-5 text-[#c9a25e] opacity-55" />
             <span>未启用 SillyTavern 内置「API 连接配置」扩展，请先在酒馆扩展中启用</span>
           </div>
 
@@ -989,19 +980,19 @@ watch(
             @rename="(id, name) => renameItem('connectionSnapshots', id, name)"
             @reorder="next => reorderItems('connectionSnapshots', next)"
           >
-            <template #empty-icon><Plug class="h-6 w-6 opacity-40" /></template>
+            <template #empty-icon><Plug class="h-5 w-5 text-[#c9a25e] opacity-55" /></template>
           </SnapshotList>
         </TabsContent>
 
         <TabsContent value="characters" class="flex flex-col gap-3 outline-none">
-          <div class="flex items-start justify-between gap-3">
+          <div class="wbm-sec-head flex items-start justify-between gap-3 pb-3">
             <div>
-              <h3 class="m-0 text-xs font-semibold text-fg">角色快照</h3>
-              <p class="m-0 mt-0.5 text-[11px] text-fg-muted">
+              <h3 class="m-0 text-[13.5px] font-semibold tracking-[0.02em] text-[#ebe4d8]">角色快照</h3>
+              <p class="m-0 mt-0.5 text-[11.5px] leading-relaxed text-[#6e6559]">
                 记录当前角色卡名称，不记录角色自身绑定的世界书，可选附带连接预设与全局世界书，应用时自动切换至该角色聊天。
               </p>
             </div>
-            <button type="button" class="stk-btn-primary shrink-0" :disabled="state.busy" @click="openEditorModal('character')">
+            <button type="button" class="wbm-btn is-gold shrink-0" :disabled="state.busy" @click="openEditorModal('character')">
               <Plus class="h-3.5 w-3.5" />保存当前
             </button>
           </div>
@@ -1020,24 +1011,24 @@ watch(
             @rename="(id, name) => renameItem('characterSnapshots', id, name)"
             @reorder="next => reorderItems('characterSnapshots', next)"
           >
-            <template #empty-icon><User class="h-6 w-6 opacity-40" /></template>
+            <template #empty-icon><User class="h-5 w-5 text-[#c9a25e] opacity-55" /></template>
           </SnapshotList>
         </TabsContent>
       </div>
     </TabsRoot>
 
     <!-- 底栏 -->
-    <footer class="flex items-center justify-between border-t border-border bg-black/15 px-3.5 py-1.5 text-[11px] text-fg-muted shrink-0">
+    <footer class="wbm-footer flex items-center justify-between px-4 py-2 text-[11px] shrink-0">
       <span class="inline-flex items-center gap-1.5">
-        <span class="h-2 w-2 rounded-full" :class="state.busy ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'" />
+        <span class="h-1.5 w-1.5 rounded-full bg-[#c9a25e]" :class="state.busy ? 'animate-pulse' : 'opacity-80'" />
         <span>{{ state.busy ? state.busyText || '操作中…' : '就绪' }}</span>
       </span>
-      <span class="text-fg-dim">{{ DISPLAY_NAME }} · v{{ VERSION }}</span>
+      <span class="tabular-nums">{{ DISPLAY_NAME }} · v{{ VERSION }}</span>
     </footer>
 
     <!-- 右下角缩放手柄 -->
     <div
-      class="absolute bottom-0 right-0 h-4 w-4 cursor-nwse-resize touch-none"
+      class="wbm-resize absolute bottom-0 right-0 z-50 h-5 w-5 cursor-nwse-resize touch-none"
       title="调整大小"
       @pointerdown="e => startWindowPointer(e, 'resize')"
     />
@@ -1049,17 +1040,17 @@ watch(
     :title="state.editorModal?.title || ''"
     :close-on-outside="!state.editorModal?.busy"
     :z-index="10050"
-    content-class="w-[min(460px,92vw)]"
+    content-class="w-[min(480px,92vw)]"
     @update:open="val => { if (!val && !state.editorModal?.busy) state.editorModal = null; }"
   >
-    <form v-if="state.editorModal" class="flex flex-col gap-3 px-4 py-3.5 text-xs" @submit.prevent="submitEditorModal">
-      <div class="flex flex-col gap-1">
-        <label class="text-[11px] font-medium text-fg-muted">名称</label>
-        <input ref="modalInputRef" v-model="state.editorModal.name" type="text" class="stk-input" :disabled="state.editorModal.busy" />
+    <form v-if="state.editorModal" class="flex flex-col gap-3 px-4 py-4 text-xs" @submit.prevent="submitEditorModal">
+      <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-medium text-fg-muted">名称</label>
+        <input ref="modalInputRef" v-model="state.editorModal.name" type="text" class="stk-input py-2" :disabled="state.editorModal.busy" />
       </div>
 
       <template v-if="state.editorModal.kind === 'worldbook'">
-        <div class="text-[11px] text-fg-muted leading-relaxed">
+        <div class="text-[11.5px] text-fg-muted leading-relaxed">
           将保存当前全局启用的 {{ state.editorModal.currentGlobal.length }} 本世界书{{
             state.editorModal.currentGlobal.length ? `：${state.editorModal.currentGlobal.join('、')}` : '，当前暂无全局启用的世界书'
           }}。
@@ -1068,7 +1059,7 @@ watch(
       </template>
 
       <template v-else-if="state.editorModal.kind === 'connection'">
-        <div class="text-[11px] text-fg-muted leading-relaxed">
+        <div class="text-[11.5px] text-fg-muted leading-relaxed">
           将记录 {{ state.editorModal.currentConn ? `API 连接配置「${state.editorModal.currentConn}」` : `原记录的连接配置「${state.editorModal.targetConn}」` }}。
         </div>
         <StkSwitch
@@ -1085,7 +1076,7 @@ watch(
       </template>
 
       <template v-else>
-        <div class="text-[11px] text-fg-muted leading-relaxed">
+        <div class="text-[11.5px] text-fg-muted leading-relaxed">
           将记录角色卡「{{ state.editorModal.targetCharName }}」，不含角色卡绑定的世界书，应用时自动切到该角色聊天。
         </div>
         <StkSwitch
@@ -1114,8 +1105,8 @@ watch(
     </form>
 
     <template #footer>
-      <button type="button" class="stk-btn-ghost" :disabled="state.editorModal?.busy" @click="state.editorModal = null">取消</button>
-      <button type="button" class="stk-btn-primary" :disabled="state.editorModal?.busy" @click="submitEditorModal">
+      <button type="button" class="wbm-btn" :disabled="state.editorModal?.busy" @click="state.editorModal = null">取消</button>
+      <button type="button" class="wbm-btn is-gold" :disabled="state.editorModal?.busy" @click="submitEditorModal">
         {{ state.editorModal?.isUpdate ? '保存更新' : '保存' }}
       </button>
     </template>
@@ -1129,13 +1120,13 @@ watch(
     content-class="w-[min(400px,92vw)]"
     @update:open="val => { if (!val) state.duplicateModal = null; }"
   >
-    <form v-if="state.duplicateModal" class="flex flex-col gap-1.5 px-4 py-3.5 text-xs" @submit.prevent="submitDuplicateModal">
-      <label class="text-[11px] font-medium text-fg-muted">新名称</label>
-      <input ref="modalInputRef" v-model="state.duplicateModal.name" type="text" class="stk-input" />
+    <form v-if="state.duplicateModal" class="flex flex-col gap-1.5 px-4 py-4 text-xs" @submit.prevent="submitDuplicateModal">
+      <label class="text-xs font-medium text-fg-muted">新名称</label>
+      <input ref="modalInputRef" v-model="state.duplicateModal.name" type="text" class="stk-input py-2" />
     </form>
     <template #footer>
-      <button type="button" class="stk-btn-ghost" @click="state.duplicateModal = null">取消</button>
-      <button type="button" class="stk-btn-primary" @click="submitDuplicateModal">复制</button>
+      <button type="button" class="wbm-btn" @click="state.duplicateModal = null">取消</button>
+      <button type="button" class="wbm-btn is-gold" @click="submitDuplicateModal">复制</button>
     </template>
   </StkDialog>
 
@@ -1158,13 +1149,198 @@ watch(
     content-class="w-[min(460px,92vw)]"
     @update:open="val => { if (!val) state.importModal = null; }"
   >
-    <div v-if="state.importModal" class="px-4 py-3.5 text-xs leading-relaxed text-fg whitespace-pre-wrap">
+    <div v-if="state.importModal" class="px-4 py-4 text-xs leading-relaxed text-fg whitespace-pre-wrap">
       {{ state.importModal.summary }}
     </div>
     <template #footer>
-      <button type="button" class="stk-btn-ghost" @click="state.importModal = null">取消</button>
+      <button type="button" class="wbm-btn" @click="state.importModal = null">取消</button>
       <button type="button" class="stk-btn-danger" @click="applyImport('replace')">覆盖导入</button>
-      <button type="button" class="stk-btn-primary" @click="applyImport('merge')">合并导入</button>
+      <button type="button" class="wbm-btn is-gold" @click="applyImport('merge')">合并导入</button>
     </template>
   </StkDialog>
 </template>
+
+<style scoped>
+.wbm-window {
+  color: #ebe4d8;
+  font-size: 13.5px;
+  border-radius: 10px;
+  border: 1px solid rgba(214, 188, 148, 0.2);
+  background: radial-gradient(120% 90% at 50% 0%, rgba(201, 162, 94, 0.065) 0%, transparent 65%), #151311;
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.72),
+    0 4px 18px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 244, 224, 0.06);
+  transition: box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s ease;
+}
+
+.wbm-window::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 5%, rgba(201, 162, 94, 0.55) 50%, transparent 95%);
+}
+
+.wbm-window.is-dragging {
+  border-color: rgba(201, 162, 94, 0.38);
+  box-shadow:
+    0 36px 96px rgba(0, 0, 0, 0.82),
+    0 8px 28px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 244, 224, 0.09);
+}
+
+.wbm-header {
+  border-bottom: 1px solid rgba(214, 188, 148, 0.1);
+  background: rgba(255, 248, 235, 0.015);
+}
+
+.wbm-brand-icon {
+  color: #dfc082;
+  background: linear-gradient(180deg, rgba(201, 162, 94, 0.16), rgba(201, 162, 94, 0.06));
+  border: 1px solid rgba(201, 162, 94, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 244, 224, 0.12);
+}
+
+.wbm-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #ebe4d8;
+  font-family: 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
+}
+
+.wbm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(214, 188, 148, 0.2);
+  background: rgba(255, 248, 235, 0.03);
+  color: #a69b8a;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.1s ease;
+}
+
+.wbm-btn:hover:not(:disabled) {
+  background: rgba(255, 248, 235, 0.07);
+  border-color: rgba(214, 188, 148, 0.34);
+  color: #ebe4d8;
+}
+
+.wbm-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.wbm-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.wbm-btn.wbm-icon-only {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+.wbm-btn.is-gold {
+  background: linear-gradient(180deg, #cfb072 0%, #b8914d 100%);
+  border-color: #d9bc82;
+  color: #17130e;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.wbm-btn.is-gold:hover:not(:disabled) {
+  background: linear-gradient(180deg, #d8ba7e 0%, #c39c57 100%);
+  border-color: #e4ca94;
+  color: #120f0a;
+}
+
+.wbm-tabs {
+  border-bottom: 1px solid rgba(214, 188, 148, 0.1);
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.wbm-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #a69b8a;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.wbm-tab:hover {
+  background: rgba(255, 248, 235, 0.05);
+  color: #ebe4d8;
+}
+
+.wbm-tab[data-state='active'] {
+  background: rgba(201, 162, 94, 0.14);
+  border-color: rgba(201, 162, 94, 0.34);
+  color: #dfc082;
+}
+
+.wbm-tab-count {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 248, 235, 0.06);
+  color: #a69b8a;
+  font-variant-numeric: tabular-nums;
+}
+
+.wbm-tab[data-state='active'] .wbm-tab-count {
+  background: rgba(201, 162, 94, 0.22);
+  color: #dfc082;
+}
+
+.wbm-sec-head {
+  border-bottom: 1px solid rgba(214, 188, 148, 0.1);
+}
+
+.wbm-body::-webkit-scrollbar-thumb {
+  background: rgba(214, 188, 148, 0.16);
+}
+
+.wbm-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(214, 188, 148, 0.28);
+}
+
+.wbm-footer {
+  border-top: 1px solid rgba(214, 188, 148, 0.1);
+  background: rgba(0, 0, 0, 0.18);
+  color: #6e6559;
+}
+
+.wbm-resize::after {
+  content: '';
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid #6e6559;
+  border-bottom: 1.5px solid #6e6559;
+  opacity: 0.75;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.wbm-resize:hover::after {
+  border-color: #c9a25e;
+  opacity: 1;
+}
+</style>

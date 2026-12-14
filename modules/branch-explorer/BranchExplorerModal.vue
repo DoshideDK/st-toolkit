@@ -48,7 +48,7 @@ import {
   executeDetachAsNewChat,
   suggestDetachedChatName,
 } from './mutations.js';
-import { buildSnippetHtml, highlightFullText, passesFilters, searchEntries } from './search.js';
+import { highlightFullText, passesFilters, searchEntries } from './search.js';
 import BranchEntryCard from './BranchEntryCard.vue';
 import BranchTreeSegment from './BranchTreeSegment.vue';
 
@@ -189,24 +189,35 @@ const listViewEntries = computed(() => {
   const list = [];
   for (const entry of td.flatEntries) {
     if (!passesFilters(entry, { role: state.role, scope: state.scope })) continue;
-    list.push({
-      entry,
-      matchCount: 0,
-      snippetHtml: buildSnippetHtml(entry.text, null, { maxLen: 140 }),
-      snippetFromReasoning: false,
-    });
+    list.push({ entry });
   }
   return list;
 });
 
 const rowVirtualizer = useVirtualizer(
-  computed(() => ({
-    count: listViewEntries.value.length,
-    getScrollElement: () => listScrollRef.value,
-    estimateSize: () => 84,
-    overscan: 8,
-  })),
+  computed(() => {
+    // 追踪滚动容器挂载时机，确保弹窗首次打开后立刻挂上滚动监听
+    const scrollEl = listScrollRef.value;
+    return {
+      count: listViewEntries.value.length,
+      getScrollElement: () => scrollEl,
+      estimateSize: () => 84,
+      overscan: 8,
+    };
+  }),
 );
+
+// 用自定义指令仅在节点首次挂载或内容变更时测量，避免内联 :ref 触发 ResizeObserver 死循环卡死
+const vMeasureRow = {
+  mounted(el) {
+    rowVirtualizer.value.measureElement(el);
+  },
+  updated(el, binding) {
+    if (binding.value !== binding.oldValue) {
+      rowVirtualizer.value.measureElement(el);
+    }
+  },
+};
 
 function computeSubtreeHitMap(rootItems) {
   const map = new Map();
@@ -767,16 +778,16 @@ onBeforeUnmount(() => {
     :content-class="
       isMobile
         ? 'w-screen h-screen max-h-screen rounded-none border-none'
-        : 'w-[min(1180px,95vw)] h-[min(86vh,820px)]'
+        : 'w-[min(1240px,96vw)] h-[min(860px,90vh)]'
     "
     @update:open="val => { if (!val) emit('close'); }"
   >
     <!-- 顶栏 -->
-    <div class="flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-2.5 shrink-0">
+    <div class="flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0">
       <div class="flex items-center gap-2 min-w-0">
         <GitBranch class="h-4 w-4 text-accent shrink-0" />
-        <span class="text-sm font-semibold text-fg whitespace-nowrap">分支搜索器</span>
-        <span v-if="statsText" class="hidden sm:inline text-[11px] text-fg-muted truncate max-w-[320px]">
+        <span class="text-sm font-bold text-fg whitespace-nowrap">分支搜索器</span>
+        <span v-if="statsText" class="hidden sm:inline font-mono text-[11px] text-fg-muted truncate max-w-[340px]">
           {{ statsText }}
         </span>
       </div>
@@ -787,8 +798,8 @@ onBeforeUnmount(() => {
           ref="searchInputRef"
           v-model="state.query"
           type="text"
-          class="stk-input pl-8 pr-7"
-          :class="searchResult?.error ? 'border-danger/75' : ''"
+          class="stk-input h-[34px] pl-8 pr-7"
+          :class="searchResult?.error ? 'border-danger-border' : ''"
           placeholder="搜索所有楼层、Swipe 与隐藏分支，支持空格分词…"
           autocomplete="off"
           spellcheck="false"
@@ -796,29 +807,29 @@ onBeforeUnmount(() => {
         <button
           v-if="state.query"
           type="button"
-          class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-fg-dim hover:text-fg"
+          class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/10 text-fg-muted hover:bg-white/20 hover:text-fg cursor-pointer"
           title="清空搜索"
           @click="state.query = ''; searchInputRef?.focus()"
         >
-          <X class="h-3.5 w-3.5" />
+          <X class="h-3 w-3" />
         </button>
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
-        <div class="inline-flex rounded-lg border border-border bg-black/25 p-0.5" role="tablist">
+        <div class="inline-flex rounded-lg border border-border-soft bg-black/26 p-0.5" role="tablist">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs cursor-pointer transition-colors"
-            :class="state.viewMode === 'list' ? 'bg-accent/25 text-fg font-medium' : 'text-fg-muted hover:text-fg'"
+            class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer transition-colors"
+            :class="state.viewMode === 'list' ? 'bg-accent-strong text-fg font-semibold' : 'text-fg-muted hover:text-fg'"
             @click="state.viewMode = 'list'"
           >
             <List class="h-3.5 w-3.5" />
-            <span>列表</span>
+            <span>结果列表</span>
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs cursor-pointer transition-colors"
-            :class="state.viewMode === 'tree' ? 'bg-accent/25 text-fg font-medium' : 'text-fg-muted hover:text-fg'"
+            class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer transition-colors"
+            :class="state.viewMode === 'tree' ? 'bg-accent-strong text-fg font-semibold' : 'text-fg-muted hover:text-fg'"
             @click="state.viewMode = 'tree'"
           >
             <Network class="h-3.5 w-3.5" />
@@ -828,20 +839,20 @@ onBeforeUnmount(() => {
 
         <button
           type="button"
-          class="stk-btn-ghost h-7 w-7 p-0"
+          class="stk-btn h-8 w-8 p-0"
           title="重新扫描"
           @click="rebuildIndex({ preserveSelection: true, forceRefresh: true })"
         >
           <RotateCw class="h-3.5 w-3.5" :class="state.allChatsLoading ? 'animate-spin' : ''" />
         </button>
-        <button type="button" class="stk-btn-ghost h-7 w-7 p-0" title="关闭" @click="emit('close')">
+        <button type="button" class="stk-btn h-8 w-8 p-0" title="关闭" @click="emit('close')">
           <X class="h-4 w-4" />
         </button>
       </div>
     </div>
 
     <!-- 过滤工具栏 -->
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border bg-black/15 px-4 py-2 shrink-0">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border-soft bg-black/14 px-4 py-2 shrink-0">
       <div class="flex items-center gap-1">
         <span class="text-[11px] text-fg-dim mr-0.5">范围</span>
         <button
@@ -902,7 +913,7 @@ onBeforeUnmount(() => {
         class="flex flex-col min-h-0 border-r border-border"
         :class="isMobile ? 'w-full border-r-0' : 'w-[42%] max-w-[460px] min-w-[300px]'"
       >
-        <div class="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 shrink-0 h-8">
+        <div class="flex items-center justify-between gap-2 border-b border-border-soft px-3 py-1.5 shrink-0 h-8">
           <div v-if="state.viewMode === 'tree'" class="flex items-center gap-1">
             <button type="button" class="stk-btn-ghost px-1.5 py-0.5 text-[11px]" @click="expandAllTree">
               <ChevronsDown class="h-3 w-3" />全部展开
@@ -960,8 +971,8 @@ onBeforeUnmount(() => {
             <div
               v-for="vRow in rowVirtualizer.getVirtualItems()"
               :key="listViewEntries[vRow.index].entry.id"
+              v-measure-row="`${listViewEntries[vRow.index].entry.id}:${state.debouncedQuery}`"
               :data-index="vRow.index"
-              :ref="el => { if (el) rowVirtualizer.measureElement(el); }"
               class="absolute left-0 top-0 w-full pb-1.5"
               :style="{ transform: `translateY(${vRow.start}px)` }"
             >
@@ -1011,7 +1022,7 @@ onBeforeUnmount(() => {
                 </span>
               </button>
 
-              <div v-if="sec.expanded" class="border-t border-border/60 p-2">
+              <div v-if="sec.expanded" class="border-t border-border-soft p-2">
                 <BranchTreeSegment
                   v-if="sec.chatTree.root.length > 0"
                   :items="sec.chatTree.root"
@@ -1152,7 +1163,7 @@ onBeforeUnmount(() => {
               class="rounded-xl border border-border bg-black/20 px-3 py-2"
             >
               <summary class="flex items-center gap-1.5 cursor-pointer text-xs font-medium text-fg-muted select-none">
-                <Brain class="h-3.5 w-3.5 text-accent/80" />
+                <Brain class="h-3.5 w-3.5 text-accent opacity-80" />
                 <span>
                   思考过程 · {{ previewData.entry.reasoning.length }} 字{{ previewData.reasoningHit ? ' · 含搜索命中' : '' }}
                 </span>
@@ -1174,7 +1185,7 @@ onBeforeUnmount(() => {
           <!-- 底部操作栏 -->
           <div class="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5 shrink-0">
             <div class="flex items-center gap-2">
-              <DropdownMenuRoot>
+              <DropdownMenuRoot :modal="false">
                 <DropdownMenuTrigger as-child>
                   <button type="button" class="stk-btn h-7 w-7 p-0" title="更多节点操作">
                     <MoreHorizontal class="h-4 w-4" />
@@ -1198,7 +1209,7 @@ onBeforeUnmount(() => {
                       <span>独立为新聊天…</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-danger outline-none cursor-pointer data-[highlighted]:bg-danger/15"
+                      class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-danger outline-none cursor-pointer data-[highlighted]:bg-danger-soft"
                       @select="openConfirmDialog('delete', previewData.entry)"
                     >
                       <Trash2 class="h-3.5 w-3.5" />
@@ -1337,7 +1348,7 @@ onBeforeUnmount(() => {
           {{ state.confirmModal.impact.nonRecursiveBlockedReason }}
         </div>
 
-        <div class="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2.5 text-[11px] leading-relaxed text-fg">
+        <div class="rounded-lg border border-danger-border bg-danger-soft px-3 py-2.5 text-[11px] leading-relaxed text-fg">
           <div v-if="!state.confirmModal.impact.canNonRecursive || state.confirmModal.recursive">
             将永久删除本节点及其名下
             <strong>{{ state.confirmModal.impact.ownTailEntryCount }}</strong> 条后续分支条目，共
