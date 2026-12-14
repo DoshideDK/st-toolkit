@@ -17,6 +17,10 @@ import {
 } from '../modules/tts/gateway-client.js';
 import { createGatewayTtsProviderClass } from '../modules/tts/gateway-provider.js';
 import {
+  WORKLET_PROCESSOR_SOURCE,
+  applyEdgeFade,
+} from '../modules/tts/audio-pcm.js';
+import {
   createGatewayPlayer,
   int16BytesToFloat32,
   parseWavHeader,
@@ -1299,10 +1303,15 @@ test('tts 模块：切聊天不中断、排队/插队策略、bg:task:done 自�
   }
 });
 
-test('流式 PCM 抗爆破微淡化、软停 GainNode、一次性解锁与全格式透传 stream:true', async () => {
-  // 1. 恒定非零直流偏置音频经流式播放后首尾平滑淡化到 0，且打断时经 GainNode 软停
-  const dcSamples = new Int16Array(3600).fill(20000);
-  const dcWav = makeWavBytes(dcSamples, 24000, 1);
+test('流式 PCM 抗爆破微淡化、不截留句尾淡出、Worklet 欠载平滑归零与全格式透传 stream:true', async () => {
+  // 1a. 多块流式直流信号：首块淡入归零、流尾残余块淡出归零
+  const chunk1Samples = new Int16Array(3200).fill(20000);
+  const chunk2Samples = new Int16Array(400).fill(20000);
+  const fullDc = new Int16Array(chunk1Samples.length + chunk2Samples.length);
+  fullDc.set(chunk1Samples, 0);
+  fullDc.set(chunk2Samples, chunk1Samples.length);
+  const dcWav = makeWavBytes(fullDc, 24000, 1);
+  const splitOffset = 44 + chunk1Samples.length * 2;
   const renderedBuffers = [];
   let rampTargets = [];
 
@@ -1361,21 +1370,125 @@ test('流式 PCM 抗爆破微淡化、软停 GainNode、一次性解锁与全格
       new Response(
         new ReadableStream({
           start(c) {
-            c.enqueue(dcWav);
-            c.close();
+            c.enqueue(dcWav.slice(0, splitOffset));
+            setTimeout(() => {
+              c.enqueue(dcWav.slice(splitOffset));
+              c.close();
+            }, 5);
           },
         }),
         { status: 200, headers: { 'Content-Type': 'audio/wav' } },
       ),
     { stream: true },
   );
-  await new Promise(r => setTimeout(r, 30));
-  assert.ok(renderedBuffers.length >= 1);
+  await new Promise(r => setTimeout(r, 40));
+  assert.ok(renderedBuffers.length >= 2);
   const firstBuf = renderedBuffers[0];
   const lastBuf = renderedBuffers.at(-1);
   assert.equal(firstBuf[0], 0);
   assert.ok(Math.abs(firstBuf[Math.floor(firstBuf.length / 2)]) > 0.5);
   assert.equal(lastBuf[lastBuf.length - 1], 0);
+
+  // 1b. 听书句尾防弹响：后端已做好 3ms 淡出的第 1 句在等待第 2 句时必须完整播到 0，不被前端截留 4ms
+  const seg1Floats = new Float32Array(3600).fill(0.6);
+  applyEdgeFade(seg1Floats, 1, 72, { fadeIn: true, fadeOut: true });
+  const seg1Int16 = new Int16Array(seg1Floats.length);
+  for (let i = 0; i < seg1Floats.length; i++) {
+    seg1Int16[i] = Math.round(seg1Floats[i] * 32767);
+  }
+  const seg1Wav = makeWavBytes(seg1Int16, 24000, 1);
+  const segRendered = [];
+  let streamCtrl = null;
+  const segCtx = {
+    ...mockCtx,
+    createBufferSource() {
+      return {
+        buffer: null,
+        playbackRate: { value: 1 },
+        onended: null,
+        connect() {},
+        disconnect() {},
+        stop() {},
+        start() {
+          segRendered.push(new Float32Array(this.buffer._chs[0]));
+        },
+      };
+    },
+  };
+  const segPlayer = createGatewayPlayer({
+    preferAudioElement: () => false,
+    createAudioContext: () => segCtx,
+  });
+  segPlayer.enqueue(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            streamCtrl = c;
+            c.enqueue(seg1Wav);
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'audio/wav' } },
+      ),
+    { stream: true },
+  );
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(segRendered.length, 1);
+  assert.equal(segRendered[0].length, seg1Int16.length);
+  assert.equal(segRendered[0][segRendered[0].length - 1], 0);
+  streamCtrl.close();
+  segPlayer.stop();
+
+  // 1c. AudioWorklet 音频线程：欠载与非零结尾均自动 4ms 平滑衰减归零
+  let ProcessorCtor = null;
+  class FakeAudioWorkletProcessor {
+    constructor() {
+      this.port = {
+        onmessage: null,
+        messages: [],
+        postMessage(msg) {
+          this.messages.push(msg);
+        },
+      };
+    }
+  }
+  const loadProcessor = new Function(
+    'AudioWorkletProcessor',
+    'registerProcessor',
+    'sampleRate',
+    WORKLET_PROCESSOR_SOURCE,
+  );
+  loadProcessor(
+    FakeAudioWorkletProcessor,
+    (_name, Ctor) => {
+      ProcessorCtor = Ctor;
+    },
+    24000,
+  );
+  assert.ok(ProcessorCtor);
+  const proc = new ProcessorCtor();
+  proc.port.onmessage({ data: { type: 'config', channels: 1, fadeFrames: 16 } });
+  proc.port.onmessage({ data: { type: 'push', samples: new Float32Array(32).fill(0.5) } });
+
+  const outBlock = [new Float32Array(64)];
+  const keepAlive = proc.process([], [outBlock]);
+  assert.equal(keepAlive, true);
+  assert.ok(proc.port.messages.some(m => m.type === 'underrun'));
+  // 欠载瞬间从 0.5 平滑衰减至 0，不出现 0.5 -> 0 阶跃跳变
+  assert.ok(outBlock[0][32] > 0.4 && outBlock[0][32] < 0.5);
+  assert.ok(outBlock[0][40] > 0.1 && outBlock[0][40] < 0.4);
+  assert.equal(outBlock[0][47], 0);
+  assert.equal(outBlock[0][63], 0);
+
+  // 非零结尾收到 end 同样先平滑归零再发 ended
+  proc.port.onmessage({ data: { type: 'push', samples: new Float32Array(16).fill(0.4) } });
+  proc.port.onmessage({ data: { type: 'end' } });
+  const endBlock = [new Float32Array(64)];
+  const cont = proc.process([], [endBlock]);
+  assert.equal(cont, false);
+  assert.ok(endBlock[0][16] > 0.3 && endBlock[0][16] < 0.4);
+  assert.equal(endBlock[0][31], 0);
+  assert.ok(proc.port.messages.some(m => m.type === 'ended'));
 
   // 2. 非 WAV 格式（MP3 / OGG / FLAC）开启 stream 时直接透传 stream: true 给网关
   const sentPayloads = [];
