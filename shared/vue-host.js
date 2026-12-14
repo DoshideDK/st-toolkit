@@ -215,3 +215,66 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     },
   };
 }
+
+/**
+ * 通用懒挂载 Shadow DOM 弹窗/窗口控制器工厂：
+ * 首次 open 时挂载组件，后续热更新 props，统一托管 open / close / toggle / updateProps / destroy。
+ */
+export function createLazyShadowController(Component, { baseProps = {}, mountOptions = {} } = {}) {
+  let hostHandle = null;
+  let opened = false;
+  let openNonce = 0;
+
+  function open(extraProps = {}) {
+    opened = true;
+    openNonce += 1;
+    const nextProps = {
+      open: true,
+      openNonce,
+      ...extraProps,
+    };
+    if (!hostHandle) {
+      hostHandle = mountShadowApp(
+        Component,
+        {
+          ...baseProps,
+          ...nextProps,
+          onClose: () => close(),
+        },
+        mountOptions,
+      );
+      return;
+    }
+    hostHandle.updateProps(nextProps);
+  }
+
+  function close() {
+    if (!opened) return;
+    opened = false;
+    hostHandle?.updateProps({ open: false });
+  }
+
+  function toggle(extraProps = {}) {
+    if (opened) close();
+    else open(extraProps);
+  }
+
+  function updateProps(nextProps = {}) {
+    hostHandle?.updateProps(nextProps);
+  }
+
+  function destroy() {
+    opened = false;
+    hostHandle?.unmount();
+    hostHandle = null;
+  }
+
+  return {
+    open,
+    close,
+    toggle,
+    updateProps,
+    destroy,
+    isOpen: () => opened,
+  };
+}

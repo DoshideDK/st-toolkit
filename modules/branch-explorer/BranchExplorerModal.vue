@@ -1,48 +1,28 @@
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
 import { useDebounceFn, useEventListener, useWindowSize } from '@vueuse/core';
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import {
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuPortal,
-  DropdownMenuRoot,
-  DropdownMenuTrigger,
-} from 'reka-ui';
-import {
   AlertTriangle,
-  ArrowLeft,
-  Brain,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   ChevronsDown,
-  Copy,
   Crosshair,
-  ExternalLink,
-  EyeOff,
-  FileText,
   GitBranch,
   GitCommitHorizontal,
-  GitFork,
   List,
-  Loader2,
   MessageSquare,
-  MoreHorizontal,
   Network,
   RotateCw,
   Search,
-  Trash2,
   X,
 } from '@lucide/vue';
 import { bus } from '../../core/bus.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
 import { copyTextToClipboard, scrollChatToMessage } from '../../shared/utils.js';
-import { PORTAL_TARGET_KEY } from '../../shared/vue-host.js';
 import StkDialog from '../../shared/ui/StkDialog.vue';
-import StkSwitch from '../../shared/ui/StkSwitch.vue';
 import { createAllChatsLoader, getActiveChatContext } from './chat-loader.js';
+import { resolveEntryLocation } from './entry-meta.js';
 import {
   analyzeMutationImpact,
   executeDeleteEntry,
@@ -51,6 +31,8 @@ import {
 } from './mutations.js';
 import { highlightFullText, passesFilters, searchEntries } from './search.js';
 import BranchEntryCard from './BranchEntryCard.vue';
+import BranchMutationDialog from './BranchMutationDialog.vue';
+import BranchPreviewPane from './BranchPreviewPane.vue';
 import BranchTreeSegment from './BranchTreeSegment.vue';
 
 const props = defineProps({
@@ -62,7 +44,6 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close']);
-const portalTarget = inject(PORTAL_TARGET_KEY, undefined);
 const { width: viewportWidth } = useWindowSize();
 const isMobile = computed(() => viewportWidth.value <= 820);
 
@@ -72,8 +53,6 @@ const treeData = shallowRef(null);
 const searchInputRef = ref(null);
 const listScrollRef = ref(null);
 const treeScrollRef = ref(null);
-const previewBodyRef = ref(null);
-const detachInputRef = ref(null);
 
 const state = reactive({
   viewMode: 'list',
@@ -95,7 +74,6 @@ const state = reactive({
   allChatsLoaded: 0,
   allChatsTotal: 0,
   allChatsError: '',
-  currentMatchIdx: -1,
   mobilePreviewOpen: false,
   confirmModal: null,
 });
@@ -197,7 +175,6 @@ const listViewEntries = computed(() => {
 
 const rowVirtualizer = useVirtualizer(
   computed(() => {
-    // 追踪滚动容器挂载时机，确保弹窗首次打开后立刻挂上滚动监听
     const scrollEl = listScrollRef.value;
     return {
       count: listViewEntries.value.length,
@@ -306,12 +283,6 @@ const previewData = computed(() => {
   });
   totalMatches += textRes.count;
 
-  const loc = entry.isOnCurrentMainline
-    ? { label: '当前主线', badgeClass: 'bg-[rgba(74,222,128,0.16)] text-[#86efac]' }
-    : entry.isSameFloorAltSwipe
-      ? { label: '同层 Swipe', badgeClass: 'bg-[rgba(96,165,250,0.18)] text-[#93c5fd]' }
-      : { label: '隐藏分支', badgeClass: 'bg-[rgba(192,132,252,0.18)] text-[#d8b4fe]' };
-
   const hasGlobalSwipe = Boolean(props.ctx.getService('global-swipe')?.revealBranchPath);
   const canJump = entry.isOnCurrentMainline || hasGlobalSwipe;
   const jumpLabel = !entry.isCurrentChat
@@ -322,7 +293,7 @@ const previewData = computed(() => {
 
   return {
     entry,
-    loc,
+    loc: resolveEntryLocation(entry),
     siblings,
     reasoningHtml,
     reasoningHit,
@@ -333,32 +304,6 @@ const previewData = computed(() => {
     jumpTitle: canJump ? jumpLabel : '需启用「全局 Swipe」模块以切换到其他 Swipe / 隐藏分支',
   };
 });
-
-function focusPreviewMatch(idx, { smooth = true } = {}) {
-  const container = previewBodyRef.value;
-  if (!container) return;
-  const marks = container.querySelectorAll('mark.stk-mark[data-match-idx]');
-  if (!marks.length) {
-    state.currentMatchIdx = -1;
-    return;
-  }
-  const clamped = ((idx % marks.length) + marks.length) % marks.length;
-  state.currentMatchIdx = clamped;
-  marks.forEach((m, i) => m.classList.toggle('is-current-match', i === clamped));
-  marks[clamped]?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
-}
-
-watch(
-  () => [previewData.value?.entry?.id, previewData.value?.totalMatches, state.debouncedQuery],
-  async () => {
-    const total = previewData.value?.totalMatches || 0;
-    state.currentMatchIdx = total > 0 ? 0 : -1;
-    if (total > 0) {
-      await nextTick();
-      focusPreviewMatch(0, { smooth: false });
-    }
-  },
-);
 
 function applyTreeData(nextTreeData, { preserveSelection = true } = {}) {
   treeData.value = nextTreeData;
@@ -526,10 +471,6 @@ async function copyText(str) {
   }
 }
 
-function fallbackScrollToMessage(mesId) {
-  return scrollChatToMessage(mesId, { bus });
-}
-
 async function jumpToEntry(entry) {
   const gs = props.ctx.getService('global-swipe');
   if (!entry.isOnCurrentMainline && !gs?.revealBranchPath) {
@@ -556,7 +497,7 @@ async function jumpToEntry(entry) {
   if (entry.isOnCurrentMainline) {
     const ok = gs?.scrollToMessage
       ? gs.scrollToMessage(entry.mesId, { flash: true })
-      : fallbackScrollToMessage(entry.mesId);
+      : scrollChatToMessage(entry.mesId, { bus });
     if (!ok) {
       toastr.info(`目标楼层 #${entry.mesId} 当前未加载到视口，可能已被懒加载折叠`, '分支搜索器');
     }
@@ -613,7 +554,7 @@ function buildFallbackImpactForHistoryEntry(entry) {
   };
 }
 
-async function openConfirmDialog(type, entry) {
+function openConfirmDialog(type, entry) {
   const stCtx = props.ctx.st.getContext();
   const impact = entry.isCurrentChat
     ? analyzeMutationImpact(stCtx.chat, entry)
@@ -645,12 +586,6 @@ async function openConfirmDialog(type, entry) {
         : '',
     switchToNewChat: false,
   };
-
-  if (type === 'detach') {
-    await nextTick();
-    detachInputRef.value?.focus();
-    detachInputRef.value?.select();
-  }
 }
 
 async function submitConfirmDialog() {
@@ -765,7 +700,6 @@ onBeforeUnmount(() => {
     "
     @update:open="val => { if (!val) emit('close'); }"
   >
-    <!-- 顶栏 -->
     <div class="flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0">
       <div class="flex items-center gap-2 min-w-0">
         <GitBranch class="h-4 w-4 text-accent shrink-0" />
@@ -834,7 +768,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 过滤工具栏 -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border-soft bg-black/14 px-4 py-2 shrink-0">
       <div class="flex items-center gap-1">
         <span class="text-[11px] text-fg-dim mr-0.5">范围</span>
@@ -888,9 +821,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 双栏工作区 -->
     <div class="flex flex-1 min-h-0 overflow-hidden">
-      <!-- 左侧导航栏 -->
       <div
         v-show="!isMobile || !state.mobilePreviewOpen"
         class="flex flex-col min-h-0 border-r border-border"
@@ -914,7 +845,6 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <!-- 空态 / 正则错误 -->
         <div
           v-if="!treeData || treeData.flatEntries.length === 0"
           class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-fg-dim"
@@ -930,7 +860,6 @@ onBeforeUnmount(() => {
           <div class="text-xs text-center">正则表达式无效：{{ searchResult.error }}</div>
         </div>
 
-        <!-- 列表视图（虚拟滚动） -->
         <div
           v-else-if="state.viewMode === 'list'"
           ref="listScrollRef"
@@ -973,7 +902,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 树视图 -->
         <div v-else ref="treeScrollRef" class="flex-1 overflow-y-auto p-2.5">
           <div v-if="treeData.isMultiChat" class="flex flex-col gap-2">
             <div
@@ -1048,345 +976,26 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 右侧预览栏 -->
-      <div
+      <BranchPreviewPane
         v-show="!isMobile || state.mobilePreviewOpen"
-        class="flex flex-1 flex-col min-w-0 min-h-0 bg-black/[0.08]"
-      >
-        <div
-          v-if="!previewData"
-          class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-fg-dim"
-        >
-          <FileText class="h-8 w-8 opacity-35" />
-          <div class="text-xs">在左侧选择一条消息或 Swipe 分支以查看完整内容</div>
-        </div>
-
-        <template v-else>
-          <div class="flex flex-col gap-2 border-b border-border-soft bg-white/[0.02] px-4 py-3 shrink-0">
-            <button
-              v-if="isMobile"
-              type="button"
-              class="be-mini-btn self-start"
-              @click="state.mobilePreviewOpen = false"
-            >
-              <ArrowLeft class="h-3.5 w-3.5" />
-              <span>返回列表</span>
-            </button>
-
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span
-                v-if="!previewData.entry.isCurrentChat && previewData.entry.chatFile"
-                class="be-pill bg-white/[0.1] text-fg-muted max-w-[200px] truncate"
-                :title="previewData.entry.chatFile"
-              >
-                <MessageSquare class="h-3 w-3 mr-1 shrink-0" />
-                {{ previewData.entry.chatFile }}
-              </span>
-              <span class="font-mono text-xs font-semibold opacity-85">#{{ previewData.entry.mesId }}</span>
-              <span class="text-[14.5px] font-bold text-fg">{{ previewData.entry.name }}</span>
-              <span class="be-pill" :class="previewData.loc.badgeClass">{{ previewData.loc.label }}</span>
-              <span v-if="previewData.entry.swipeCount > 1" class="be-pill bg-white/[0.08] text-fg-muted">
-                Swipe {{ previewData.entry.swipeIndex + 1 }}/{{ previewData.entry.swipeCount }}
-              </span>
-              <span v-if="previewData.entry.isSystem" class="be-pill bg-white/[0.08] text-fg-muted" title="该楼层已被 /hide 隐藏">
-                <EyeOff class="h-3 w-3 mr-1" />已隐藏
-              </span>
-              <span class="ml-auto font-mono text-[11.5px] opacity-65">
-                {{ previewData.entry.text.length }} 字{{ previewData.entry.sendDate ? ` · ${previewData.entry.sendDate}` : '' }}
-              </span>
-            </div>
-
-            <!-- 面包屑路径 -->
-            <div v-if="previewData.entry.trail.length > 0" class="flex flex-wrap items-center gap-1 text-[11.5px]">
-              <span class="opacity-55 text-[11px]">分叉路径:</span>
-              <template v-for="t in previewData.entry.trail" :key="t.nodeId">
-                <button
-                  type="button"
-                  class="rounded-[5px] border border-border-soft bg-white/[0.04] px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/[0.12] cursor-pointer"
-                  @click="selectEntry(t.nodeId, { openMobilePreview: true, scrollNav: true })"
-                >
-                  #{{ t.mesId }} ({{ t.swipeIndex + 1 }}/{{ t.swipeCount }})
-                </button>
-                <ChevronRight class="h-3 w-3 opacity-45" />
-              </template>
-              <span class="font-mono text-[11px] opacity-85">
-                #{{ previewData.entry.mesId }} ({{ previewData.entry.swipeIndex + 1 }}/{{ previewData.entry.swipeCount }})
-              </span>
-            </div>
-
-            <!-- 同层 Swipe 对比条 -->
-            <div v-if="previewData.siblings.length > 1" class="flex flex-wrap items-center gap-1.5">
-              <span class="text-[11px] opacity-60 mr-0.5">同层 Swipe:</span>
-              <button
-                v-for="sib in previewData.siblings"
-                :key="sib.id"
-                type="button"
-                class="be-swipe-tab"
-                :class="[
-                  sib.id === previewData.entry.id ? 'is-selected' : '',
-                  searchResult?.matchById?.has(sib.id) ? 'is-hit' : '',
-                ]"
-                :title="`查看 Swipe ${sib.swipeIndex + 1}/${sib.swipeCount}${sib.isOnCurrentMainline ? ' · 当前激活' : ''}`"
-                @click="selectEntry(sib.id, { openMobilePreview: true, scrollNav: true })"
-              >
-                <span
-                  class="h-[7px] w-[7px] rounded-full shrink-0"
-                  :class="
-                    sib.isOnCurrentMainline
-                      ? 'bg-[#4ade80] shadow-[0_0_5px_rgba(74,222,128,0.55)]'
-                      : sib.isSameFloorAltSwipe
-                        ? 'bg-[#60a5fa]'
-                        : 'bg-[#c084fc]'
-                  "
-                />
-                <span>{{ sib.swipeIndex + 1 }}{{ sib.childEntryCount > 0 ? ` +${sib.childEntryCount}` : '' }}</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- 正文与思考过程 -->
-          <div ref="previewBodyRef" class="flex-1 overflow-y-auto px-[18px] py-3.5 pb-5 flex flex-col gap-3">
-            <details
-              v-if="previewData.entry.reasoning"
-              :open="previewData.reasoningHit"
-              class="rounded-lg border border-border-soft bg-white/[0.025] overflow-hidden"
-            >
-              <summary class="flex items-center gap-1.5 px-2.5 py-2 cursor-pointer text-xs font-semibold opacity-80 select-none">
-                <Brain class="h-3.5 w-3.5 opacity-70" />
-                <span>
-                  思考过程 · {{ previewData.entry.reasoning.length }} 字{{ previewData.reasoningHit ? ' · 含搜索命中' : '' }}
-                </span>
-              </summary>
-              <div
-                class="border-t border-border-soft px-3 py-2.5 whitespace-pre-wrap break-words text-[12.5px] leading-[1.6] opacity-78"
-                v-html="previewData.reasoningHtml"
-              />
-            </details>
-
-            <div
-              v-if="previewData.textHtml"
-              class="whitespace-pre-wrap break-words text-[13.5px] leading-[1.72] text-fg select-text"
-              v-html="previewData.textHtml"
-            />
-            <div v-else class="text-xs opacity-50">空消息</div>
-          </div>
-
-          <!-- 底部操作栏 -->
-          <div class="flex items-center justify-between gap-2.5 border-t border-border-soft bg-white/[0.02] px-4 py-2.5 shrink-0">
-            <div class="flex items-center gap-2.5">
-              <DropdownMenuRoot :modal="false">
-                <DropdownMenuTrigger as-child>
-                  <button
-                    type="button"
-                    class="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] border border-transparent bg-transparent opacity-48 cursor-pointer transition-all hover:opacity-92 hover:bg-white/[0.08] hover:border-border-soft"
-                    title="更多节点操作"
-                  >
-                    <MoreHorizontal class="h-4 w-4" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuPortal :to="portalTarget">
-                  <DropdownMenuContent
-                    side="top"
-                    align="start"
-                    :side-offset="6"
-                    class="min-w-[172px] rounded-[9px] border border-border bg-surface p-1.5 text-fg shadow-xl z-[10050]"
-                  >
-                    <DropdownMenuLabel class="px-2 py-1 text-[10.5px] tracking-[0.03em] opacity-48 select-none">
-                      节点管理
-                    </DropdownMenuLabel>
-                    <DropdownMenuItem
-                      class="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] opacity-85 outline-none cursor-pointer data-[highlighted]:opacity-100 data-[highlighted]:bg-[rgba(251,191,36,0.12)] data-[highlighted]:text-[#fde68a]"
-                      @select="openConfirmDialog('detach', previewData.entry)"
-                    >
-                      <GitFork class="h-3.5 w-3.5 opacity-75" />
-                      <span>独立为新聊天…</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      class="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] opacity-85 outline-none cursor-pointer data-[highlighted]:opacity-100 data-[highlighted]:bg-[rgba(239,68,68,0.14)] data-[highlighted]:text-[#fecaca]"
-                      @select="openConfirmDialog('delete', previewData.entry)"
-                    >
-                      <Trash2 class="h-3.5 w-3.5 opacity-75" />
-                      <span>删除节点…</span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenuPortal>
-              </DropdownMenuRoot>
-
-              <div v-if="previewData.totalMatches > 0" class="flex items-center gap-1.5 font-mono text-xs">
-                <span>{{ Math.max(1, state.currentMatchIdx + 1) }} / {{ previewData.totalMatches }}</span>
-                <button
-                  type="button"
-                  class="be-mini-btn px-1.5"
-                  title="上一个匹配"
-                  @click="focusPreviewMatch(state.currentMatchIdx - 1)"
-                >
-                  <ChevronUp class="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  class="be-mini-btn px-1.5"
-                  title="下一个匹配"
-                  @click="focusPreviewMatch(state.currentMatchIdx + 1)"
-                >
-                  <ChevronDown class="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div class="flex items-center gap-2">
-              <button type="button" class="be-btn" @click="copyText(previewData.entry.text)">
-                <Copy class="h-3.5 w-3.5" />
-                <span>复制正文</span>
-              </button>
-              <button
-                type="button"
-                class="be-btn is-primary"
-                :disabled="!previewData.canJump"
-                :title="previewData.jumpTitle"
-                @click="jumpToEntry(previewData.entry)"
-              >
-                <ExternalLink class="h-3.5 w-3.5" />
-                <span>{{ previewData.jumpLabel }}</span>
-              </button>
-            </div>
-          </div>
-        </template>
-      </div>
+        :preview-data="previewData"
+        :search-result="searchResult"
+        :debounced-query="state.debouncedQuery"
+        :is-mobile="isMobile"
+        @back="state.mobilePreviewOpen = false"
+        @select-entry="id => selectEntry(id, { openMobilePreview: true, scrollNav: true })"
+        @copy-text="copyText"
+        @jump="jumpToEntry"
+        @open-confirm="openConfirmDialog"
+      />
     </div>
   </StkDialog>
 
-  <!-- 敏感节点操作二次确认弹窗 -->
-  <StkDialog
-    :open="Boolean(state.confirmModal)"
-    :title="state.confirmModal?.type === 'detach' ? '独立为新聊天并原地删除' : '确认删除节点'"
-    :close-on-outside="!state.confirmModal?.busy"
-    :z-index="10060"
-    content-class="w-[min(480px,92vw)]"
-    @update:open="val => { if (!val && !state.confirmModal?.busy) state.confirmModal = null; }"
-  >
-    <div v-if="state.confirmModal" class="flex flex-col gap-3 px-4 py-3.5 text-xs text-fg">
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-black/20 px-3 py-2">
-        <span>
-          目标节点：
-          <strong>
-            #{{ state.confirmModal.entry.mesId }}
-            <template v-if="state.confirmModal.entry.swipeCount > 1">
-              · Swipe {{ state.confirmModal.entry.swipeIndex + 1 }}/{{ state.confirmModal.entry.swipeCount }}
-            </template>
-            · {{ state.confirmModal.entry.name }}
-          </strong>
-        </span>
-        <span class="stk-badge">
-          {{ state.confirmModal.entry.isCurrentChat ? '当前聊天' : `历史聊天「${state.confirmModal.entry.chatFile}」` }}
-        </span>
-      </div>
-
-      <template v-if="state.confirmModal.type === 'detach'">
-        <div class="flex flex-col gap-1">
-          <label class="text-[11px] font-medium text-fg-muted">新聊天名称</label>
-          <input
-            ref="detachInputRef"
-            v-model="state.confirmModal.newChatName"
-            type="text"
-            class="stk-input"
-            :disabled="state.confirmModal.busy"
-            placeholder="输入新聊天名，或用 角色文件夹/新聊天名 存到其他角色目录"
-          />
-          <div class="text-[11px] text-fg-dim">
-            默认保存在当前角色目录；使用 <code>角色名/新聊天名</code> 或 <code>角色名/</code> 可独立到其他角色目录。
-          </div>
-        </div>
-
-        <ul class="m-0 flex flex-col gap-1.5 pl-4 text-[11px] leading-relaxed text-fg-muted">
-          <li>
-            <strong>新聊天树</strong>：本节点作为新聊天的 <code>#0</code> 开场白，连同
-            <strong>{{ state.confirmModal.impact.ownTailEntryCount }}</strong> 条后续条目，共
-            <strong>{{ state.confirmModal.impact.detachTransferCount }}</strong> 条一并迁移并重算索引。
-          </li>
-          <li>
-            <strong>原地删除</strong>：新聊天保存成功后，才会原地递归删除原节点及子树；保存失败不影响原聊天。
-          </li>
-          <li>
-            <strong>连锁影响</strong>：{{
-              state.confirmModal.entry.swipeCount > 1 && state.confirmModal.impact.isActiveSwipe
-                ? '原楼层将自动切换至相邻存活 Swipe 并还原其分支与前缀状态。'
-                : state.confirmModal.entry.swipeCount > 1
-                  ? '将从原楼层移除该非激活 Swipe 槽位及其子树，不影响原主线。'
-                  : '原聊天将从本楼层起截断，该节点及后续分支会完整迁移至新聊天。'
-            }}
-          </li>
-        </ul>
-
-        <StkSwitch
-          v-model="state.confirmModal.switchToNewChat"
-          :disabled="state.confirmModal.busy"
-          label="独立完成后立即切换到新聊天"
-        />
-      </template>
-
-      <template v-else>
-        <StkSwitch
-          :model-value="state.confirmModal.impact.canNonRecursive ? state.confirmModal.recursive : true"
-          :disabled="state.confirmModal.busy || !state.confirmModal.impact.canNonRecursive"
-          label="递归删除后续分支"
-          @update:model-value="v => { state.confirmModal.recursive = v; }"
-        />
-
-        <div
-          v-if="!state.confirmModal.impact.canNonRecursive"
-          class="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200"
-        >
-          {{ state.confirmModal.impact.nonRecursiveBlockedReason }}
-        </div>
-
-        <div class="rounded-lg border border-danger-border bg-danger-soft px-3 py-2.5 text-[11px] leading-relaxed text-fg">
-          <div v-if="!state.confirmModal.impact.canNonRecursive || state.confirmModal.recursive">
-            将永久删除本节点及其名下
-            <strong>{{ state.confirmModal.impact.ownTailEntryCount }}</strong> 条后续分支条目，共
-            <strong>{{ state.confirmModal.impact.recursiveDeleteCount }}</strong> 条。{{
-              state.confirmModal.entry.swipeCount > 1 && state.confirmModal.impact.isActiveSwipe
-                ? '原楼层将自动切换至相邻存活 Swipe 并还原其分支。'
-                : ''
-            }}
-          </div>
-          <div v-else>{{ state.confirmModal.impact.nonRecursiveDescription }}</div>
-          <div class="mt-1 text-fg-muted">此操作将直接写入聊天记录文件且无法撤销。</div>
-        </div>
-      </template>
-    </div>
-
-    <template #footer>
-      <button
-        type="button"
-        class="stk-btn-ghost"
-        :disabled="state.confirmModal?.busy"
-        @click="state.confirmModal = null"
-      >
-        取消
-      </button>
-      <button
-        type="button"
-        class="stk-btn-danger"
-        :disabled="state.confirmModal?.busy"
-        @click="submitConfirmDialog"
-      >
-        <Loader2 v-if="state.confirmModal?.busy" class="h-3.5 w-3.5 animate-spin" />
-        <GitFork v-else-if="state.confirmModal?.type === 'detach'" class="h-3.5 w-3.5" />
-        <Trash2 v-else class="h-3.5 w-3.5" />
-        <span>
-          {{
-            state.confirmModal?.type === 'detach'
-              ? state.confirmModal.busy
-                ? '正在独立并保存…'
-                : '确认独立并原地删除'
-              : state.confirmModal?.busy
-                ? '正在删除…'
-                : '确认删除'
-          }}
-        </span>
-      </button>
-    </template>
-  </StkDialog>
+  <BranchMutationDialog
+    :modal="state.confirmModal"
+    @close="state.confirmModal = null"
+    @submit="submitConfirmDialog"
+  />
 </template>
 
 <style scoped>
@@ -1410,94 +1019,10 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.1);
 }
 
-.be-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  line-height: 1.4;
-  white-space: nowrap;
-  flex-shrink: 0;
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-}
-
-.be-swipe-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--stk-border-soft);
-  background: rgba(255, 255, 255, 0.04);
-  color: inherit;
-  font-size: 11.5px;
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-.be-swipe-tab:hover {
-  background: rgba(255, 255, 255, 0.11);
-}
-
-.be-swipe-tab.is-selected {
-  border-color: var(--stk-accent);
-  background: color-mix(in srgb, var(--stk-accent) 24%, transparent);
-  font-weight: 700;
-}
-
-.be-swipe-tab.is-hit::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #facc15;
-}
-
-.be-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--stk-border);
-  background: rgba(255, 255, 255, 0.06);
-  color: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-.be-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.be-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.be-btn.is-primary {
-  border-color: color-mix(in srgb, var(--stk-accent) 85%, transparent);
-  background: color-mix(in srgb, var(--stk-accent) 30%, rgba(59, 130, 246, 0.25));
-  font-weight: 600;
-}
-
-.be-btn.is-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--stk-accent) 44%, rgba(59, 130, 246, 0.35));
-}
-
 :deep(mark.stk-mark) {
   background: rgba(250, 204, 21, 0.34);
   color: inherit;
   border-radius: 3px;
   padding: 0 2px;
-}
-
-:deep(mark.stk-mark.is-current-match) {
-  background: #f59e0b;
-  color: #111827;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
 }
 </style>

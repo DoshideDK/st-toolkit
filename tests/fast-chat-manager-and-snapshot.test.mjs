@@ -17,6 +17,16 @@ import {
   parseSavedEntryState,
   switchCharacter,
 } from '../modules/snapshot-manager/worldbook.js';
+import {
+  buildBackupPayload,
+  buildSavedSnapshot,
+  characterBadges,
+  connectionBadges,
+  mergeById,
+  parseImportBackup,
+  upsertById,
+  worldbookBadges,
+} from '../modules/snapshot-manager/snapshot-ops.js';
 
 function createMockLocalStorage() {
   const store = new Map();
@@ -263,4 +273,72 @@ test('snapshot-manager/worldbook：findCharacterIndex（avatar 优先）与 swit
     globalThis.SillyTavern = prevST;
     globalThis.document = prevDoc;
   }
+});
+
+test('snapshot-manager/snapshot-ops：徽章生成、保存构造、集合合并与导入备份校验', () => {
+  const wbBadges = worldbookBadges({ global: ['A', 'B'], recordEntries: true, entryStates: { A: {} } });
+  assert.deepEqual(
+    wbBadges.map(b => b.label),
+    ['全局 2 本', '含条目状态 · 1 本'],
+  );
+
+  const connBadges = connectionBadges(
+    { connectionProfileName: 'DeepSeek', recordWorldbooks: false },
+    { checkConnection: name => name === 'DeepSeek' },
+  );
+  assert.equal(connBadges[0].variant, 'conn');
+  assert.equal(connBadges[1].label, '仅切换预设');
+
+  const charBadges = characterBadges(
+    { characterName: 'Alice', characterAvatar: 'a.png', recordConnection: false, recordWorldbooks: false },
+    { checkCharacter: () => true, checkConnection: () => false },
+  );
+  assert.deepEqual(
+    charBadges.map(b => b.label),
+    ['角色: Alice', '仅切换角色'],
+  );
+
+  const saved = buildSavedSnapshot(
+    {
+      kind: 'worldbook',
+      isUpdate: false,
+      name: '  预设1 ',
+      defaultName: '默认',
+      currentGlobal: ['Book1'],
+      recordEntries: true,
+    },
+    { Book1: { 0: { enabled: true } } },
+    1000,
+  );
+  assert.equal(saved.collectionKey, 'worldbookPresets');
+  assert.equal(saved.item.name, '预设1');
+  const list = [];
+  upsertById(list, saved.item, false);
+  assert.equal(list.length, 1);
+
+  const backup = buildBackupPayload({
+    worldbookPresets: list,
+    connectionSnapshots: [{ id: 'c1', name: 'C1' }],
+    characterSnapshots: [],
+  });
+  const parsed = parseImportBackup(JSON.stringify(backup), {
+    worldbookPresets: [{ id: saved.item.id }],
+    connectionSnapshots: [],
+    characterSnapshots: [],
+  });
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.summary.includes('新增全局世界书 0 个、连接预设 1 个'), true);
+  assert.equal(parseImportBackup('{bad', { worldbookPresets: [], connectionSnapshots: [], characterSnapshots: [] }).ok, false);
+
+  const merged = mergeById(
+    [{ id: '1', name: 'old' }],
+    [
+      { id: '1', name: 'new' },
+      { id: '2', name: 'add' },
+    ],
+  );
+  assert.deepEqual(merged, [
+    { id: '1', name: 'new' },
+    { id: '2', name: 'add' },
+  ]);
 });

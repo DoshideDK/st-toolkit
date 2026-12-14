@@ -1,0 +1,370 @@
+<script setup>
+import { inject, nextTick, ref, watch } from 'vue';
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+} from 'reka-ui';
+import {
+  ArrowLeft,
+  Brain,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  ExternalLink,
+  EyeOff,
+  FileText,
+  GitFork,
+  MessageSquare,
+  MoreHorizontal,
+  Trash2,
+} from '@lucide/vue';
+import { PORTAL_TARGET_KEY } from '../../shared/vue-host.js';
+import { resolveEntryLocation } from './entry-meta.js';
+
+const props = defineProps({
+  previewData: { type: Object, default: null },
+  searchResult: { type: Object, default: null },
+  debouncedQuery: { type: String, default: '' },
+  isMobile: { type: Boolean, default: false },
+});
+
+const emit = defineEmits(['back', 'select-entry', 'copy-text', 'jump', 'open-confirm']);
+
+const portalTarget = inject(PORTAL_TARGET_KEY, undefined);
+const previewBodyRef = ref(null);
+const currentMatchIdx = ref(-1);
+
+function focusPreviewMatch(idx, { smooth = true } = {}) {
+  const container = previewBodyRef.value;
+  if (!container) return;
+  const marks = container.querySelectorAll('mark.stk-mark[data-match-idx]');
+  if (!marks.length) {
+    currentMatchIdx.value = -1;
+    return;
+  }
+  const clamped = ((idx % marks.length) + marks.length) % marks.length;
+  currentMatchIdx.value = clamped;
+  marks.forEach((m, i) => m.classList.toggle('is-current-match', i === clamped));
+  marks[clamped]?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+}
+
+watch(
+  () => [props.previewData?.entry?.id, props.previewData?.totalMatches, props.debouncedQuery],
+  async () => {
+    const total = props.previewData?.totalMatches || 0;
+    currentMatchIdx.value = total > 0 ? 0 : -1;
+    if (total > 0) {
+      await nextTick();
+      focusPreviewMatch(0, { smooth: false });
+    }
+  },
+);
+</script>
+
+<template>
+  <div class="flex flex-1 flex-col min-w-0 min-h-0 bg-black/[0.08]">
+    <div
+      v-if="!previewData"
+      class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-fg-dim"
+    >
+      <FileText class="h-8 w-8 opacity-35" />
+      <div class="text-xs">在左侧选择一条消息或 Swipe 分支以查看完整内容</div>
+    </div>
+
+    <template v-else>
+      <div class="flex flex-col gap-2 border-b border-border-soft bg-white/[0.02] px-4 py-3 shrink-0">
+        <button
+          v-if="isMobile"
+          type="button"
+          class="be-mini-btn self-start"
+          @click="emit('back')"
+        >
+          <ArrowLeft class="h-3.5 w-3.5" />
+          <span>返回列表</span>
+        </button>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span
+            v-if="!previewData.entry.isCurrentChat && previewData.entry.chatFile"
+            class="be-pill bg-white/[0.1] text-fg-muted max-w-[200px] truncate"
+            :title="previewData.entry.chatFile"
+          >
+            <MessageSquare class="h-3 w-3 mr-1 shrink-0" />
+            {{ previewData.entry.chatFile }}
+          </span>
+          <span class="font-mono text-xs font-semibold opacity-85">#{{ previewData.entry.mesId }}</span>
+          <span class="text-[14.5px] font-bold text-fg">{{ previewData.entry.name }}</span>
+          <span class="be-pill" :class="previewData.loc.badgeClass">{{ previewData.loc.label }}</span>
+          <span v-if="previewData.entry.swipeCount > 1" class="be-pill bg-white/[0.08] text-fg-muted">
+            Swipe {{ previewData.entry.swipeIndex + 1 }}/{{ previewData.entry.swipeCount }}
+          </span>
+          <span v-if="previewData.entry.isSystem" class="be-pill bg-white/[0.08] text-fg-muted" title="该楼层已被 /hide 隐藏">
+            <EyeOff class="h-3 w-3 mr-1" />已隐藏
+          </span>
+          <span class="ml-auto font-mono text-[11.5px] opacity-65">
+            {{ previewData.entry.text.length }} 字{{ previewData.entry.sendDate ? ` · ${previewData.entry.sendDate}` : '' }}
+          </span>
+        </div>
+
+        <div v-if="previewData.entry.trail.length > 0" class="flex flex-wrap items-center gap-1 text-[11.5px]">
+          <span class="opacity-55 text-[11px]">分叉路径:</span>
+          <template v-for="t in previewData.entry.trail" :key="t.nodeId">
+            <button
+              type="button"
+              class="rounded-[5px] border border-border-soft bg-white/[0.04] px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/[0.12] cursor-pointer"
+              @click="emit('select-entry', t.nodeId)"
+            >
+              #{{ t.mesId }} ({{ t.swipeIndex + 1 }}/{{ t.swipeCount }})
+            </button>
+            <ChevronRight class="h-3 w-3 opacity-45" />
+          </template>
+          <span class="font-mono text-[11px] opacity-85">
+            #{{ previewData.entry.mesId }} ({{ previewData.entry.swipeIndex + 1 }}/{{ previewData.entry.swipeCount }})
+          </span>
+        </div>
+
+        <div v-if="previewData.siblings.length > 1" class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[11px] opacity-60 mr-0.5">同层 Swipe:</span>
+          <button
+            v-for="sib in previewData.siblings"
+            :key="sib.id"
+            type="button"
+            class="be-swipe-tab"
+            :class="[
+              sib.id === previewData.entry.id ? 'is-selected' : '',
+              searchResult?.matchById?.has(sib.id) ? 'is-hit' : '',
+            ]"
+            :title="`查看 Swipe ${sib.swipeIndex + 1}/${sib.swipeCount}${sib.isOnCurrentMainline ? ' · 当前激活' : ''}`"
+            @click="emit('select-entry', sib.id)"
+          >
+            <span class="h-[7px] w-[7px] rounded-full shrink-0" :class="resolveEntryLocation(sib).dotClass" />
+            <span>{{ sib.swipeIndex + 1 }}{{ sib.childEntryCount > 0 ? ` +${sib.childEntryCount}` : '' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div ref="previewBodyRef" class="flex-1 overflow-y-auto px-[18px] py-3.5 pb-5 flex flex-col gap-3">
+        <details
+          v-if="previewData.entry.reasoning"
+          :open="previewData.reasoningHit"
+          class="rounded-lg border border-border-soft bg-white/[0.025] overflow-hidden"
+        >
+          <summary class="flex items-center gap-1.5 px-2.5 py-2 cursor-pointer text-xs font-semibold opacity-80 select-none">
+            <Brain class="h-3.5 w-3.5 opacity-70" />
+            <span>
+              思考过程 · {{ previewData.entry.reasoning.length }} 字{{ previewData.reasoningHit ? ' · 含搜索命中' : '' }}
+            </span>
+          </summary>
+          <div
+            class="border-t border-border-soft px-3 py-2.5 whitespace-pre-wrap break-words text-[12.5px] leading-[1.6] opacity-78"
+            v-html="previewData.reasoningHtml"
+          />
+        </details>
+
+        <div
+          v-if="previewData.textHtml"
+          class="whitespace-pre-wrap break-words text-[13.5px] leading-[1.72] text-fg select-text"
+          v-html="previewData.textHtml"
+        />
+        <div v-else class="text-xs opacity-50">空消息</div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2.5 border-t border-border-soft bg-white/[0.02] px-4 py-2.5 shrink-0">
+        <div class="flex items-center gap-2.5">
+          <DropdownMenuRoot :modal="false">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] border border-transparent bg-transparent opacity-48 cursor-pointer transition-all hover:opacity-92 hover:bg-white/[0.08] hover:border-border-soft"
+                title="更多节点操作"
+              >
+                <MoreHorizontal class="h-4 w-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal :to="portalTarget">
+              <DropdownMenuContent
+                side="top"
+                align="start"
+                :side-offset="6"
+                class="min-w-[172px] rounded-[9px] border border-border bg-surface p-1.5 text-fg shadow-xl z-[10050]"
+              >
+                <DropdownMenuLabel class="px-2 py-1 text-[10.5px] tracking-[0.03em] opacity-48 select-none">
+                  节点管理
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  class="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] opacity-85 outline-none cursor-pointer data-[highlighted]:opacity-100 data-[highlighted]:bg-[rgba(251,191,36,0.12)] data-[highlighted]:text-[#fde68a]"
+                  @select="emit('open-confirm', 'detach', previewData.entry)"
+                >
+                  <GitFork class="h-3.5 w-3.5 opacity-75" />
+                  <span>独立为新聊天…</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[12.5px] opacity-85 outline-none cursor-pointer data-[highlighted]:opacity-100 data-[highlighted]:bg-[rgba(239,68,68,0.14)] data-[highlighted]:text-[#fecaca]"
+                  @select="emit('open-confirm', 'delete', previewData.entry)"
+                >
+                  <Trash2 class="h-3.5 w-3.5 opacity-75" />
+                  <span>删除节点…</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
+
+          <div v-if="previewData.totalMatches > 0" class="flex items-center gap-1.5 font-mono text-xs">
+            <span>{{ Math.max(1, currentMatchIdx + 1) }} / {{ previewData.totalMatches }}</span>
+            <button
+              type="button"
+              class="be-mini-btn px-1.5"
+              title="上一个匹配"
+              @click="focusPreviewMatch(currentMatchIdx - 1)"
+            >
+              <ChevronUp class="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              class="be-mini-btn px-1.5"
+              title="下一个匹配"
+              @click="focusPreviewMatch(currentMatchIdx + 1)"
+            >
+              <ChevronDown class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button type="button" class="be-btn" @click="emit('copy-text', previewData.entry.text)">
+            <Copy class="h-3.5 w-3.5" />
+            <span>复制正文</span>
+          </button>
+          <button
+            type="button"
+            class="be-btn is-primary"
+            :disabled="!previewData.canJump"
+            :title="previewData.jumpTitle"
+            @click="emit('jump', previewData.entry)"
+          >
+            <ExternalLink class="h-3.5 w-3.5" />
+            <span>{{ previewData.jumpLabel }}</span>
+          </button>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.be-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--stk-border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 11px;
+  opacity: 0.82;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.be-mini-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.be-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+.be-swipe-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--stk-border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 11.5px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.be-swipe-tab:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.be-swipe-tab.is-selected {
+  border-color: var(--stk-accent);
+  background: color-mix(in srgb, var(--stk-accent) 24%, transparent);
+  font-weight: 700;
+}
+
+.be-swipe-tab.is-hit::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #facc15;
+}
+
+.be-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--stk-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.be-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.be-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.be-btn.is-primary {
+  border-color: color-mix(in srgb, var(--stk-accent) 85%, transparent);
+  background: color-mix(in srgb, var(--stk-accent) 30%, rgba(59, 130, 246, 0.25));
+  font-weight: 600;
+}
+
+.be-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--stk-accent) 44%, rgba(59, 130, 246, 0.35));
+}
+
+:deep(mark.stk-mark) {
+  background: rgba(250, 204, 21, 0.34);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+:deep(mark.stk-mark.is-current-match) {
+  background: #f59e0b;
+  color: #111827;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
+}
+</style>

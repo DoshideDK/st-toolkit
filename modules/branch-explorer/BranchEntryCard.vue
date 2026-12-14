@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { ChevronDown, ChevronRight, EyeOff } from '@lucide/vue';
+import { resolveEntryLocation } from './entry-meta.js';
 import { buildSnippetHtml, passesFilters } from './search.js';
 
 const props = defineProps({
@@ -19,27 +20,7 @@ const props = defineProps({
 
 const emit = defineEmits(['select', 'toggle-swipe']);
 
-const loc = computed(() => {
-  if (props.entry.isOnCurrentMainline) {
-    return {
-      label: '当前主线',
-      dotClass: 'bg-[#4ade80] shadow-[0_0_6px_rgba(74,222,128,0.55)]',
-      badgeClass: 'bg-[rgba(74,222,128,0.16)] text-[#86efac]',
-    };
-  }
-  if (props.entry.isSameFloorAltSwipe) {
-    return {
-      label: '同层 Swipe',
-      dotClass: 'bg-[#60a5fa]',
-      badgeClass: 'bg-[rgba(96,165,250,0.18)] text-[#93c5fd]',
-    };
-  }
-  return {
-    label: '隐藏分支',
-    dotClass: 'bg-[#c084fc]',
-    badgeClass: 'bg-[rgba(192,132,252,0.18)] text-[#d8b4fe]',
-  };
-});
+const loc = computed(() => resolveEntryLocation(props.entry));
 
 const queryActive = computed(() => Boolean(props.searchResult?.compiled?.active));
 const matchInfo = computed(() => props.searchResult?.matchById?.get(props.entry.id) || null);
