@@ -147,6 +147,7 @@ export function buildRoleVoicesMap(roleBindings) {
 
 /**
  * 构造多角色听书请求体（POST /api/listening）。
+ * 指定 presetId 时严格以网关后端预设文件为准，不发送前端覆盖字段。
  */
 export function buildListeningPayload({
   text,
@@ -163,6 +164,17 @@ export function buildListeningPayload({
   format = 'wav',
   stream = false,
 } = {}) {
+  const cleanPreset = String(presetId ?? '').trim();
+  if (cleanPreset) {
+    return {
+      text: String(text ?? ''),
+      preset_id: cleanPreset,
+      format: String(format || 'wav'),
+      stream: Boolean(stream),
+      response_mode: 'audio',
+    };
+  }
+
   const numSpeed = Number(speed);
   const payload = {
     text: String(text ?? ''),
@@ -174,9 +186,6 @@ export function buildListeningPayload({
     stream: Boolean(stream),
     response_mode: 'audio',
   };
-
-  const cleanPreset = String(presetId ?? '').trim();
-  if (cleanPreset) payload.preset_id = cleanPreset;
 
   const cleanBackend = String(defaultBackend ?? '').trim();
   if (cleanBackend) payload.default_backend = cleanBackend;
@@ -291,6 +300,7 @@ export async function fetchListeningPresets(rawSettings, { fetchImpl = fetch, si
       name: String(p?.name || p?.id || '').trim(),
       description: String(p?.description || '').trim(),
       roleCount: Array.isArray(p?.roles) ? p.roles.length : 0,
+      groupCount: Array.isArray(p?.group_refs) ? p.group_refs.length : 0,
     }))
     .filter(p => p.id);
 }
@@ -336,14 +346,23 @@ export async function requestListening(rawSettings, params, { fetchImpl = fetch,
   const endpoint = trimTrailingSlash(s.endpoint);
   if (!endpoint) throw new Error('TTS Gateway endpoint is not configured');
 
-  const body = buildListeningPayload({
-    defaultBackend: s.backend,
-    language: s.language,
-    speed: s.speed,
-    format: s.format,
-    stream: s.stream,
-    ...(params || {}),
-  });
+  const hasPreset = Boolean(String(params?.presetId ?? '').trim());
+  const body = buildListeningPayload(
+    hasPreset
+      ? {
+          format: s.format,
+          stream: s.stream,
+          ...(params || {}),
+        }
+      : {
+          defaultBackend: s.backend,
+          language: s.language,
+          speed: s.speed,
+          format: s.format,
+          stream: s.stream,
+          ...(params || {}),
+        },
+  );
 
   const response = await fetchImpl(`${endpoint}/api/listening`, {
     method: 'POST',

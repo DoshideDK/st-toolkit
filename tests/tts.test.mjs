@@ -105,9 +105,31 @@ test('SpeechIR 与 Listening 请求体及鉴权头构造正确', () => {
     audio_output: { format: 'mp3', stream: false },
   });
 
-  const listen = buildListeningPayload({
+  // 1. 指定 presetId 时严格以网关后端预设为准，不携带本地覆盖字段
+  const presetListen = buildListeningPayload({
     text: '张三道：“出发吧。”',
     presetId: 'drama_night',
+    narration: false,
+    dialogue: true,
+    standardQuotesOnly: true,
+    defaultBackend: 'cosyvoice3',
+    roleVoices: { 张三: { backend: 'gsv', voice: 'v_zhang' } },
+    language: 'en',
+    speed: 1.5,
+    format: 'wav',
+    stream: true,
+  });
+  assert.deepEqual(presetListen, {
+    text: '张三道：“出发吧。”',
+    preset_id: 'drama_night',
+    format: 'wav',
+    stream: true,
+    response_mode: 'audio',
+  });
+
+  // 2. 未指定 presetId 时允许携带本地兜底字段
+  const listen = buildListeningPayload({
+    text: '张三道：“出发吧。”',
     narration: false,
     dialogue: true,
     standardQuotesOnly: true,
@@ -120,7 +142,7 @@ test('SpeechIR 与 Listening 请求体及鉴权头构造正确', () => {
     format: 'wav',
     stream: true,
   });
-  assert.equal(listen.preset_id, 'drama_night');
+  assert.equal(listen.preset_id, undefined);
   assert.equal(listen.narration, false);
   assert.equal(listen.dialogue, true);
   assert.equal(listen.default_backend, 'cosyvoice3');
@@ -173,7 +195,9 @@ test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端
     if (url.includes('/api/novel/presets')) {
       return new Response(
         JSON.stringify({
-          presets: [{ id: 'p1', name: '夜雨剧场', description: '多角色', roles: [{}, {}] }],
+          presets: [
+            { id: 'p1', name: '夜雨剧场', description: '多角色', roles: [{}, {}], group_refs: [{ group_id: 'g1' }] },
+          ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
@@ -199,7 +223,7 @@ test('fetchGatewayBackends、fetchGatewayVoices 与 fetchListeningPresets 后端
 
   const presets = await fetchListeningPresets(cfg, { fetchImpl: mockFetch });
   assert.deepEqual(presets, [
-    { id: 'p1', name: '夜雨剧场', description: '多角色', roleCount: 2 },
+    { id: 'p1', name: '夜雨剧场', description: '多角色', roleCount: 2, groupCount: 1 },
   ]);
 
   // 极简 Provider 直接读取模块统一配置拉取音色
@@ -457,7 +481,7 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
   assert.equal(seen[0].body.route.backend, 'gsv');
   assert.equal(seen[0].body.route.voice, 'v_zhang');
 
-  // 开启 listenMode 时接管并请求 POST /api/listening（携带当前聊天预设 + 角色覆盖）
+  // 开启 listenMode 时接管并请求 POST /api/listening，选中预设时不覆盖后端配置文件
   prevented = false;
   stopped = false;
   assert.equal(
@@ -465,11 +489,15 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
       st: mockSt,
       settings: {
         endpoint: 'http://gw.local:8000',
+        backend: 'cosyvoice3',
+        language: 'en',
+        speed: 1.5,
         format: 'wav',
         stream: false,
         listenMode: true,
-        narration: true,
+        narration: false,
         dialogue: true,
+        standardQuotesOnly: true,
         presetId: 'global_p',
         roleBindings: { 张三: { backend: 'cosyvoice3', voice: 'v_cosy' } },
       },
@@ -482,8 +510,13 @@ test('模块契约、聊天级预设绑定与 .mes_narrate 捕获拦截', async 
   await new Promise(r => setTimeout(r, 20));
   assert.equal(seen.length, 2);
   assert.equal(seen[1].url, 'http://gw.local:8000/api/listening');
-  assert.equal(seen[1].body.preset_id, 'chat_p');
-  assert.deepEqual(seen[1].body.role_voices, { 张三: { backend: 'cosyvoice3', voice: 'v_cosy' } });
+  assert.deepEqual(seen[1].body, {
+    text: '张三笑道：“今天天气真好！”',
+    preset_id: 'chat_p',
+    format: 'wav',
+    stream: false,
+    response_mode: 'audio',
+  });
   ttsModule.service.stop();
 });
 

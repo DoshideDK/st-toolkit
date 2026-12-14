@@ -119,15 +119,20 @@ export function speakListenMessage(
     signal =>
       requestListening(
         cfg,
-        {
-          text: cleaned,
-          presetId,
-          narration: settings.narration !== false,
-          dialogue: settings.dialogue !== false,
-          standardQuotesOnly: Boolean(settings.standardQuotesOnly),
-          roleVoices: settings.roleBindings,
-          stream: useStream,
-        },
+        presetId
+          ? {
+              text: cleaned,
+              presetId,
+              stream: useStream,
+            }
+          : {
+              text: cleaned,
+              narration: settings.narration !== false,
+              dialogue: settings.dialogue !== false,
+              standardQuotesOnly: Boolean(settings.standardQuotesOnly),
+              roleVoices: settings.roleBindings,
+              stream: useStream,
+            },
         { fetchImpl, signal },
       ),
     { playbackRate, stream: useStream, interrupt: shouldInterrupt, title },
