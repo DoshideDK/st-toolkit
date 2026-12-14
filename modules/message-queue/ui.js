@@ -1,9 +1,10 @@
+import { mountShadowApp } from '../../shared/vue-host.js';
+import QueueBar from './QueueBar.vue';
+
 const BAR_ID = 'mq_bar';
 const ENQUEUE_BTN_ID = 'mq_enqueue_btn';
 
 let barHost = null;
-let barMountToken = 0;
-let lastBarProps = null;
 
 function ensureBarContainer() {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
@@ -25,23 +26,18 @@ function ensureBarContainer() {
 }
 
 export function mountQueueUI({ onAction, onEnqueue }) {
-  barMountToken += 1;
-  const token = barMountToken;
-  lastBarProps = { items: [], paused: false, hasActiveDispatch: false, sendButtonReady: false, onAction };
-
   const bar = ensureBarContainer();
   if (bar) {
-    Promise.all([import('../../shared/vue-host.js'), import('./QueueBar.vue')])
-      .then(([{ mountShadowApp }, { default: QueueBar }]) => {
-        if (token !== barMountToken || !bar.isConnected) return;
-        barHost?.unmount();
-        barHost = mountShadowApp(QueueBar, lastBarProps, {
-          id: 'stk_mq_bar_shadow_host',
-          target: bar,
-          isolateKeyboard: 'none',
-        });
-      })
-      .catch(() => {});
+    barHost?.unmount();
+    barHost = mountShadowApp(
+      QueueBar,
+      { items: [], paused: false, hasActiveDispatch: false, sendButtonReady: false, onAction },
+      {
+        id: 'stk_mq_bar_shadow_host',
+        target: bar,
+        isolateKeyboard: 'none',
+      },
+    );
   }
 
   if (typeof globalThis.$ === 'function' && !$(`#${ENQUEUE_BTN_ID}`).length && $('#mes_stop').length) {
@@ -62,8 +58,6 @@ export function mountQueueUI({ onAction, onEnqueue }) {
   }
 
   return () => {
-    barMountToken += 1;
-    lastBarProps = null;
     barHost?.unmount();
     barHost = null;
     if (typeof document !== 'undefined') {
@@ -83,13 +77,10 @@ export function renderQueueBar({ state, hasActiveDispatch, sendButtonReady }) {
     }
   }
 
-  if (!lastBarProps) return;
-  const nextProps = {
+  barHost?.updateProps({
     items: state.items.map(item => ({ id: item.id, text: item.text })),
     paused: Boolean(state.paused),
     hasActiveDispatch: Boolean(hasActiveDispatch),
     sendButtonReady: Boolean(sendButtonReady),
-  };
-  Object.assign(lastBarProps, nextProps);
-  barHost?.updateProps(nextProps);
+  });
 }

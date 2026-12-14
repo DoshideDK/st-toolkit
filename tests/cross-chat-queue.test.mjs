@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { withCrossChatMemoryContext } from '../modules/background-generate/runner.js';
 import { buildNativePrompt } from '../modules/background-generate/prompt.js';
 import { formatCapsuleBadge, reconcileQueueWithActive } from '../modules/background-generate/state.js';
-import messageQueueModule from '../modules/message-queue/index.js';
+import { createMessageQueueModule } from '../modules/message-queue/controller.js';
 import { bus } from '../core/bus.js';
+
+const messageQueueModule = createMessageQueueModule();
 
 function withDomAndGlobals(stCtx, fn) {
   const prevST = globalThis.SillyTavern;
