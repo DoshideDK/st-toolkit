@@ -31,6 +31,26 @@ export function on(eventName, handler) {
   };
 }
 
+/**
+ * 批量订阅多个 SillyTavern eventSource 事件（支持直接传 eventTypes 键名或真实事件名），返回统一解绑函数。
+ */
+export function onMany(eventKeys, handler) {
+  if (!Array.isArray(eventKeys) || typeof handler !== 'function') {
+    return () => {};
+  }
+  const ctx = getContext();
+  const ev = ctx?.eventTypes || ctx?.event_types || {};
+  const offs = [];
+  for (const key of eventKeys) {
+    if (!key) continue;
+    const evName = Object.hasOwn(ev, key) ? ev[key] : key;
+    if (evName) offs.push(on(evName, handler));
+  }
+  return () => {
+    for (const off of offs) off();
+  };
+}
+
 let nativeModulesPromise = null;
 let ttsModulePromise = null;
 
@@ -277,6 +297,7 @@ export function refreshSwipeUI(ctx = getContext(), mesId = undefined) {
 export const st = {
   getContext,
   on,
+  onMany,
   loadNativeModules,
   loadTtsModule,
   normalizeFileName,

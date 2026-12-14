@@ -116,35 +116,25 @@ export default {
     });
     currentCtx.refreshSettings();
 
-    const stCtx = ctx.st.getContext();
-    const ev = stCtx.eventTypes || {};
-
-    if (ev.WORLDINFO_SETTINGS_UPDATED) {
-      ctx.onCleanup(ctx.st.on(ev.WORLDINFO_SETTINGS_UPDATED, () => uiController?.syncWorldbookSummary()));
-    }
-    if (ev.WORLDINFO_UPDATED) {
-      ctx.onCleanup(ctx.st.on(ev.WORLDINFO_UPDATED, () => uiController?.syncWorldbookSummary()));
-    }
-    for (const evName of [
-      ev.CONNECTION_PROFILE_LOADED,
-      ev.CONNECTION_PROFILE_CREATED,
-      ev.CONNECTION_PROFILE_UPDATED,
-      ev.CONNECTION_PROFILE_DELETED,
-    ]) {
-      if (evName) {
-        ctx.onCleanup(ctx.st.on(evName, () => uiController?.syncConnectionProfiles()));
-      }
-    }
-    for (const evName of [
-      ev.CHAT_CHANGED,
-      ev.CHARACTER_EDITED,
-      ev.CHARACTER_DELETED,
-      ev.CHARACTER_RENAMED,
-    ]) {
-      if (evName) {
-        ctx.onCleanup(ctx.st.on(evName, () => uiController?.syncCharacters()));
-      }
-    }
+    ctx.onCleanup(
+      ctx.st.onMany(['WORLDINFO_SETTINGS_UPDATED', 'WORLDINFO_UPDATED'], () => uiController?.syncWorldbookSummary()),
+    );
+    ctx.onCleanup(
+      ctx.st.onMany(
+        [
+          'CONNECTION_PROFILE_LOADED',
+          'CONNECTION_PROFILE_CREATED',
+          'CONNECTION_PROFILE_UPDATED',
+          'CONNECTION_PROFILE_DELETED',
+        ],
+        () => uiController?.syncConnectionProfiles(),
+      ),
+    );
+    ctx.onCleanup(
+      ctx.st.onMany(['CHAT_CHANGED', 'CHARACTER_EDITED', 'CHARACTER_DELETED', 'CHARACTER_RENAMED'], () =>
+        uiController?.syncCharacters(),
+      ),
+    );
 
     $('#world_info')
       .off('change.wbm_sync')

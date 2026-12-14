@@ -1,6 +1,7 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
 import { findMessageByTaskId, findTaskPath } from '../../shared/swipe-branch.js';
+import { scrollChatToMessage } from '../../shared/utils.js';
 import {
   LOG,
   enqueueWrite,
@@ -13,14 +14,7 @@ import {
 import { applyTaskProgressToLiveChat, renderLiveTaskDom, writeTaskResultToMessage } from './render.js';
 
 function scrollMesIntoViewFallback(mesId) {
-  bus.emit('chat:explicit-scroll', { mesId });
-  const chatEl = document.getElementById('chat');
-  const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
-  if (!chatEl || !mesEl) return;
-  const chatRect = chatEl.getBoundingClientRect();
-  const mesRect = mesEl.getBoundingClientRect();
-  const nextScrollTop = chatEl.scrollTop + (mesRect.top - chatRect.top) - 16;
-  chatEl.scrollTop = Math.max(0, nextScrollTop);
+  scrollChatToMessage(mesId, { bus, offset: 16 });
 }
 
 /**

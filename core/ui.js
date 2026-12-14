@@ -1,16 +1,8 @@
 import { CSS_PREFIX, DISPLAY_NAME, VERSION } from './meta.js';
 import { registry } from './registry.js';
+import { escapeHtml } from '../shared/utils.js';
 import { mountShadowApp } from '../shared/vue-host.js';
 import StkSettingsPanel from '../shared/ui/StkSettingsPanel.vue';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 let panelHostHandle = null;
 

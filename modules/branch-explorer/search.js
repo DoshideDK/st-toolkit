@@ -3,14 +3,9 @@
  * 支持关键词分词 AND 匹配、正则匹配、大小写敏感、角色/分支范围过滤、思考过程检索与安全 HTML 高亮。
  */
 
-export function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+import { escapeHtml } from '../../shared/utils.js';
+
+export { escapeHtml };
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

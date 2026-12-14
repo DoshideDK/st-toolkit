@@ -703,35 +703,31 @@ export default {
     const ev = stCtx.eventTypes || {};
 
     // 监听 ST 聊天与消息生命周期事件，自动同步楼层 Swipe 状态
-    const stRefreshEvents = [
-      ev.CHAT_CHANGED,
-      ev.MORE_MESSAGES_LOADED,
-      ev.MESSAGE_EDITED,
-      ev.MESSAGE_UPDATED,
-      ev.MESSAGE_DELETED,
-      ev.MESSAGE_SENT,
-      ev.MESSAGE_RECEIVED,
-    ];
-    for (const evName of stRefreshEvents) {
-      if (evName) {
-        ctx.onCleanup(ctx.st.on(evName, () => scheduleRefreshAll(ctx)));
-      }
-    }
+    ctx.onCleanup(
+      ctx.st.onMany(
+        [
+          'CHAT_CHANGED',
+          'MORE_MESSAGES_LOADED',
+          'MESSAGE_EDITED',
+          'MESSAGE_UPDATED',
+          'MESSAGE_DELETED',
+          'MESSAGE_SENT',
+          'MESSAGE_RECEIVED',
+        ],
+        () => scheduleRefreshAll(ctx),
+      ),
+    );
 
     // 单条消息刚渲染完成时立即同步归位 < 1/n > 控件，避免等待下一帧造成左箭头闪跳
-    for (const renderedEv of [ev.CHARACTER_MESSAGE_RENDERED, ev.USER_MESSAGE_RENDERED]) {
-      if (renderedEv) {
-        ctx.onCleanup(
-          ctx.st.on(renderedEv, renderedMesId => {
-            const id = Number(renderedMesId);
-            if (Number.isInteger(id)) {
-              refreshMessageSwipeUI(ctx, id);
-            }
-            scheduleRefreshAll(ctx);
-          }),
-        );
-      }
-    }
+    ctx.onCleanup(
+      ctx.st.onMany(['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED'], renderedMesId => {
+        const id = Number(renderedMesId);
+        if (Number.isInteger(id)) {
+          refreshMessageSwipeUI(ctx, id);
+        }
+        scheduleRefreshAll(ctx);
+      }),
+    );
 
     // 单独监听 MESSAGE_SWIPED：先同步归位控件防止箭头抖动，再处理依赖分支恢复
     if (ev.MESSAGE_SWIPED) {

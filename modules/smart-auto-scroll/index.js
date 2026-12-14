@@ -12,6 +12,10 @@
  * 避免污染 settings.json 持久化配置，禁用模块时可完全无痕还原。
  */
 
+import { computeFocusScrollTop } from '../../shared/utils.js';
+
+export { computeFocusScrollTop };
+
 const CHAT_ALIGN_WINDOW_MS = 900;
 const CHAT_ALIGN_CHECKPOINTS_MS = [80, 180, 380, 650];
 
@@ -71,24 +75,6 @@ export function findLastAiMessageId(chat, chatEl) {
     }
   }
   return -1;
-}
-
-/**
- * 计算将目标楼层定位到视口顶部合适阅读位置的目标 scrollTop（与后台面板跳转保持一致）：
- * - 短消息（高度 < 75% 视口）：顶部留 min(60, 15% 视口) 间距，处于末尾时自然贴底；
- * - 长消息（高度 >= 75% 视口）：顶部对齐到视口顶部偏下 16px，从头看清整条回复。
- */
-export function computeFocusScrollTop(chatEl, mesEl, currentScrollTop) {
-  if (!chatEl || !mesEl) return null;
-  const chatRect = chatEl.getBoundingClientRect?.();
-  const mesRect = mesEl.getBoundingClientRect?.();
-  if (!chatRect || !mesRect) return null;
-
-  const vh = chatEl.clientHeight || chatRect.height || 0;
-  const desiredOffset = mesRect.height < vh * 0.75 ? Math.min(60, vh * 0.15) : 16;
-  const nextScrollTop = currentScrollTop + (mesRect.top - chatRect.top) - desiredOffset;
-  const maxScrollTop = Math.max(0, (chatEl.scrollHeight || 0) - vh);
-  return Math.min(maxScrollTop, Math.max(0, nextScrollTop));
 }
 
 export default {

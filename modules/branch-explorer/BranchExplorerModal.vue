@@ -38,6 +38,7 @@ import {
 } from '@lucide/vue';
 import { bus } from '../../core/bus.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
+import { scrollChatToMessage } from '../../shared/utils.js';
 import { PORTAL_TARGET_KEY } from '../../shared/vue-host.js';
 import StkDialog from '../../shared/ui/StkDialog.vue';
 import StkSwitch from '../../shared/ui/StkSwitch.vue';
@@ -536,15 +537,7 @@ async function copyText(str) {
 }
 
 function fallbackScrollToMessage(mesId) {
-  bus.emit('chat:explicit-scroll', { mesId });
-  const chatEl = document.getElementById('chat');
-  const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
-  if (!chatEl || !mesEl) return false;
-  const chatRect = chatEl.getBoundingClientRect();
-  const mesRect = mesEl.getBoundingClientRect();
-  const offset = mesRect.height < chatEl.clientHeight * 0.75 ? Math.min(60, chatEl.clientHeight * 0.15) : 16;
-  chatEl.scrollTop = Math.max(0, chatEl.scrollTop + (mesRect.top - chatRect.top) - offset);
-  return true;
+  return scrollChatToMessage(mesId, { bus });
 }
 
 async function jumpToEntry(entry) {

@@ -6,6 +6,8 @@ import { INTERCEPTOR_NAME, SETTINGS_KEY } from '../core/meta.js';
 import { registerGenerateInterceptor } from '../core/interceptor.js';
 import { getModuleSettings, saveSettings } from '../core/settings.js';
 import { registry } from '../core/registry.js';
+import { onMany } from '../core/st-bridge.js';
+import { computeFocusScrollTop, escapeHtml } from '../shared/utils.js';
 import {
   acquireKeepAlive,
   getActiveKeepAliveCount,
@@ -270,4 +272,62 @@ test('keep-alive 租约中心：并发多租约、重复 acquire 幂等与独立
     releaseKeepAlive('test:lease:a');
     releaseKeepAlive('test:lease:b');
   }
+});
+
+test('st.onMany 批量解析 eventTypes 订阅并支持一次性解绑', () => {
+  const prevST = globalThis.SillyTavern;
+  const listeners = new Map();
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      eventTypes: { CHAT_CHANGED: 'chat_changed', MESSAGE_SWIPED: 'msg_swiped' },
+      eventSource: {
+        on(name, fn) {
+          if (!listeners.has(name)) listeners.set(name, new Set());
+          listeners.get(name).add(fn);
+        },
+        removeListener(name, fn) {
+          listeners.get(name)?.delete(fn);
+        },
+      },
+    }),
+  };
+
+  try {
+    let hits = 0;
+    const off = onMany(['CHAT_CHANGED', 'MESSAGE_SWIPED', 'custom_event', ''], () => {
+      hits += 1;
+    });
+    assert.equal(listeners.get('chat_changed')?.size, 1);
+    assert.equal(listeners.get('msg_swiped')?.size, 1);
+    assert.equal(listeners.get('custom_event')?.size, 1);
+
+    for (const set of listeners.values()) {
+      for (const fn of set) fn();
+    }
+    assert.equal(hits, 3);
+
+    off();
+    assert.equal(listeners.get('chat_changed')?.size, 0);
+    assert.equal(listeners.get('msg_swiped')?.size, 0);
+    assert.equal(listeners.get('custom_event')?.size, 0);
+  } finally {
+    globalThis.SillyTavern = prevST;
+  }
+});
+
+test('shared/utils escapeHtml 与 computeFocusScrollTop 行为正确', () => {
+  assert.equal(escapeHtml('<div title="a&b">\'x\'</div>'), '&lt;div title=&quot;a&amp;b&quot;&gt;&#39;x&#39;&lt;/div&gt;');
+  const chatEl = {
+    clientHeight: 800,
+    scrollHeight: 3000,
+    getBoundingClientRect: () => ({ top: 100, height: 800 }),
+  };
+  const shortMes = { getBoundingClientRect: () => ({ top: 400, height: 200 }) };
+  const longMes = { getBoundingClientRect: () => ({ top: 400, height: 700 }) };
+  // 短消息预留 min(60, 800*0.15) = 60
+  assert.equal(computeFocusScrollTop(chatEl, shortMes, 500), 740);
+  // 长消息预留 16
+  assert.equal(computeFocusScrollTop(chatEl, longMes, 500), 784);
+  // 显式 offset 覆盖
+  assert.equal(computeFocusScrollTop(chatEl, shortMes, 500, { offset: 16 }), 784);
 });

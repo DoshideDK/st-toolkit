@@ -13,6 +13,7 @@ import {
   registerKeepAliveAudioHost,
   shouldSuppressKeepAliveNotify,
 } from '../../shared/keep-alive.js';
+import { isIOSDevice, isPageInBackground } from '../../shared/utils.js';
 import { createChimeWavUrl, createHiddenAudio, createSilenceWavUrl } from './audio.js';
 
 const LOG = '[iOS后台保活]';
@@ -21,17 +22,6 @@ const MAX_KEEP_ALIVE_MS = 10 * 60 * 1000;
 const STOP_GRACE_MS = 1500;
 const TRIGGER_SELECTOR =
   '#send_but, #option_regenerate, #option_continue, .swipe_right, .swipe_left, .mes_edit_done, .mes_narrate';
-
-function isIOSDevice() {
-  const ua = navigator.userAgent || '';
-  if (/iPhone|iPad|iPod/i.test(ua)) return true;
-  if (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) return true;
-  return false;
-}
-
-function isPageInBackground() {
-  return document.hidden === true || document.visibilityState === 'hidden';
-}
 
 function updateMediaSession(title) {
   try {

@@ -81,22 +81,20 @@ export default {
   enable(ctx) {
     uiController = createBranchExplorerUI(ctx);
 
-    const stCtx = ctx.st.getContext();
-    const ev = stCtx.eventTypes || {};
-    const refreshEvents = [
-      ev.CHAT_CHANGED,
-      ev.MESSAGE_SWIPED,
-      ev.MESSAGE_UPDATED,
-      ev.MESSAGE_DELETED,
-      ev.MESSAGE_SENT,
-      ev.MESSAGE_RECEIVED,
-      ev.MESSAGE_SWIPE_DELETED,
-    ];
-    for (const evName of refreshEvents) {
-      if (evName) {
-        ctx.onCleanup(ctx.st.on(evName, () => uiController?.refreshIfOpen()));
-      }
-    }
+    ctx.onCleanup(
+      ctx.st.onMany(
+        [
+          'CHAT_CHANGED',
+          'MESSAGE_SWIPED',
+          'MESSAGE_UPDATED',
+          'MESSAGE_DELETED',
+          'MESSAGE_SENT',
+          'MESSAGE_RECEIVED',
+          'MESSAGE_SWIPE_DELETED',
+        ],
+        () => uiController?.refreshIfOpen(),
+      ),
+    );
     ctx.onCleanup(ctx.bus.on('gs:branch:changed', () => uiController?.refreshIfOpen()));
 
     ctx.onCleanup(() => {

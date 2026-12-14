@@ -401,17 +401,12 @@ export default {
     if (ev.CHARACTER_MESSAGE_RENDERED) {
       ctx.onCleanup(ctx.st.on(ev.CHARACTER_MESSAGE_RENDERED, id => renderBadge(id)));
     }
-    for (const evName of [
-      ev.CHAT_CHANGED,
-      ev.MORE_MESSAGES_LOADED,
-      ev.MESSAGE_SWIPED,
-      ev.MESSAGE_UPDATED,
-      ev.MESSAGE_DELETED,
-    ]) {
-      if (evName) {
-        ctx.onCleanup(ctx.st.on(evName, () => setTimeout(renderAllBadges, 0)));
-      }
-    }
+    ctx.onCleanup(
+      ctx.st.onMany(
+        ['CHAT_CHANGED', 'MORE_MESSAGES_LOADED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED'],
+        () => setTimeout(renderAllBadges, 0),
+      ),
+    );
 
     renderAllBadges();
   },

@@ -292,17 +292,20 @@ export default {
       if (mutateTimer) clearTimeout(mutateTimer);
     });
 
-    for (const key of [
-      'MESSAGE_SENT',
-      'MESSAGE_RECEIVED',
-      'MESSAGE_UPDATED',
-      'MESSAGE_SWIPED',
-      'MORE_MESSAGES_LOADED',
-      'CHARACTER_MESSAGE_RENDERED',
-      'USER_MESSAGE_RENDERED',
-    ]) {
-      if (ev[key]) ctx.onCleanup(ctx.st.on(ev[key], onChatMutated));
-    }
+    ctx.onCleanup(
+      ctx.st.onMany(
+        [
+          'MESSAGE_SENT',
+          'MESSAGE_RECEIVED',
+          'MESSAGE_UPDATED',
+          'MESSAGE_SWIPED',
+          'MORE_MESSAGES_LOADED',
+          'CHARACTER_MESSAGE_RENDERED',
+          'USER_MESSAGE_RENDERED',
+        ],
+        onChatMutated,
+      ),
+    );
 
     // 删楼时若被删除的楼层上挂有幽灵摘要，自动顺延迁移到紧邻楼层并重绘，保证 UI 与注入一致
     if (ev.MESSAGE_DELETED) {

@@ -11,6 +11,7 @@
 
 import { bus } from '../../core/bus.js';
 import { CSS_PREFIX } from '../../core/meta.js';
+import { scrollChatToMessage } from '../../shared/utils.js';
 import {
   BRANCH_TAIL_KEY,
   PREFIX_GHOSTS_KEY,
@@ -346,30 +347,11 @@ function restoreMessageScrollAnchor(mesId, anchor, { stabilize = false } = {}) {
  * 将聊天视图滚动到指定楼层，并可选高亮提示。
  */
 export function scrollToMessage(mesId, { flash = false } = {}) {
-  bus.emit('chat:explicit-scroll', { mesId });
-  const apply = () => {
-    const chatEl = document.getElementById('chat');
-    const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
-    if (!chatEl || !mesEl) return false;
-
-    const chatRect = chatEl.getBoundingClientRect();
-    const mesRect = mesEl.getBoundingClientRect();
-    const desiredOffset = mesRect.height < chatEl.clientHeight * 0.75 ? Math.min(60, chatEl.clientHeight * 0.15) : 16;
-    const nextScrollTop = chatEl.scrollTop + (mesRect.top - chatRect.top) - desiredOffset;
-    chatEl.scrollTop = Math.max(0, nextScrollTop);
-
-    if (flash) {
-      mesEl.classList.remove(JUMP_FLASH_CLASS);
-      void mesEl.offsetWidth;
-      mesEl.classList.add(JUMP_FLASH_CLASS);
-      window.setTimeout(() => mesEl.classList.remove(JUMP_FLASH_CLASS), 1400);
-    }
-    return true;
-  };
-
-  const ok = apply();
-  window.requestAnimationFrame(() => apply());
-  return ok;
+  return scrollChatToMessage(mesId, {
+    bus,
+    flashClass: flash ? JUMP_FLASH_CLASS : '',
+    stabilize: true,
+  });
 }
 
 /**
