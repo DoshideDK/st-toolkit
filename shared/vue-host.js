@@ -56,13 +56,28 @@ if (typeof window !== 'undefined') {
   }
 }
 
-function attachShadowStyles(shadowRoot) {
-  const css = readInlinedCss();
+function attachShadowStyles(shadowRoot, overrideCss = null) {
+  const css = typeof overrideCss === 'string' ? overrideCss : readInlinedCss();
   if (!css) return;
-  const sheet = getSharedStyleSheet();
-  if (sheet && 'adoptedStyleSheets' in shadowRoot) {
-    shadowRoot.adoptedStyleSheets = [sheet];
-    return;
+  if (overrideCss === null) {
+    const sheet = getSharedStyleSheet();
+    if (sheet && 'adoptedStyleSheets' in shadowRoot) {
+      shadowRoot.adoptedStyleSheets = [sheet];
+      return;
+    }
+  } else if (
+    'adoptedStyleSheets' in shadowRoot &&
+    typeof CSSStyleSheet === 'function' &&
+    typeof CSSStyleSheet.prototype.replaceSync === 'function'
+  ) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      shadowRoot.adoptedStyleSheets = [sheet];
+      return;
+    } catch {
+      // 回退至同步 <style>
+    }
   }
   const style = document.createElement('style');
   style.textContent = css;
@@ -84,6 +99,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     id = '',
     target = document.body,
     injectCss = true,
+    cssText = null,
     isolateKeyboard = 'editable',
     hostVars = null,
   } = options;
@@ -102,7 +118,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
 
   // 在挂入文档与挂载 Vue 之前同步应用样式表，彻底杜绝首帧 FOUC
   if (injectCss) {
-    attachShadowStyles(shadowRoot);
+    attachShadowStyles(shadowRoot, cssText);
   }
 
   const appRoot = document.createElement('div');

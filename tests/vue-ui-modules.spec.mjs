@@ -1,8 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, inject, nextTick } from 'vue';
+import { defineComponent, h, inject, nextTick, onMounted } from 'vue';
 import { mountShadowApp, PORTAL_TARGET_KEY } from '../shared/vue-host.js';
 import BranchExplorerModal from '../modules/branch-explorer/BranchExplorerModal.vue';
+import { createBranchExplorerUI } from '../modules/branch-explorer/ui.js';
 import SnapshotManagerWindow from '../modules/snapshot-manager/SnapshotManagerWindow.vue';
+import { createSnapshotManagerUI } from '../modules/snapshot-manager/ui.js';
 
 function setupBrowserStubs() {
   globalThis.toastr = {
@@ -79,6 +83,33 @@ describe('shared/vue-host mountShadowApp', () => {
 
     handle.unmount();
     expect(document.getElementById('test_shadow_host')).toBeNull();
+  });
+
+  it('挂载 Vue 之前同步注入样式，零异步 <link> 避免首帧 FOUC', () => {
+    let styleReadyAtMount = false;
+    let hasAsyncLink = false;
+    const TestComp = defineComponent({
+      setup() {
+        onMounted(() => {
+          const root = document.getElementById('fouc_test_host')?.shadowRoot;
+          hasAsyncLink = Boolean(root?.querySelector('link[rel="stylesheet"]'));
+          const adopted = Array.isArray(root?.adoptedStyleSheets) && root.adoptedStyleSheets.length > 0;
+          const inlineStyle = Boolean(root?.querySelector('style')?.textContent?.includes('--stk-surface'));
+          styleReadyAtMount = adopted || inlineStyle;
+        });
+        return () => h('div', 'ok');
+      },
+    });
+
+    const handle = mountShadowApp(
+      TestComp,
+      {},
+      { id: 'fouc_test_host', injectCss: true, cssText: ':host{--stk-surface:#111}' },
+    );
+
+    expect(hasAsyncLink).toBe(false);
+    expect(styleReadyAtMount).toBe(true);
+    handle.unmount();
   });
 });
 
@@ -201,6 +232,124 @@ describe('BranchExplorerModal (Vue 3 + Reka UI + TanStack Virtual)', () => {
     handle.unmount();
     fakeHostSibling.remove();
   });
+
+  it('虚拟列表切换选中重渲染时不会反复触发 ResizeObserver.observe 死循环', async () => {
+    let observeCalls = 0;
+    const PrevRO = window.ResizeObserver;
+    window.ResizeObserver = class CountingResizeObserver {
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe() {
+        observeCalls += 1;
+      }
+      unobserve() {}
+      disconnect() {}
+    };
+    const origRect = Element.prototype.getBoundingClientRect;
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return this.classList?.contains('overflow-y-auto') ? 520 : 84;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get() {
+        return 420;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get() {
+        return this.classList?.contains('overflow-y-auto') ? 520 : 84;
+      },
+    });
+    Element.prototype.getBoundingClientRect = function () {
+      const h = this.classList?.contains('overflow-y-auto') ? 520 : 84;
+      return { width: 420, height: h, top: 0, left: 0, right: 420, bottom: h, x: 0, y: 0, toJSON() {} };
+    };
+
+    try {
+      const chat = Array.from({ length: 120 }, (_, i) => ({
+        is_user: i % 2 === 1,
+        name: i % 2 === 1 ? 'User' : 'AI',
+        mes: `测试楼层 ${i} 内容`,
+      }));
+      const ctx = {
+        settings: { includeReasoning: false },
+        saveSettings: vi.fn(),
+        getService: vi.fn(() => null),
+        st: {
+          getContext: () => ({
+            chat,
+            characterId: 0,
+            groupId: null,
+            characters: [{ name: 'Char', chat: 'c1', avatar: 'c1.png' }],
+          }),
+          getCurrentChatFileName: () => 'c1',
+        },
+      };
+
+      const handle = mountShadowApp(
+        BranchExplorerModal,
+        { ctx, open: true, openNonce: 1, focusSearchOnOpen: false, refreshNonce: 0, onClose: vi.fn() },
+        { injectCss: false, isolateKeyboard: 'always' },
+      );
+      await flushTicks(4);
+
+      const cards = Array.from(handle.shadowRoot.querySelectorAll('[data-entry-id]'));
+      expect(cards.length).toBeGreaterThan(2);
+      expect(cards.length).toBeLessThan(25);
+      const callsAfterOpen = observeCalls;
+
+      // 连续切换选中不同条目触发重渲染，已挂载行不应重复向 ResizeObserver 注册
+      cards[0].click();
+      await flushTicks(2);
+      cards[1].click();
+      await flushTicks(2);
+      cards[2].click();
+      await flushTicks(2);
+
+      expect(observeCalls).toBe(callsAfterOpen);
+      handle.unmount();
+    } finally {
+      window.ResizeObserver = PrevRO;
+      Element.prototype.getBoundingClientRect = origRect;
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight);
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight);
+    }
+  });
+
+  it('控制器 open/close/open/destroy 生命周期首拍即渲染且清理彻底', async () => {
+    const ctx = createMockCtx();
+    const ui = createBranchExplorerUI(ctx);
+
+    ui.open({ focusSearch: false });
+    await nextTick();
+    expect(ui.isOpen()).toBe(true);
+    const host = document.getElementById('stk_be_shadow_host');
+    expect(host).toBeTruthy();
+    expect(host.shadowRoot.textContent).toContain('分支搜索器');
+    expect(host.shadowRoot.textContent).toContain('主线 3 层');
+
+    ui.close();
+    await nextTick();
+    expect(ui.isOpen()).toBe(false);
+    expect(host.shadowRoot.textContent).not.toContain('主线 3 层');
+
+    ui.open({ focusSearch: false });
+    await nextTick();
+    expect(ui.isOpen()).toBe(true);
+    expect(host.shadowRoot.textContent).toContain('主线 3 层');
+
+    ui.destroy();
+    expect(document.getElementById('stk_be_shadow_host')).toBeNull();
+  });
 });
 
 describe('SnapshotManagerWindow (Vue 3 + Reka UI + SortableJS)', () => {
@@ -274,5 +423,74 @@ describe('SnapshotManagerWindow (Vue 3 + Reka UI + SortableJS)', () => {
 
     handle.unmount();
     delete globalThis.SillyTavern;
+  });
+
+  it('控制器注入暗金色板变量并支持 open/close/open/destroy 完整生命周期', async () => {
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characters: [{ name: 'Alice', avatar: 'alice.png' }],
+        characterId: 0,
+        groupId: null,
+        extensionSettings: {},
+      }),
+    };
+    const ctx = {
+      settings: {
+        activeTab: 'worldbooks',
+        worldbookPresets: [],
+        connectionSnapshots: [],
+        characterSnapshots: [],
+      },
+      saveSettings: vi.fn(),
+      st: { getContext: () => globalThis.SillyTavern.getContext() },
+    };
+
+    const ui = createSnapshotManagerUI(ctx);
+    ui.open();
+    await nextTick();
+
+    const host = document.getElementById('stk_wbm_shadow_host');
+    expect(host).toBeTruthy();
+    expect(host.style.getPropertyValue('--stk-accent')).toBe('#c9a25e');
+    expect(host.shadowRoot.textContent).toContain('快照管理器');
+
+    ui.close();
+    await nextTick();
+    expect(host.shadowRoot.textContent).not.toContain('快照管理器');
+
+    ui.open();
+    await nextTick();
+    expect(host.shadowRoot.textContent).toContain('快照管理器');
+
+    ui.destroy();
+    expect(document.getElementById('stk_wbm_shadow_host')).toBeNull();
+    delete globalThis.SillyTavern;
+  });
+});
+
+describe('UnoCSS presetWind3 CSS 变量透明度回归门禁', () => {
+  it('Vue 组件与 uno.config.mjs 不得对 CSS 变量主题色使用 /alpha 后缀', () => {
+    const repoRoot = process.cwd();
+    const filesToScan = [
+      path.join(repoRoot, 'uno.config.mjs'),
+      ...['shared/ui', 'modules/branch-explorer', 'modules/snapshot-manager'].flatMap(dir => {
+        const full = path.join(repoRoot, dir);
+        return fs
+          .readdirSync(full)
+          .filter(f => f.endsWith('.vue'))
+          .map(f => path.join(full, f));
+      }),
+    ];
+
+    const forbiddenRe = /\b(?:bg|border|text)-(?:accent|danger|surface|surface-subtle|border)\/\d+\b/;
+    const violations = [];
+    for (const file of filesToScan) {
+      const content = fs.readFileSync(file, 'utf8');
+      const match = content.match(forbiddenRe);
+      if (match) {
+        violations.push(`${path.relative(repoRoot, file)}: ${match[0]}`);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });
