@@ -5,8 +5,6 @@
 
 import { escapeHtml } from '../../shared/utils.js';
 
-export { escapeHtml };
-
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

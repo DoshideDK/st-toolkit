@@ -10,7 +10,6 @@ import { CSS_PREFIX } from '../../core/meta.js';
 const LOG = '[缓存用量记录]';
 const TARGET_PATH = '/api/backends/chat-completions/generate';
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
-const LEGACY_SETTINGS_KEY = 'cache_usage_log';
 
 const MODE_SEPARATE = 'separate_from_input';
 const MODE_INCLUDED = 'included_in_input';
@@ -295,18 +294,6 @@ function removeAllBadges() {
   $('#chat .mes .cul-badge').remove();
 }
 
-function migrateLegacySettingsIfNeeded(ctx) {
-  const legacy = ctx.st.getContext().extensionSettings?.[LEGACY_SETTINGS_KEY];
-  if (!legacy || typeof legacy !== 'object' || ctx.settings._migratedLegacy) return;
-  if (typeof legacy.showBadge === 'boolean') ctx.settings.showBadge = legacy.showBadge;
-  if (typeof legacy.cacheInputMode === 'string') ctx.settings.cacheInputMode = legacy.cacheInputMode;
-  if (Array.isArray(legacy.records) && legacy.records.length > 0 && ctx.settings.records.length === 0) {
-    ctx.settings.records = structuredClone(legacy.records);
-  }
-  ctx.settings._migratedLegacy = true;
-  ctx.saveSettings();
-}
-
 export default {
   id: 'cache-usage-log',
   name: '缓存用量记录',
@@ -374,7 +361,6 @@ export default {
   enable(ctx) {
     modCtx = ctx;
     isActive = true;
-    migrateLegacySettingsIfNeeded(ctx);
     ctx.loadStyle(STYLE_URL);
     installFetchHook();
 

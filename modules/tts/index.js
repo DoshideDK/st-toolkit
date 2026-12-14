@@ -5,6 +5,7 @@
  */
 
 import { SETTINGS_KEY } from '../../core/meta.js';
+import { isIOSDevice } from '../../shared/utils.js';
 import {
   acquireKeepAlive,
   acquireKeepAliveAudioElement,
@@ -15,7 +16,7 @@ import {
   DEFAULT_GATEWAY_SETTINGS,
   requestListening,
 } from './gateway-client.js';
-import { createGatewayPlayer, isIOSDevice } from './player.js';
+import { createGatewayPlayer } from './player.js';
 import { createTtsSettingsSchema } from './settings-ui.js';
 
 const CHAT_PRESET_METADATA_KEY = `${SETTINGS_KEY}_tts_preset_id`;

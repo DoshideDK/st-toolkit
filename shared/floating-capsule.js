@@ -142,15 +142,11 @@ function releaseSharedResources() {
  */
 export function createFloatingCapsule({
   id,
-  title = '',
-  version = '',
   tooltip = '查看面板',
   panelWidth = 292,
-  customPanel = false,
   getProfile = null,
   onOpen = null,
   renderPanel = null,
-  onPanelClick = null,
 }) {
   if (!id) {
     throw new Error('[floating-capsule] 必须提供唯一的 id');
@@ -161,16 +157,6 @@ export function createFloatingCapsule({
   let opened = false;
   let destroyed = false;
   let lastOpenAt = 0;
-  let heightAnimTimer = null;
-
-  function clearHeightAnimation() {
-    if (heightAnimTimer !== null) {
-      window.clearTimeout(heightAnimTimer);
-      heightAnimTimer = null;
-    }
-    panelEl.style.height = '';
-    panelEl.style.transition = '';
-  }
 
   const resolveProfile = () => {
     const custom = typeof getProfile === 'function' ? getProfile(isCapsuleMobileViewport()) : null;
@@ -207,55 +193,11 @@ export function createFloatingCapsule({
   const panelEl = document.createElement('section');
   panelEl.className = `${CSS_PREFIX}-cap-panel`;
   panelEl.dataset.capId = id;
-  let titleEl = null;
-  let actionsEl = null;
-  let bodyEl = null;
-
-  if (!customPanel) {
-    panelEl.innerHTML = `
-      <div class="${CSS_PREFIX}-cap-panel-head">
-        <span class="${CSS_PREFIX}-cap-panel-title-wrap">
-          <span class="${CSS_PREFIX}-cap-panel-title"></span>
-          <span class="${CSS_PREFIX}-cap-panel-ver"></span>
-        </span>
-        <span class="${CSS_PREFIX}-cap-panel-actions">
-          <span class="${CSS_PREFIX}-cap-panel-extra-actions"></span>
-          <button type="button" class="${CSS_PREFIX}-cap-panel-close" title="收起">
-            <i class="fa-solid fa-xmark"></i>
-          </button>
-        </span>
-      </div>
-      <div class="${CSS_PREFIX}-cap-panel-body"></div>
-    `;
-    titleEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-title`);
-    const verEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-ver`);
-    actionsEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-extra-actions`);
-    const closeBtn = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-close`);
-    bodyEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-body`);
-
-    titleEl.textContent = title;
-    if (version) {
-      verEl.textContent = `v${version}`;
-    } else {
-      verEl.style.display = 'none';
-    }
-    closeBtn.addEventListener('click', e => {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    });
-  }
   document.body.appendChild(panelEl);
 
   const stopBubble = e => e.stopPropagation();
   panelEl.addEventListener('mousedown', stopBubble);
   panelEl.addEventListener('touchstart', stopBubble, { passive: true });
-
-  if (typeof onPanelClick === 'function') {
-    panelEl.addEventListener('click', e => {
-      onPanelClick(e, { panelEl, bodyEl, actionsEl, close });
-    });
-  }
 
   function positionPanel() {
     if (!opened || destroyed) return;
@@ -318,26 +260,15 @@ export function createFloatingCapsule({
   function render() {
     if (destroyed) return;
     const profile = resolveProfile();
-    if (syncVisibility(profile)) {
-      clearHeightAnimation();
-      return;
-    }
+    if (syncVisibility(profile)) return;
 
     if (!opened) {
-      clearHeightAnimation();
       panelEl.classList.remove('is-open');
       return;
     }
 
-    const wasVisible = panelEl.classList.contains('is-open');
-    const prevHeight = wasVisible ? panelEl.getBoundingClientRect().height : 0;
-    const prevScrollTop = wasVisible && bodyEl ? bodyEl.scrollTop : 0;
-
     if (typeof renderPanel === 'function') {
       renderPanel({
-        titleEl,
-        actionsEl,
-        bodyEl,
         panelEl,
         close,
         isMobile: isCapsuleMobileViewport(),
@@ -346,36 +277,6 @@ export function createFloatingCapsule({
     }
     panelEl.classList.add('is-open');
     positionPanel();
-
-    if (wasVisible && bodyEl) {
-      bodyEl.scrollTop = prevScrollTop;
-    }
-
-    const reduceMotion =
-      typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (!customPanel && wasVisible && prevHeight > 0 && !reduceMotion) {
-      if (heightAnimTimer !== null) {
-        window.clearTimeout(heightAnimTimer);
-        heightAnimTimer = null;
-      }
-      panelEl.style.transition = 'none';
-      panelEl.style.height = '';
-      const nextHeight = panelEl.getBoundingClientRect().height;
-      if (nextHeight > 0 && Math.abs(nextHeight - prevHeight) >= 2) {
-        panelEl.style.height = `${prevHeight}px`;
-        void panelEl.offsetHeight;
-        panelEl.style.transition = 'height 180ms cubic-bezier(0.22, 1, 0.36, 1)';
-        panelEl.style.height = `${nextHeight}px`;
-        heightAnimTimer = window.setTimeout(() => {
-          heightAnimTimer = null;
-          if (destroyed) return;
-          panelEl.style.height = '';
-          panelEl.style.transition = '';
-        }, 200);
-      } else {
-        panelEl.style.transition = '';
-      }
-    }
   }
 
   function open() {
@@ -392,7 +293,6 @@ export function createFloatingCapsule({
   function close() {
     if (destroyed || !opened) return;
     opened = false;
-    clearHeightAnimation();
     panelEl.classList.remove('is-open');
   }
 
@@ -443,7 +343,6 @@ export function createFloatingCapsule({
 
   const onResize = () => {
     if (opened) {
-      clearHeightAnimation();
       positionPanel();
     }
   };
@@ -459,7 +358,6 @@ export function createFloatingCapsule({
     if (destroyed) return;
     destroyed = true;
     opened = false;
-    clearHeightAnimation();
     document.removeEventListener('click', onOutsideClick, false);
     window.removeEventListener('resize', onResize);
     mq.removeEventListener?.('change', onMediaChange);

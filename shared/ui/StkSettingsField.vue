@@ -392,7 +392,7 @@ function gridColsClass(field) {
             : 'flex flex-wrap items-center gap-2 pt-0.5'
         "
       >
-        <span v-if="field.inline && field.label" class="shrink-0 text-xs leading-[1.3] text-fg/88">
+        <span v-if="field.inline && field.label" class="shrink-0 text-xs leading-[1.3] text-fg opacity-88">
           {{ resolveMaybeFn(field.label, '') }}
         </span>
         <div class="flex flex-wrap items-center gap-1.5">

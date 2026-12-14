@@ -351,7 +351,7 @@ export function markRecentReadForChat(chatKey, { mesId = null } = {}) {
 }
 
 /**
- * 同步内部事件总线 + 兼容尚未迁移的旧版 message-queue 桥接事件与 body data 属性。
+ * 通过内部事件总线同步后台生成状态。
  */
 export function notifyState(chatKey) {
   const currentKey = st.computeCurrentChatKey();
@@ -359,12 +359,6 @@ export function notifyState(chatKey) {
   const chatActiveCount = getActiveTasksForChat(targetKey).length;
   const currentBusy = isLiveBranchBusy(currentKey);
   const totalActive = getActiveTasks().length;
-
-  if (currentBusy) {
-    document.body.dataset.bgGenerating = 'true';
-  } else {
-    delete document.body.dataset.bgGenerating;
-  }
 
   bus.emit('bg:state', {
     chatKey: targetKey,
@@ -374,29 +368,6 @@ export function notifyState(chatKey) {
     currentBusy,
     totalActive,
   });
-
-  // 兼容旧版酒馆助手脚本（如尚未迁移的 message-queue）
-  try {
-    window.dispatchEvent(
-      new CustomEvent('st-bg-gen-state', {
-        detail: {
-          chatKey: targetKey,
-          busy: chatActiveCount > 0,
-          currentChatKey: currentKey,
-          currentBusy,
-        },
-      }),
-    );
-  } catch (_) {
-    // 忽略
-  }
-}
-
-export function clearGlobalBridge() {
-  delete document.body.dataset.bgGenerating;
-  if (window.__stBgGen) {
-    delete window.__stBgGen;
-  }
 }
 
 /**

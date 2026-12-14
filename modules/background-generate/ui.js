@@ -258,10 +258,7 @@ export function mountUI() {
 
   capsuleInstance = createFloatingCapsule({
     id: 'background-generate',
-    title: '后台生成',
-    version: MOD_VERSION,
     tooltip: '查看后台生成任务',
-    customPanel: true,
     getProfile: isMobile => {
       const cfg = ensureCapsuleSettings(runtime.settings);
       return isMobile ? cfg.mobile : cfg.desktop;

@@ -8,8 +8,6 @@
  */
 import { createSnapshotManagerUI } from './ui.js';
 
-const LEGACY_LOCAL_KEY = 'wbm.settings.v1';
-
 let uiController = null;
 let currentCtx = null;
 
@@ -18,43 +16,6 @@ function formatSettingsSummary(settings) {
   const cpCount = Array.isArray(settings?.connectionSnapshots) ? settings.connectionSnapshots.length : 0;
   const chCount = Array.isArray(settings?.characterSnapshots) ? settings.characterSnapshots.length : 0;
   return `已保存：全局世界书 ${wbCount} 个 · 连接预设 ${cpCount} 个 · 角色快照 ${chCount} 个`;
-}
-
-/**
- * 首次启用时，若当前原生设置尚无任何预设，自动从旧版脚本的 localStorage 迁移一次。
- */
-function migrateLegacyLocalStorageIfNeeded(ctx) {
-  const s = ctx.settings;
-  if (s._migratedLegacyLocal) return;
-  const hasExisting =
-    (Array.isArray(s.worldbookPresets) && s.worldbookPresets.length > 0) ||
-    (Array.isArray(s.connectionSnapshots) && s.connectionSnapshots.length > 0);
-  if (hasExisting) {
-    s._migratedLegacyLocal = true;
-    ctx.saveSettings();
-    return;
-  }
-
-  try {
-    const raw = window.localStorage.getItem(LEGACY_LOCAL_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-    const wb = Array.isArray(parsed.worldbookPresets) ? parsed.worldbookPresets : [];
-    const cp = Array.isArray(parsed.connectionSnapshots) ? parsed.connectionSnapshots : [];
-    if (wb.length > 0 || cp.length > 0) {
-      s.worldbookPresets = structuredClone(wb);
-      s.connectionSnapshots = structuredClone(cp);
-      if (parsed.activeTab === 'connections' || parsed.activeTab === 'worldbooks') {
-        s.activeTab = parsed.activeTab;
-      }
-      s._migratedLegacyLocal = true;
-      ctx.saveSettings();
-      console.log(`[快照管理器] 已从旧版 localStorage 迁移 ${wb.length} 个世界书预设、${cp.length} 个连接预设`);
-    }
-  } catch (error) {
-    console.warn('[快照管理器] 迁移旧版 localStorage 失败', error);
-  }
 }
 
 export default {
@@ -109,7 +70,6 @@ export default {
 
   enable(ctx) {
     currentCtx = ctx;
-    migrateLegacyLocalStorageIfNeeded(ctx);
 
     uiController = createSnapshotManagerUI(ctx, {
       onDataChanged: () => currentCtx?.refreshSettings(),

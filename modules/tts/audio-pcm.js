@@ -5,10 +5,6 @@
  * - AudioWorklet PCM 连续流式处理器（音频线程欠载与流尾 4ms 平滑归零，消除句尾弹响）
  */
 
-import { isIOSDevice, isPageInBackground } from '../../shared/utils.js';
-
-export { isIOSDevice, isPageInBackground };
-
 export const DEFAULT_SAMPLE_RATE = 24000;
 export const DEFAULT_NUM_CHANNELS = 1;
 export const DEFAULT_BITS_PER_SAMPLE = 16;

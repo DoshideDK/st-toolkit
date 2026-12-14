@@ -4,12 +4,11 @@
  * - 复用共享音频上下文与 `<audio>` 通道，兼容 iOS 后台保活借用
  */
 
+import { isIOSDevice, isPageInBackground } from '../../shared/utils.js';
 import {
   DEFAULT_SAMPLE_RATE,
   int16BytesToFloat32,
-  isIOSDevice,
   isMpegContentType,
-  isPageInBackground,
   isPcmStreamContentType,
   normalizePlayableBlob,
   parseWavHeader,
@@ -19,7 +18,7 @@ import {
 } from './audio-pcm.js';
 import { playBlobAudio, playProgressiveMp3, playProgressivePcm } from './stream-engine.js';
 
-export { isIOSDevice, parseWavHeader, int16BytesToFloat32, patchWavHeader, supportsMseAudioMpeg };
+export { parseWavHeader, int16BytesToFloat32, patchWavHeader, supportsMseAudioMpeg };
 
 function defaultCreateAudioContext(sampleRate) {
   if (typeof window === 'undefined') return null;

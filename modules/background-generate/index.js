@@ -12,7 +12,6 @@ import {
   CAPSULE_EXTRA_DEFAULTS,
   DEFAULT_MAX_RECENT_TASKS,
   LOG,
-  clearGlobalBridge,
   ensureCapsuleSettings,
   getActiveTasks,
   getActiveLiveBranchTask,
@@ -190,16 +189,6 @@ export default {
       runtime.settings = null;
     });
     loadStyle(STYLE_URL);
-
-    // 兼容尚未迁移的旧版酒馆助手脚本（如 message-queue）
-    window.__stBgGen = {
-      isChatBusy: service.isChatBusy,
-      getActiveCount: service.getActiveCount,
-      stopCurrentChat: service.stopCurrentChat,
-      stopAll: service.stopAll,
-      trySendFromTextarea: service.trySendFromTextarea,
-    };
-    onCleanup(() => clearGlobalBridge());
 
     onCleanup(mountUI());
     onCleanup(installInterceptors());

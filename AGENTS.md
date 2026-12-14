@@ -59,7 +59,7 @@
 4. **跨模块解耦**：
    - 模块间**禁止**直接 `import` 彼此内部源码，统一通过 `ctx.bus`（事件）和 `ctx.getService(targetId)`（能力调用，目标未启用时返回 `null`，调用方自行降级）协作。
    - 需要后台保活或完成提醒的模块，统一通过 `shared/keep-alive.js`（`acquireKeepAlive` / `releaseKeepAlive`）声明活动租约，禁止在保活消费端硬编码业务模块事件。
-   - 需要双端悬浮胶囊与浮层面板的模块，复用 `shared/floating-capsule.js`（`createFloatingCapsule` / `capsuleSettingsSchema`），展开面板推荐启用 `customPanel: true` 挂载 Shadow DOM Vue 3 组件。
+   - 需要双端悬浮胶囊与浮层面板的模块，复用 `shared/floating-capsule.js`（`createFloatingCapsule` / `capsuleSettingsSchema`），在 `renderPanel({ panelEl, close })` 中挂载 Shadow DOM Vue 3 组件。
 5. **SillyTavern 接口隔离**：
    - 优先使用 `ctx.st.getContext()`、`ctx.st.on()` 与 `ctx.st.onMany()`；需要导入 ST 内部模块时统一收口到 `core/st-bridge.js`（用 `new URL('./...', window.location.href).href` 解析，且所有运行期动态 `import(url)` 必须带 `/* @vite-ignore */` 注释避免 Vite 误解析）。
    - 动态干预 ST 原生行为（如自动滚动、快捷键、触摸滑动）时，优先走捕获阶段事件拦截或单节点属性包装（且卸载时无痕还原），**禁止**通过临时改写 `power_user` 字段来间接控制行为，以免触发 `saveSettingsDebounced()` 污染用户的 `settings.json`。

@@ -11,7 +11,6 @@ import { LOG_PREFIX } from '../../core/meta.js';
 import { registerGenerateInterceptor } from '../../core/interceptor.js';
 import { countHistoryTokens, countUserTurns, createCompressionRunner } from './compress.js';
 import {
-  GHOST_EXT_KEY,
   bindGhostCardHandlers,
   injectGhostSummariesIntoChat,
   migrateDeletedGhostAnchors,
@@ -62,37 +61,10 @@ let runner = null;
 let settingsUi = null;
 
 /**
- * 归一化嵌套对象，并在首次启用时自动从旧版独立扩展 extensionSettings.compress_cache 迁移一次配置。
+ * 归一化嵌套配置对象，补齐缺失子字段。
  */
-function ensureAndMigrateSettings(modCtx) {
+function ensureSettings(modCtx) {
   const s = modCtx.settings;
-  const stCtx = modCtx.st.getContext();
-  const legacy = stCtx?.extensionSettings?.[GHOST_EXT_KEY];
-
-  if (!s._migratedLegacyCompress && legacy && typeof legacy === 'object') {
-    let migrated = false;
-    for (const k of Object.keys(DEFAULT_SETTINGS)) {
-      if (k === 'enabled') continue;
-      if (!Object.hasOwn(legacy, k)) continue;
-      if (k === 'connCompress' || k === 'autoRule') {
-        if (legacy[k] && typeof legacy[k] === 'object') {
-          s[k] = { ...structuredClone(DEFAULT_SETTINGS[k]), ...structuredClone(legacy[k]) };
-          delete s[k].proxyUrl;
-          delete s[k].proxyPassword;
-          migrated = true;
-        }
-      } else {
-        s[k] = structuredClone(legacy[k]);
-        migrated = true;
-      }
-    }
-    s._migratedLegacyCompress = true;
-    modCtx.saveSettings();
-    if (migrated) {
-      console.log(LOG, '已自动从旧版 compress_cache 迁移配置');
-    }
-  }
-
   for (const key of ['connCompress', 'autoRule']) {
     if (!s[key] || typeof s[key] !== 'object') {
       s[key] = structuredClone(DEFAULT_SETTINGS[key]);
@@ -216,7 +188,7 @@ export default {
   ],
 
   settingsSchema(ctx) {
-    ensureAndMigrateSettings(ctx);
+    ensureSettings(ctx);
     settingsUi = createSettingsSchema(ctx, {
       onRunCompress: count => {
         if (!runner) {
@@ -231,7 +203,7 @@ export default {
 
   enable(ctx) {
     activeCtx = ctx;
-    ensureAndMigrateSettings(ctx);
+    ensureSettings(ctx);
     ctx.loadStyle(STYLE_URL);
 
     runner = createCompressionRunner(ctx, {
@@ -258,20 +230,12 @@ export default {
     // 3. 注册 /compress 斜杠命令
     ctx.onCleanup(registerSlashCommand(ctx));
 
-    // 5. 兼容外部刷新钩子 + 内部 bus 事件（供 swipe-branch 等联动刷新）
+    // 4. 订阅内部 bus 事件，联动刷新幽灵摘要与计数
     const refreshHook = () => {
       if (!activeCtx) return;
       renderAllGhostSummaries(activeCtx.st.getContext());
       settingsUi?.refreshCounterDisplay();
     };
-    const prevHook = globalThis.__ccRefreshGhostSummaries;
-    globalThis.__ccRefreshGhostSummaries = refreshHook;
-    ctx.onCleanup(() => {
-      if (globalThis.__ccRefreshGhostSummaries === refreshHook) {
-        if (prevHook) globalThis.__ccRefreshGhostSummaries = prevHook;
-        else delete globalThis.__ccRefreshGhostSummaries;
-      }
-    });
     ctx.onCleanup(ctx.bus.on('compress:ghosts:changed', refreshHook));
 
     // 6. 订阅 ST 生命周期事件与后台生成完成事件

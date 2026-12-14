@@ -71,14 +71,9 @@ test('collectPrefixGhosts / savePrefixGhostsSnapshot / restorePrefixGhosts：恢
   assert.deepEqual(oldInfo[PREFIX_GHOSTS_KEY], { '0': 'g0', '2': 'g2' });
 
   let busEvents = 0;
-  let globalRefreshes = 0;
   const off = bus.on('compress:ghosts:changed', () => {
     busEvents++;
   });
-  const prevRefresh = globalThis.__ccRefreshGhostSummaries;
-  globalThis.__ccRefreshGhostSummaries = () => {
-    globalRefreshes++;
-  };
 
   try {
     // 切换到目标分支：0 层清除，1 层新增 g1，2 层清除但保留非 ghost 字段 keep
@@ -94,7 +89,6 @@ test('collectPrefixGhosts / savePrefixGhostsSnapshot / restorePrefixGhosts：恢
     assert.deepEqual(chat[2].extra.compress_cache, { keep: 1 });
     assert.equal(chat[2].swipe_info[0].extra.compress_cache, undefined);
     assert.equal(busEvents, 1);
-    assert.equal(globalRefreshes, 1);
 
     // 切到无 PREFIX_GHOSTS_KEY 的目标分支且当前有幽灵时（hadCurrentGhosts=true），按缺省语义清空
     const cleared = restorePrefixGhosts(chat, 2, {}, true);
@@ -107,7 +101,6 @@ test('collectPrefixGhosts / savePrefixGhostsSnapshot / restorePrefixGhosts：恢
     assert.equal(busEvents, 2);
   } finally {
     off();
-    globalThis.__ccRefreshGhostSummaries = prevRefresh;
   }
 });
 

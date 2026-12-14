@@ -528,13 +528,21 @@ describe('Vue + Shadow DOM 静态回归门禁', () => {
     return out;
   };
 
-  it('Vue 组件与 uno.config.mjs 不得对 CSS 变量主题色使用 /alpha 后缀', () => {
+  it('Vue 组件与 uno.config.mjs 不得对 CSS 变量主题色使用 /alpha 后缀', async () => {
+    const { default: unoConfig } = await import('../uno.config.mjs');
+    const cssVarColors = Object.entries(unoConfig?.theme?.colors || {})
+      .filter(([, val]) => typeof val === 'string' && val.includes('var(--'))
+      .map(([name]) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    expect(cssVarColors.length).toBeGreaterThan(0);
+
     const filesToScan = [path.join(repoRoot, 'uno.config.mjs'), ...collectVueFiles()];
-    const forbiddenRe = /\b(?:bg|border|text)-(?:accent|danger|surface|surface-subtle|border)\/\d+\b/;
+    const forbiddenRe = new RegExp(`\\b(?:bg|border|text)-(?:${cssVarColors.join('|')})\\/\\d+\\b`, 'g');
     const violations = [];
     for (const file of filesToScan) {
-      const match = fs.readFileSync(file, 'utf8').match(forbiddenRe);
-      if (match) violations.push(`${path.relative(repoRoot, file)}: ${match[0]}`);
+      const matches = fs.readFileSync(file, 'utf8').match(forbiddenRe);
+      if (matches) {
+        for (const m of matches) violations.push(`${path.relative(repoRoot, file)}: ${m}`);
+      }
     }
     expect(violations).toEqual([]);
   });

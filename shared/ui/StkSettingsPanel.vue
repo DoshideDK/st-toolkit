@@ -98,20 +98,6 @@ function handleFieldChange(modId) {
   props.registry.syncEntries?.(modId);
 }
 
-// 兼容尚未迁移的自定义 renderSettings 回调
-const vLegacyMount = {
-  mounted(el, binding) {
-    const mod = binding.value;
-    if (!mod || typeof mod.def?.renderSettings !== 'function') return;
-    const ctx = props.registry.getReadonlyContext(mod.id);
-    try {
-      mod.def.renderSettings(el, ctx);
-    } catch (err) {
-      console.error(`[UI] 渲染模块 "${mod.id}" 设置失败:`, err);
-    }
-  },
-};
-
 let offRefresh = null;
 let offEnabled = null;
 let offDisabled = null;
@@ -194,7 +180,7 @@ onBeforeUnmount(() => {
             v-if="mod.hasSettingsUI && expandedMap[mod.id]"
             class="border-t border-border-soft bg-black/14 px-3 pt-2.5 pb-3"
           >
-            <div v-if="mod.def.settingsSchema" class="flex flex-col gap-2.5">
+            <div class="flex flex-col gap-2.5">
               <StkSettingsField
                 v-for="(field, idx) in getSchemaState(mod).items"
                 :key="field.id || field.key || `${field.type}_${idx}`"
@@ -204,7 +190,6 @@ onBeforeUnmount(() => {
                 @change="handleFieldChange(mod.id)"
               />
             </div>
-            <div v-else-if="typeof mod.def.renderSettings === 'function'" v-legacy-mount="mod" />
           </div>
         </div>
       </div>

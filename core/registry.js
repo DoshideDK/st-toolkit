@@ -17,7 +17,6 @@ import { mountModuleEntries } from '../shared/entry-slots.js';
  *   entries?: Array<{ slot | slots, label, icon?, title?, after?, when?, onClick }>,
  *   shortcuts?: Array<{ combo, when?, onTrigger }>,
  *   settingsSchema?: Array | ((ctx) => Array | { items, onExpand?, cleanup? }),
- *   renderSettings?: (container: HTMLElement, ctx) => void,
  *   enable?: (ctx) => void,
  *   disable?: (ctx) => void,
  * }
@@ -183,7 +182,7 @@ class ModuleRegistry {
       description: entry.def.description || '',
       enabled: Boolean(entry.settings.enabled),
       active: entry.active,
-      hasSettingsUI: Boolean(entry.def.settingsSchema) || typeof entry.def.renderSettings === 'function',
+      hasSettingsUI: Boolean(entry.def.settingsSchema),
       def: entry.def,
       settings: entry.settings,
     }));

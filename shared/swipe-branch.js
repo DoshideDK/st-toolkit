@@ -145,13 +145,6 @@ export function restorePrefixGhosts(chat, mesId, targetInfo, hadCurrentGhosts = 
 
   if (changed) {
     bus.emit('compress:ghosts:changed');
-    if (typeof globalThis.__ccRefreshGhostSummaries === 'function') {
-      try {
-        globalThis.__ccRefreshGhostSummaries();
-      } catch (_) {
-        // 忽略外部扩展刷新异常
-      }
-    }
   }
   return changed;
 }

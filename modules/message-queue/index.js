@@ -143,7 +143,6 @@ function isSendButtonReady() {
   if (
     document.body.dataset.generating === 'true' ||
     document.body.dataset.swiping === 'true' ||
-    document.body.dataset.bgGenerating === 'true' ||
     bgService?.isChatBusy?.()
   ) {
     return false;
