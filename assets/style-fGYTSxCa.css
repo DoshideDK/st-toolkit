@@ -1,0 +1,46 @@
+/* 高优先级覆盖 #rightSendForm > div:not(.mes_stop) 的 display: flex，平时彻底隐藏 */
+#rightSendForm > #mq_enqueue_btn {
+  display: none;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: var(--bottomFormBlockSize);
+  height: var(--bottomFormBlockSize);
+  margin: 0;
+  border: none;
+  cursor: pointer;
+  opacity: 0.75;
+  color: var(--SmartThemeBodyColor, #eee);
+  order: 1;
+}
+
+#rightSendForm > #mq_enqueue_btn:hover {
+  opacity: 1;
+  filter: brightness(1.2);
+}
+
+body[data-generating="true"] #rightSendForm > #mq_enqueue_btn,
+body[data-bg-generating="true"] #rightSendForm > #mq_enqueue_btn {
+  display: flex;
+}
+
+#mq_enqueue_btn .mq-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--SmartThemeQuoteColor, #4a90e2);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+
+#mq_enqueue_btn .mq-badge:empty {
+  display: none;
+}

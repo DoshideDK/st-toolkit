@@ -1,0 +1,33 @@
+/* 当前聊天有后台任务时，隐藏原生发送按钮并显示本模块的独立停止按钮（不碰原生 data-generating） */
+body[data-bg-generating="true"] #send_but {
+  display: none !important;
+}
+
+#rightSendForm > #bg_stop_btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--bottomFormBlockSize);
+  height: var(--bottomFormBlockSize);
+  margin: 0;
+  padding-right: 2px;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0.7;
+  transition: opacity var(--animation-duration-2x);
+  order: 2;
+}
+
+#rightSendForm > #bg_stop_btn:hover {
+  opacity: 1;
+  filter: brightness(1.2);
+}
+
+body[data-bg-generating="true"] #rightSendForm > #bg_stop_btn {
+  display: flex;
+}
+
+body[data-generating="true"] #rightSendForm > #bg_stop_btn {
+  display: none !important;
+}

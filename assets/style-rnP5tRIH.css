@@ -1,33 +1,3 @@
-/* ==================== 设置面板局部微调 ==================== */
-
-.stk-cc-num-sm {
-  width: 44px;
-}
-
-.stk-cc-num-lg {
-  width: 68px;
-}
-
-.stk-cc-run-count {
-  width: 96px;
-  height: 28px;
-  line-height: 26px;
-}
-
-.stk-cc-conn-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 75%, transparent);
-  background: rgba(0, 0, 0, 0.16);
-}
-
-.stk-cc-conn-box[hidden] {
-  display: none !important;
-}
-
 /* ==================== 幽灵摘要卡片（独立位于两层楼之间，不占楼层） ==================== */
 
 .stk-ghost-card {
