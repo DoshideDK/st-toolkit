@@ -398,3 +398,67 @@ export function clearGlobalBridge() {
     delete window.__stBgGen;
   }
 }
+
+/**
+ * 过滤掉已进入「进行中」的正在派发队首项，避免任务交接窗口内同一条消息同时出现在
+ * 「待发队列」和「进行中」导致面板重复展开/收缩。
+ */
+export function reconcileQueueWithActive(queueSnap, activeTasks) {
+  const slots = Array.isArray(queueSnap?.slots) ? queueSnap.slots : [];
+  const activeList = Array.isArray(activeTasks) ? activeTasks : [];
+  const reconciledSlots = [];
+  let totalCount = 0;
+  let activeCount = 0;
+  let pausedCount = 0;
+  let hasPendingHandoff = false;
+
+  for (const slot of slots) {
+    let items = Array.isArray(slot.items) ? slot.items : [];
+    if (slot.dispatching && items.length > 0) {
+      const head = items[0];
+      const headText = String(head?.text ?? '');
+      const alreadyInActive = activeList.some(
+        t =>
+          t.chatKey === slot.chatKey &&
+          t.mode === 'send' &&
+          (t.status === 'preparing' || t.status === 'streaming') &&
+          String(t.userText ?? '') === headText,
+      );
+      if (alreadyInActive) {
+        items = items.slice(1);
+      } else {
+        hasPendingHandoff = true;
+      }
+    }
+    if (items.length === 0) continue;
+    totalCount += items.length;
+    if (slot.paused) {
+      pausedCount += items.length;
+    } else {
+      activeCount += items.length;
+    }
+    reconciledSlots.push({ ...slot, items });
+  }
+
+  return {
+    queueSnap: { totalCount, activeCount, pausedCount, slots: reconciledSlots },
+    hasPendingHandoff,
+  };
+}
+
+/**
+ * 计算悬浮胶囊展示文案与状态。
+ */
+export function formatCapsuleBadge({ activeCount = 0, currentPos = 0, queueCount = 0, unreadCount = 0 } = {}) {
+  if (activeCount > 0) {
+    const label = queueCount > 0 ? `后台 ${currentPos}/${activeCount}/${queueCount}` : `后台 ${currentPos}/${activeCount}`;
+    return { label, state: 'active' };
+  }
+  if (queueCount > 0) {
+    return { label: `后台 0/0/${queueCount}`, state: 'active' };
+  }
+  if (unreadCount > 0) {
+    return { label: `后台 · ${unreadCount}完成`, state: 'unread' };
+  }
+  return { label: '后台', state: 'idle' };
+}

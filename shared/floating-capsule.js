@@ -146,6 +146,7 @@ export function createFloatingCapsule({
   version = '',
   tooltip = '查看面板',
   panelWidth = 292,
+  customPanel = false,
   getProfile = null,
   onOpen = null,
   renderPanel = null,
@@ -206,45 +207,49 @@ export function createFloatingCapsule({
   const panelEl = document.createElement('section');
   panelEl.className = `${CSS_PREFIX}-cap-panel`;
   panelEl.dataset.capId = id;
-  panelEl.innerHTML = `
-    <div class="${CSS_PREFIX}-cap-panel-head">
-      <span class="${CSS_PREFIX}-cap-panel-title-wrap">
-        <span class="${CSS_PREFIX}-cap-panel-title"></span>
-        <span class="${CSS_PREFIX}-cap-panel-ver"></span>
-      </span>
-      <span class="${CSS_PREFIX}-cap-panel-actions">
-        <span class="${CSS_PREFIX}-cap-panel-extra-actions"></span>
-        <button type="button" class="${CSS_PREFIX}-cap-panel-close" title="收起">
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-      </span>
-    </div>
-    <div class="${CSS_PREFIX}-cap-panel-body"></div>
-  `;
-  document.body.appendChild(panelEl);
+  let titleEl = null;
+  let actionsEl = null;
+  let bodyEl = null;
 
-  const titleEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-title`);
-  const verEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-ver`);
-  const actionsEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-extra-actions`);
-  const closeBtn = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-close`);
-  const bodyEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-body`);
+  if (!customPanel) {
+    panelEl.innerHTML = `
+      <div class="${CSS_PREFIX}-cap-panel-head">
+        <span class="${CSS_PREFIX}-cap-panel-title-wrap">
+          <span class="${CSS_PREFIX}-cap-panel-title"></span>
+          <span class="${CSS_PREFIX}-cap-panel-ver"></span>
+        </span>
+        <span class="${CSS_PREFIX}-cap-panel-actions">
+          <span class="${CSS_PREFIX}-cap-panel-extra-actions"></span>
+          <button type="button" class="${CSS_PREFIX}-cap-panel-close" title="收起">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </span>
+      </div>
+      <div class="${CSS_PREFIX}-cap-panel-body"></div>
+    `;
+    titleEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-title`);
+    const verEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-ver`);
+    actionsEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-extra-actions`);
+    const closeBtn = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-close`);
+    bodyEl = panelEl.querySelector(`.${CSS_PREFIX}-cap-panel-body`);
 
-  titleEl.textContent = title;
-  if (version) {
-    verEl.textContent = `v${version}`;
-  } else {
-    verEl.style.display = 'none';
+    titleEl.textContent = title;
+    if (version) {
+      verEl.textContent = `v${version}`;
+    } else {
+      verEl.style.display = 'none';
+    }
+    closeBtn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    });
   }
+  document.body.appendChild(panelEl);
 
   const stopBubble = e => e.stopPropagation();
   panelEl.addEventListener('mousedown', stopBubble);
   panelEl.addEventListener('touchstart', stopBubble, { passive: true });
-
-  closeBtn.addEventListener('click', e => {
-    e.preventDefault();
-    e.stopPropagation();
-    close();
-  });
 
   if (typeof onPanelClick === 'function') {
     panelEl.addEventListener('click', e => {
@@ -326,7 +331,7 @@ export function createFloatingCapsule({
 
     const wasVisible = panelEl.classList.contains('is-open');
     const prevHeight = wasVisible ? panelEl.getBoundingClientRect().height : 0;
-    const prevScrollTop = wasVisible ? bodyEl.scrollTop : 0;
+    const prevScrollTop = wasVisible && bodyEl ? bodyEl.scrollTop : 0;
 
     if (typeof renderPanel === 'function') {
       renderPanel({
@@ -334,6 +339,7 @@ export function createFloatingCapsule({
         actionsEl,
         bodyEl,
         panelEl,
+        close,
         isMobile: isCapsuleMobileViewport(),
         profile,
       });
@@ -341,13 +347,13 @@ export function createFloatingCapsule({
     panelEl.classList.add('is-open');
     positionPanel();
 
-    if (wasVisible) {
+    if (wasVisible && bodyEl) {
       bodyEl.scrollTop = prevScrollTop;
     }
 
     const reduceMotion =
       typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (wasVisible && prevHeight > 0 && !reduceMotion) {
+    if (!customPanel && wasVisible && prevHeight > 0 && !reduceMotion) {
       if (heightAnimTimer !== null) {
         window.clearTimeout(heightAnimTimer);
         heightAnimTimer = null;

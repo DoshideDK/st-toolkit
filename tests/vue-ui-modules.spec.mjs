@@ -10,6 +10,8 @@ import { createSnapshotManagerUI } from '../modules/snapshot-manager/ui.js';
 import StkSelect from '../shared/ui/StkSelect.vue';
 import StkSettingsPanel from '../shared/ui/StkSettingsPanel.vue';
 import { mountModuleEntries } from '../shared/entry-slots.js';
+import BackgroundPanel from '../modules/background-generate/BackgroundPanel.vue';
+import QueueBar from '../modules/message-queue/QueueBar.vue';
 
 function setupBrowserStubs() {
   globalThis.toastr = {
@@ -786,5 +788,103 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(document.getElementById('t_wand')).toBeNull();
     expect(document.getElementById('t_qr')).toBeNull();
     expect(document.querySelector('#send_form #qr--bar')).toBeNull();
+  });
+
+  it('BackgroundPanel 渲染队列/进行中/历史分区、展开收起并回调中止与跳转', async () => {
+    const onStopAll = vi.fn();
+    const onStopTask = vi.fn();
+    const onJumpActive = vi.fn();
+    const onTogglePauseQueue = vi.fn();
+    const onClearRecent = vi.fn();
+
+    const handle = mountShadowApp(
+      BackgroundPanel,
+      {
+        version: '0.1.0',
+        activeItems: [{ id: 't1', chName: 'Alice', fileName: 'c1', sub: '当前 · #3楼 · 发送 · 120字 · 4s' }],
+        queueItems: [
+          { slotKey: 's1', itemId: 1, title: 'Bob #1', sub: '排队中 · 下一条', paused: false, showPause: true },
+        ],
+        queuePausedCount: 0,
+        recentItems: [{ id: 'r1', chName: 'Alice', fileName: 'c1', sub: '完成 · 20s前', status: 'done', unread: true }],
+        unreadCount: 1,
+        activeLimit: 5,
+        recentLimit: 5,
+        onStopAll,
+        onStopTask,
+        onJumpActive,
+        onTogglePauseQueue,
+        onClearRecent,
+      },
+      { injectCss: false, displayContents: true },
+    );
+
+    await flushTicks(2);
+    const text = handle.shadowRoot.textContent || '';
+    expect(text).toContain('后台生成 · 1进行中 · 1队列');
+    expect(text).toContain('待发队列 1');
+    expect(text).toContain('进行中 1');
+    expect(text).toContain('历史记录 1 · 1未读');
+
+    Array.from(handle.shadowRoot.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('全部中止'))
+      .click();
+    expect(onStopAll).toHaveBeenCalledTimes(1);
+
+    handle.shadowRoot.querySelector('button[title="中止该任务"]').click();
+    expect(onStopTask).toHaveBeenCalledWith('t1');
+
+    handle.shadowRoot.querySelector('button[title="暂停该队列"]').click();
+    expect(onTogglePauseQueue).toHaveBeenCalledWith('s1');
+
+    Array.from(handle.shadowRoot.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('清空记录'))
+      .click();
+    expect(onClearRecent).toHaveBeenCalledTimes(1);
+
+    handle.unmount();
+  });
+
+  it('QueueBar 渲染待发队列条目、状态文案并派发排序/编辑/清空动作', async () => {
+    const onAction = vi.fn();
+    const handle = mountShadowApp(
+      QueueBar,
+      {
+        items: [
+          { id: 10, text: '第一条待发消息' },
+          { id: 20, text: '第二条待发消息' },
+        ],
+        paused: false,
+        hasActiveDispatch: false,
+        sendButtonReady: false,
+        onAction,
+      },
+      { injectCss: false },
+    );
+
+    await flushTicks(2);
+    expect(handle.shadowRoot.textContent).toContain('待发队列 2');
+    expect(handle.shadowRoot.textContent).toContain('等待回复结束…');
+    expect(handle.shadowRoot.textContent).toContain('第一条待发消息');
+
+    const upBtns = handle.shadowRoot.querySelectorAll('button[title="上移"]');
+    expect(upBtns[0].disabled).toBe(true);
+    expect(upBtns[1].disabled).toBe(false);
+    upBtns[1].click();
+    expect(onAction).toHaveBeenCalledWith('up', 20);
+
+    handle.shadowRoot.querySelector('button[title="删除"]').click();
+    expect(onAction).toHaveBeenCalledWith('remove', 10);
+
+    Array.from(handle.shadowRoot.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('暂停'))
+      .click();
+    expect(onAction).toHaveBeenCalledWith('toggle-pause');
+
+    handle.updateProps({ items: [] });
+    await flushTicks(2);
+    expect(handle.shadowRoot.textContent?.trim()).toBe('');
+
+    handle.unmount();
   });
 });

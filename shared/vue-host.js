@@ -105,6 +105,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     isolateKeyboard = 'editable',
     hostVars = null,
     bodyPortal = false,
+    displayContents = false,
   } = options;
 
   const applyHostVars = el => {
@@ -130,6 +131,9 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
 
   const appRoot = document.createElement('div');
   appRoot.className = `${CSS_PREFIX}-app-root`;
+  if (displayContents) {
+    appRoot.style.setProperty('display', 'contents', 'important');
+  }
   shadowRoot.appendChild(appRoot);
 
   let portalHost = null;
