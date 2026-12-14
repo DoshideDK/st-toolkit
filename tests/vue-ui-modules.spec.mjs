@@ -468,28 +468,51 @@ describe('SnapshotManagerWindow (Vue 3 + Reka UI + SortableJS)', () => {
   });
 });
 
-describe('UnoCSS presetWind3 CSS 变量透明度回归门禁', () => {
-  it('Vue 组件与 uno.config.mjs 不得对 CSS 变量主题色使用 /alpha 后缀', () => {
-    const repoRoot = process.cwd();
-    const filesToScan = [
-      path.join(repoRoot, 'uno.config.mjs'),
-      ...['shared/ui', 'modules/branch-explorer', 'modules/snapshot-manager'].flatMap(dir => {
-        const full = path.join(repoRoot, dir);
-        return fs
-          .readdirSync(full)
-          .filter(f => f.endsWith('.vue'))
-          .map(f => path.join(full, f));
-      }),
-    ];
+describe('Vue + Shadow DOM 静态回归门禁', () => {
+  const repoRoot = process.cwd();
+  const collectVueFiles = () => {
+    const out = [];
+    const walk = dir => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.vue')) out.push(full);
+      }
+    };
+    walk(path.join(repoRoot, 'shared'));
+    walk(path.join(repoRoot, 'modules'));
+    return out;
+  };
 
+  it('Vue 组件与 uno.config.mjs 不得对 CSS 变量主题色使用 /alpha 后缀', () => {
+    const filesToScan = [path.join(repoRoot, 'uno.config.mjs'), ...collectVueFiles()];
     const forbiddenRe = /\b(?:bg|border|text)-(?:accent|danger|surface|surface-subtle|border)\/\d+\b/;
     const violations = [];
     for (const file of filesToScan) {
+      const match = fs.readFileSync(file, 'utf8').match(forbiddenRe);
+      if (match) violations.push(`${path.relative(repoRoot, file)}: ${match[0]}`);
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('Reka UI 弹层根组件须声明 :modal="false"，且虚拟列表不得使用内联 :ref 调用 measureElement', () => {
+    const violations = [];
+    for (const file of collectVueFiles()) {
+      const rel = path.relative(repoRoot, file);
       const content = fs.readFileSync(file, 'utf8');
-      const match = content.match(forbiddenRe);
-      if (match) {
-        violations.push(`${path.relative(repoRoot, file)}: ${match[0]}`);
+      for (const m of content.matchAll(/<(DialogRoot|DropdownMenuRoot)\b[^>]*>/g)) {
+        if (!/:modal\s*=\s*"false"/.test(m[0])) {
+          violations.push(`${rel}: ${m[1]} 缺少 :modal="false"`);
+        }
       }
+      if (/:ref\s*=\s*"[^"]*measureElement/.test(content)) {
+        violations.push(`${rel}: 禁止对 measureElement 使用内联 :ref`);
+      }
+    }
+    const shadowBase = fs.readFileSync(path.join(repoRoot, 'shared/shadow-base.css'), 'utf8');
+    if (/\ball\s*:\s*initial\b/.test(shadowBase)) {
+      violations.push('shared/shadow-base.css: 禁止使用 all: initial 切断 --SmartTheme* 继承');
     }
     expect(violations).toEqual([]);
   });

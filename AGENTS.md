@@ -69,12 +69,10 @@
    - **UI 与行为 1:1 对齐**：注入聊天流的虚拟元素（如幽灵摘要），DOM 位置、显隐与删除语义必须与实际发给模型的注入行为严格一致（独立插在两层 `.mes` 之间而非嵌在楼层内部，避免隐藏楼层时视觉与注入脱节）。
    - **防御自定义 CSS 主题**：向 `#chat` 注入独立直接子节点时，必须显式约束 `width` / `max-width`、`min-width: 0`、`flex-shrink: 0`、`overflow: hidden`（单行省略文本用 `flex: 1 1 0%`），防止主题把 `#chat` 设为居中 `flex-column` 时被长文本撑宽并左右裁切；使用 `float` 操作栏与块级正文混排时，浮动按钮容器须加 `position: relative; z-index: 2;` 防止被块盒截获点击。
    - **热开关收口**：生成拦截器统一通过 `core/interceptor.js` 注册并在 `onCleanup` 注销；模块注册的斜杠命令须在 `onCleanup` 清理 `SlashCommandParser.commands[name]`，避免热开关重复注册告警。
-8. **Vue 3 + Shadow DOM 独立工作台规范**：
-   - **同步注样式与零 FOUC**：必须经 `shared/vue-host.js`（`mountShadowApp`）挂载；Shadow CSS 由 `vite.config.mjs` 内联进 `dist/index.js` 并借空闲预热的 `adoptedStyleSheets` 在 Vue 挂载前同步应用，禁止在 ShadowRoot 内插 `<link rel="stylesheet">` 造成首帧无样式闪烁，禁止在 `:host` 写 `all: initial` 切断 `--SmartTheme*` 继承；独立视觉色板通过 `hostVars` 统一覆盖 `--stk-*` 以同步主窗与子弹窗；首次打开直接传 `open: true` 单次挂载，禁止先 `open: false` 再立刻翻 `true` 引发双重渲染。
-   - **Reka UI 与宿主隔离红线**：所有 Portal 必须注入 `PORTAL_TARGET_KEY` 落在 ShadowRoot 内；`DialogRoot` / `DropdownMenuRoot` 必须设 `:modal="false"`，禁止默认 `modal=true` 触发 `aria-hidden` 全页遍历与 `body-scroll-lock` 导致大聊天重排卡顿；弹窗用 `v-if="open"` 配合 `:open="true"` 跳过 `Presence` 异步延迟；浮窗与弹窗需阻断 `mousedown` / `touchstart` 与编辑态按键冒泡，防止 retarget 到宿主触发 ST 全局快捷键或收起顶栏抽屉。
-   - **UnoCSS 透明度红线**：Shadow DOM 固定使用 `presetWind3`（避开 Shadow DOM 忽略 `@property` 的 `presetWind4` 缺陷）；严禁对 CSS 变量主题色写 `/alpha` 修饰符（如 `bg-accent/20`、`border-danger/35`，`presetWind3` 会静默丢弃透明度生成 100% 实色），一律使用 `shared/shadow-base.css` 中由 `color-mix` 预混合的语义变量（`accent-subtle` / `accent-soft` / `accent-strong` / `accent-border` / `danger-soft` 等），由单测与构建双门禁兜底。
-   - **虚拟列表与拖拽约束**：`@tanstack/vue-virtual` 动态测高严禁写内联 `:ref="el => virtualizer.measureElement(el)"`（Vue 重渲染会反复重绑 `ResizeObserver` 导致主线程卡死），须用自定义指令仅在节点挂载或数据键变化时测量，并禁止在列表 `computed` 中对未渲染行预先执行重正则/HTML 拼接；`SortableJS` 配合 Vue keyed `v-for` 时须在 `onEnd` 先还原被拖节点 DOM 顺序再改写响应式数组。
-   - **回归测试底线**：凡涉及 Shadow DOM 挂载、虚拟列表、弹窗生命周期或样式门禁的改动，须在 `tests/*.spec.mjs` 补齐对应 Vitest 回归测试并随 `pnpm test` 持久化运行。
+8. **Vue 3 + Shadow DOM 独立工作台指导**：
+   - **挂载与隔离**：独立工作台统一经 `shared/vue-host.js`（`mountShadowApp`）挂入 Shadow DOM，Portal 统一落入 `PORTAL_TARGET_KEY`，浮窗与弹窗阻断向 ST 宿主的指针与编辑态按键冒泡；独立色板通过 `hostVars` 覆盖 `--stk-*` 变量以同步主窗与子弹窗。
+   - **样式与交互选型**：Shadow DOM 样式使用 UnoCSS `presetWind3` 配合 `shared/shadow-base.css` 语义色变量，交互原语优先复用 `shared/ui/`（Reka UI 无头组件），长列表用 `@tanstack/vue-virtual`，拖拽排序用 `SortableJS`。
+   - **门禁固化**：零 FOUC 同步注样式、非阻塞弹窗、虚拟列表测高防重绑及 UnoCSS 变量透明度约束均由 `tests/vue-ui-modules.spec.mjs` 与 `vite.config.mjs` 自动化门禁固化。
 
 ---
 
