@@ -1,11 +1,10 @@
 /**
- * TTS Gateway 扩展模块
+ * TTS Gateway 扩展模块（纯听书模式）
  *
- * 所有网关配置（Endpoint、API Token、默认后端、格式、语速、流式、听书预设与角色音色）
- * 统一收口在本模块管理，同时向 ST 原生 TTS 扩展注册极简「TTS Gateway」桥接 Provider。
+ * 严格引用网关后端预设配置文件，前端仅保留网关连接、预设选择、流式传输格式与播报队列控制。
  */
 
-import { LOG_PREFIX, SETTINGS_KEY } from '../../core/meta.js';
+import { SETTINGS_KEY } from '../../core/meta.js';
 import {
   acquireKeepAlive,
   acquireKeepAliveAudioElement,
@@ -14,13 +13,9 @@ import {
 } from '../../shared/keep-alive.js';
 import {
   DEFAULT_GATEWAY_SETTINGS,
-  TTS_GATEWAY_PROVIDER_NAME,
-  buildRoleVoicesMap,
   cleanStMessageText,
   requestListening,
-  requestSpeechIr,
 } from './gateway-client.js';
-import { createGatewayTtsProviderClass } from './gateway-provider.js';
 import { createGatewayPlayer, isIOSDevice } from './player.js';
 import { renderGatewayTtsSettings } from './settings-ui.js';
 
@@ -37,7 +32,6 @@ export function resolveInterrupt(explicitInterrupt, settings = activeSettings) {
   return settings?.queueMode !== 'queue';
 }
 
-let providerRegistered = false;
 let activeSettings = null;
 let activeSt = null;
 let syncUiCallback = null;
@@ -52,10 +46,7 @@ export function getGatewaySettings(settings = activeSettings) {
     ...DEFAULT_GATEWAY_SETTINGS,
     endpoint: s.endpoint ?? DEFAULT_GATEWAY_SETTINGS.endpoint,
     auth_token: s.auth_token ?? DEFAULT_GATEWAY_SETTINGS.auth_token,
-    backend: s.backend ?? DEFAULT_GATEWAY_SETTINGS.backend,
     format: s.format ?? DEFAULT_GATEWAY_SETTINGS.format,
-    language: s.language ?? DEFAULT_GATEWAY_SETTINGS.language,
-    speed: s.speed ?? DEFAULT_GATEWAY_SETTINGS.speed,
     stream: s.stream ?? DEFAULT_GATEWAY_SETTINGS.stream,
   };
 }
@@ -99,13 +90,12 @@ function resolveMessageText(st, message) {
 }
 
 /**
- * 使用多角色听书模式（/api/listening）播报一条消息文本。
+ * 使用多角色听书接口（POST /api/listening）播报消息，严格按后端预设执行。
  */
 export function speakListenMessage(
   text,
   { interrupt, title = '', st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
 ) {
-  if (!settings?.listenMode) return false;
   const cleaned = cleanStMessageText(text);
   if (!cleaned) return false;
 
@@ -119,20 +109,11 @@ export function speakListenMessage(
     signal =>
       requestListening(
         cfg,
-        presetId
-          ? {
-              text: cleaned,
-              presetId,
-              stream: useStream,
-            }
-          : {
-              text: cleaned,
-              narration: settings.narration !== false,
-              dialogue: settings.dialogue !== false,
-              standardQuotesOnly: Boolean(settings.standardQuotesOnly),
-              roleVoices: settings.roleBindings,
-              stream: useStream,
-            },
+        {
+          text: cleaned,
+          presetId,
+          stream: useStream,
+        },
         { fetchImpl, signal },
       ),
     { playbackRate, stream: useStream, interrupt: shouldInterrupt, title },
@@ -140,101 +121,7 @@ export function speakListenMessage(
 }
 
 /**
- * 按角色音色表中的专属 { backend, voice } 走 SpeechIR（或标准引号过滤）流式播报。
- */
-export function speakRoleMessage(
-  text,
-  roleName,
-  { interrupt, title = '', st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
-) {
-  const roleMap = buildRoleVoicesMap(settings?.roleBindings);
-  const spec = roleName ? roleMap[String(roleName).trim()] : null;
-  if (!spec) return false;
-
-  const cleaned = cleanStMessageText(text);
-  if (!cleaned) return false;
-
-  const cfg = getGatewaySettings(settings);
-  const playbackRate = getPlaybackRate(st);
-  const useStream = Boolean(cfg.stream);
-  const shouldInterrupt = resolveInterrupt(interrupt, settings);
-  const resolvedTitle = title || String(roleName || '').trim();
-
-  if (settings?.standardQuotesOnly) {
-    return player.enqueue(
-      signal =>
-        requestListening(
-          cfg,
-          {
-            text: cleaned,
-            narration: false,
-            dialogue: true,
-            standardQuotesOnly: true,
-            defaultBackend: spec.backend || cfg.backend,
-            defaultVoice: spec.voice || '',
-            enableCategoryFallback: false,
-            stream: useStream,
-          },
-          { fetchImpl, signal },
-        ),
-      { playbackRate, stream: useStream, interrupt: shouldInterrupt, title: resolvedTitle },
-    );
-  }
-
-  return player.enqueue(
-    signal =>
-      requestSpeechIr(
-        cfg,
-        {
-          text: cleaned,
-          backend: spec.backend || cfg.backend,
-          voice: spec.voice || '',
-          stream: useStream,
-        },
-        { fetchImpl, signal },
-      ),
-    { playbackRate, stream: useStream, interrupt: shouldInterrupt, title: resolvedTitle },
-  );
-}
-
-function setProviderOptionVisible(visible) {
-  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
-  const opt = document.querySelector(`#tts_provider option[value="${TTS_GATEWAY_PROVIDER_NAME}"]`);
-  if (opt) {
-    opt.hidden = !visible;
-    opt.disabled = !visible;
-  }
-}
-
-async function ensureProviderRegistered(st) {
-  if (providerRegistered) {
-    setProviderOptionVisible(true);
-    return;
-  }
-  if (typeof st?.loadTtsModule !== 'function') return;
-  try {
-    const { registerTtsProvider } = await st.loadTtsModule();
-    if (typeof registerTtsProvider !== 'function') return;
-    const ProviderClass = createGatewayTtsProviderClass({
-      getModuleSettings: () => activeSettings,
-    });
-    registerTtsProvider(TTS_GATEWAY_PROVIDER_NAME, ProviderClass);
-    providerRegistered = true;
-    setProviderOptionVisible(true);
-  } catch (err) {
-    if (String(err?.message || err).includes('already registered')) {
-      providerRegistered = true;
-      setProviderOptionVisible(true);
-      return;
-    }
-    console.warn(LOG_PREFIX, `[tts] 注册 ${TTS_GATEWAY_PROVIDER_NAME} 失败:`, err);
-  }
-}
-
-/**
- * 捕获阶段拦截 .mes_narrate 点击：
- * - 开启 listenMode 走 /api/listening；
- * - 未开 listenMode 但该角色在角色音色表里配了专属后端/说话人时走 /api/ir/speech。
+ * 捕获阶段拦截 .mes_narrate 点击，直接交由听书接口流式播报。
  */
 export function handleNarrateButtonClickCapture(
   e,
@@ -256,9 +143,7 @@ export function handleNarrateButtonClickCapture(
 
   const text = resolveMessageText(st, msg);
   const title = msg.name ? `朗读：${msg.name}` : '';
-  const handled = settings?.listenMode
-    ? speakListenMessage(text, { title, st, settings, fetchImpl })
-    : speakRoleMessage(text, msg.name, { title, st, settings, fetchImpl });
+  const handled = speakListenMessage(text, { title, st, settings, fetchImpl });
   if (!handled) return false;
 
   e.preventDefault?.();
@@ -270,24 +155,18 @@ export function handleNarrateButtonClickCapture(
 export default {
   id: 'tts',
   name: 'TTS Gateway',
-  description: '连接语音网关，支持多角色听书与流式播报。',
+  description: '连接语音网关，按后端预设流式听书播报。',
   defaultSettings: {
     enabled: true,
     ...DEFAULT_GATEWAY_SETTINGS,
-    listenMode: false,
     autoPlay: true,
     queueMode: 'interrupt',
     narrateUser: false,
-    narration: true,
-    dialogue: true,
-    standardQuotesOnly: false,
     presetId: '',
-    roleBindings: {},
   },
 
   service: {
     speak: (text, opts) => speakListenMessage(text, opts),
-    speakRole: (text, roleName, opts) => speakRoleMessage(text, roleName, opts),
     stop: () => player.stop(),
     skip: () => player.skip(),
     pause: () => player.pause(),
@@ -306,13 +185,10 @@ export default {
     });
   },
 
-  enable({ st, bus, settings, saveSettings, loadStyle, onCleanup }) {
+  enable({ st, bus, settings, loadStyle, onCleanup }) {
     activeSt = st;
     activeSettings = settings;
 
-    // 同步播放器活动状态至通用后台保活租约：
-    // - 请求网关等待期间声明 suppressNotify: true，抑制后台叮咚提示音（把完成提醒让给 TTS）；
-    // - iOS 走 <audio> 通道时由真实音频无缝接管；iOS 前台走 Web Audio 流式时保留静音保活托底，防止中途锁屏断音。
     player.setStateListener(({ active, audioActive, channel }) => {
       if (active) {
         const providesAudio = Boolean(audioActive && (!isIOSDevice() || channel === 'audio'));
@@ -322,31 +198,7 @@ export default {
       }
     });
 
-    // 若用户之前在 ST 原生 TTS 面板里填过端点/Token，自动无感迁移到工具箱统一配置
-    const legacyProvider = st?.getContext?.()?.extensionSettings?.tts?.[TTS_GATEWAY_PROVIDER_NAME];
-    if (legacyProvider && typeof legacyProvider === 'object') {
-      let migrated = false;
-      if (
-        settings.endpoint === DEFAULT_GATEWAY_SETTINGS.endpoint &&
-        legacyProvider.endpoint &&
-        legacyProvider.endpoint !== DEFAULT_GATEWAY_SETTINGS.endpoint
-      ) {
-        settings.endpoint = String(legacyProvider.endpoint).trim();
-        migrated = true;
-      }
-      if (!settings.auth_token && legacyProvider.auth_token) {
-        settings.auth_token = String(legacyProvider.auth_token).trim();
-        migrated = true;
-      }
-      if (!settings.backend && legacyProvider.backend) {
-        settings.backend = String(legacyProvider.backend).trim();
-        migrated = true;
-      }
-      if (migrated) saveSettings?.();
-    }
-
     loadStyle?.(new URL('./style.css', import.meta.url).href);
-    ensureProviderRegistered(st);
 
     const onNarrateClick = e => handleNarrateButtonClickCapture(e, { st, settings });
     const removeUnlockListeners = () => {
@@ -371,10 +223,7 @@ export default {
       const cleaned = cleanStMessageText(String(text || ''));
       if (!cleaned) return false;
       const title = roleName ? `朗读：${roleName}` : '';
-      if (settings.listenMode) {
-        return speakListenMessage(cleaned, { title, st, settings });
-      }
-      return speakRoleMessage(cleaned, roleName, { title, st, settings });
+      return speakListenMessage(cleaned, { title, st, settings });
     };
 
     const eventTypes = st?.getContext?.()?.eventTypes || {};
@@ -395,13 +244,11 @@ export default {
       eventTypes.USER_MESSAGE_RENDERED
         ? st.on(eventTypes.USER_MESSAGE_RENDERED, id => handleRendered(id, true))
         : null,
-      // 切换聊天仅同步面板预设显示，不中断正在进行的朗读
       eventTypes.CHAT_CHANGED
         ? st.on(eventTypes.CHAT_CHANGED, () => {
             syncUiCallback?.();
           })
         : null,
-      // 后台生成完成时自动朗读（若已在当前可见分支触发过 CHARACTER_MESSAGE_RENDERED 则去重跳过）
       bus?.on
         ? bus.on('bg:task:done', detail => {
             if (!settings.autoPlay) return;
@@ -421,7 +268,6 @@ export default {
       player.setStateListener(null);
       player.stop();
       releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
-      setProviderOptionVisible(false);
       syncUiCallback = null;
       activeSettings = null;
       activeSt = null;
@@ -432,6 +278,5 @@ export default {
     player.setStateListener(null);
     player.stop();
     releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
-    setProviderOptionVisible(false);
   },
 };
