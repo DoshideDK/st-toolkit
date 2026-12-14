@@ -82,3 +82,134 @@ export function scrollChatToMessage(
   }
   return ok;
 }
+
+/**
+ * 判断节点是否为表单输入或可编辑元素。
+ */
+export function isEditableElement(node, { includeVideo = false } = {}) {
+  if (!node || typeof node !== 'object') return false;
+  if (includeVideo && typeof HTMLVideoElement !== 'undefined' && node instanceof HTMLVideoElement) {
+    return true;
+  }
+  const tag = node.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(node.isContentEditable);
+}
+
+/**
+ * 判断当前文档焦点是否位于输入/可编辑元素中。
+ */
+export function isInputElementFocused({ allowIds = [], includeVideo = false } = {}) {
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  if (!active) return false;
+  if (allowIds.length > 0 && allowIds.includes(active.id)) return false;
+  return isEditableElement(active, { includeVideo });
+}
+
+/**
+ * 创建按 key 串行化的异步任务队列，空闲后自动清理 key 避免 Map 泄漏。
+ */
+export function createKeyedQueue() {
+  const queues = new Map();
+  return function enqueue(key, fn) {
+    const prev = queues.get(key) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const settled = next
+      .catch(() => {})
+      .finally(() => {
+        if (queues.get(key) === settled) {
+          queues.delete(key);
+        }
+      });
+    queues.set(key, settled);
+    return next;
+  };
+}
+
+/**
+ * 有限并发池：按序从 items 取任务交给 workerFn 执行，支持 AbortSignal 中断。
+ */
+export async function runConcurrencyPool(items, workerFn, { concurrency = 6, signal } = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const results = [];
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < items.length) {
+      if (signal?.aborted) return;
+      const idx = cursor++;
+      try {
+        const val = await workerFn(items[idx], idx);
+        if (val !== undefined) results.push(val);
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) return;
+      }
+    }
+  }
+
+  const count = Math.max(1, Math.min(concurrency, items.length));
+  const workers = [];
+  for (let i = 0; i < count; i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * 将指定命名空间的 jQuery 事件处理器提升至队列最前，用于抢占 ST 原生处理器。
+ */
+export function promoteJQueryEventHandlers(target, eventType, namespace = '') {
+  try {
+    const jq = typeof window !== 'undefined' ? window.jQuery || globalThis.$ : globalThis.$;
+    const list = jq?._data?.(target, 'events')?.[eventType];
+    if (!Array.isArray(list) || list.length < 2) return false;
+    const ns = String(namespace || '').replace(/^\./, '');
+    const ours = [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (ns ? list[i]?.namespace === ns : i === list.length - 1) {
+        ours.unshift(list.splice(i, 1)[0]);
+      }
+    }
+    if (ours.length === 0) return false;
+    list.unshift(...ours);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 触发浏览器下载文本/JSON 文件。
+ */
+export function downloadTextFile(filename, content, mime = 'application/json') {
+  const type = mime.includes(';') ? mime : `${mime};charset=utf-8`;
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+/**
+ * 复制文本到剪贴板，在非安全上下文下自动回退 textarea + execCommand。
+ */
+export async function copyTextToClipboard(text) {
+  const str = String(text ?? '');
+  if (navigator?.clipboard?.writeText) {
+    await navigator.clipboard.writeText(str);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = str;
+  ta.style.cssText = 'position:fixed;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  ta.remove();
+}

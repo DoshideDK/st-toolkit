@@ -14,7 +14,14 @@ import {
   saveChatFile,
   splitChatHeader,
 } from '../shared/chat-api.js';
-import { computeFocusScrollTop, escapeHtml } from '../shared/utils.js';
+import {
+  computeFocusScrollTop,
+  createKeyedQueue,
+  escapeHtml,
+  isEditableElement,
+  promoteJQueryEventHandlers,
+  runConcurrencyPool,
+} from '../shared/utils.js';
 import {
   acquireKeepAlive,
   getActiveKeepAliveCount,
@@ -426,5 +433,93 @@ test('shared/chat-api：splitChatHeader、单角色/群聊读写与 400 冲突�
     assert.equal(calls.some(c => c.url === '/api/chats/group/save' && c.body.id === 'g1'), true);
   } finally {
     globalThis.fetch = prevFetch;
+  }
+});
+
+test('settings：getModuleSettings 递归补齐嵌套默认对象且保留已有子项', () => {
+  const ctx = {
+    extensionSettings: {
+      [SETTINGS_KEY]: {
+        modules: {
+          deep_mod: {
+            enabled: true,
+            nested: { a: 99 },
+            corrupted: 'bad',
+            arr: [1],
+          },
+        },
+      },
+    },
+    saveSettingsDebounced() {},
+  };
+
+  withMockSillyTavern(ctx, () => {
+    const s = getModuleSettings('deep_mod', {
+      enabled: false,
+      nested: { a: 1, b: 2, deep: { c: 3 } },
+      corrupted: { ok: true },
+      arr: [9, 8],
+    });
+    assert.equal(s.enabled, true);
+    assert.equal(s.nested.a, 99);
+    assert.equal(s.nested.b, 2);
+    assert.deepEqual(s.nested.deep, { c: 3 });
+    assert.deepEqual(s.corrupted, { ok: true });
+    assert.deepEqual(s.arr, [1]);
+  });
+});
+
+test('shared/utils：isEditableElement、createKeyedQueue、runConcurrencyPool 与 promoteJQueryEventHandlers', async () => {
+  assert.equal(isEditableElement({ tagName: 'INPUT' }), true);
+  assert.equal(isEditableElement({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(isEditableElement({ tagName: 'DIV' }), false);
+
+  // createKeyedQueue：同 key 串行、异常不阻断后续任务
+  const enqueue = createKeyedQueue();
+  const order = [];
+  const p1 = enqueue('k1', async () => {
+    await new Promise(r => setTimeout(r, 10));
+    order.push('a1');
+    throw new Error('boom');
+  });
+  const p2 = enqueue('k1', async () => {
+    order.push('a2');
+    return 'ok';
+  });
+  await assert.rejects(p1, /boom/);
+  assert.equal(await p2, 'ok');
+  assert.deepEqual(order, ['a1', 'a2']);
+
+  // runConcurrencyPool：限流与 AbortSignal 支持
+  let inFlight = 0;
+  let peak = 0;
+  const out = await runConcurrencyPool(
+    [1, 2, 3, 4, 5],
+    async n => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise(r => setTimeout(r, 5));
+      inFlight -= 1;
+      return n * 2;
+    },
+    { concurrency: 2 },
+  );
+  assert.equal(peak <= 2, true);
+  assert.deepEqual(out.sort((a, b) => a - b), [2, 4, 6, 8, 10]);
+
+  // promoteJQueryEventHandlers：将目标命名空间处理器置顶
+  const events = {
+    click: [{ namespace: 'native' }, { namespace: 'ours', id: 1 }, { namespace: 'ours', id: 2 }],
+  };
+  const prevDollar = globalThis.$;
+  globalThis.$ = { _data: () => events };
+  try {
+    assert.equal(promoteJQueryEventHandlers({}, 'click', '.ours'), true);
+    assert.deepEqual(
+      events.click.map(e => e.namespace),
+      ['ours', 'ours', 'native'],
+    );
+  } finally {
+    globalThis.$ = prevDollar;
   }
 });

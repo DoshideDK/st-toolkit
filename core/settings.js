@@ -17,6 +17,20 @@ function ensureRoot() {
   return root;
 }
 
+function isPlainObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function fillMissingDefaults(target, defaults) {
+  for (const [key, val] of Object.entries(defaults)) {
+    if (!(key in target) || (isPlainObject(val) && !isPlainObject(target[key]))) {
+      target[key] = structuredClone(val);
+    } else if (isPlainObject(val) && isPlainObject(target[key])) {
+      fillMissingDefaults(target[key], val);
+    }
+  }
+}
+
 export function getModuleSettings(moduleId, defaults = {}) {
   const root = ensureRoot();
   const existing = root.modules[moduleId];
@@ -24,11 +38,7 @@ export function getModuleSettings(moduleId, defaults = {}) {
     root.modules[moduleId] = structuredClone(defaults);
     return root.modules[moduleId];
   }
-  for (const [key, val] of Object.entries(defaults)) {
-    if (!(key in existing)) {
-      existing[key] = structuredClone(val);
-    }
-  }
+  fillMissingDefaults(existing, defaults);
   return existing;
 }
 

@@ -8,6 +8,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { getCurrentChatId } from '../../core/st-bridge.js';
 import { GHOST_EXT_KEY, getGhostId, writeGhostIdOnMessage } from '../../shared/swipe-branch.js';
 
 export { GHOST_EXT_KEY, getGhostId };
@@ -19,14 +20,6 @@ const CARD_CLASS = `${CSS_PREFIX}-ghost-card`;
 // 记录当前聊天最近一次同步时的幽灵锚点快照，用于删楼时自动顺延迁移、避免幽灵摘要随锚点楼层丢失
 let trackedChatId = null;
 let trackedAnchors = []; // Array<{ msgRef: object, idx: number, ghostId: string }>
-
-function getCurrentChatId(stCtx) {
-  try {
-    return typeof stCtx?.getCurrentChatId === 'function' ? stCtx.getCurrentChatId() : stCtx?.chatId ?? null;
-  } catch {
-    return null;
-  }
-}
 
 export function syncGhostAnchors(stCtx) {
   trackedChatId = getCurrentChatId(stCtx);

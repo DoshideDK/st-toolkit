@@ -58,41 +58,49 @@ export function createSettingsSchema(ctx, { onRunCompress }) {
     await refreshProxies(force);
   }
 
-  function getRuleProxyOptions(s) {
-    const opts = [{ value: RULE_ALL, label: '全部' }];
-    for (const name of cachedProxyNames) opts.push({ value: name, label: name });
-    const cur = s.autoRule.proxyPreset;
-    if (!isRuleAll(cur) && !cachedProxyNames.includes(cur)) {
-      opts.push({ value: cur, label: `${cur} · 未找到` });
+  function buildSelectOptions({ head, list, current = '', missingSuffix = '未找到', skipCurrent = false }) {
+    const opts = head ? [head] : [];
+    for (const name of list) opts.push({ value: name, label: name });
+    if (!skipCurrent && current && !list.includes(current)) {
+      opts.push({ value: current, label: `${current} · ${missingSuffix}` });
     }
     return opts;
+  }
+
+  function getRuleProxyOptions(s) {
+    const cur = s.autoRule.proxyPreset;
+    return buildSelectOptions({
+      head: { value: RULE_ALL, label: '全部' },
+      list: cachedProxyNames,
+      current: cur,
+      skipCurrent: isRuleAll(cur),
+    });
   }
 
   function getRuleModelOptions(s) {
     const source = isRuleAll(s.autoRule.source) ? '' : s.autoRule.source;
     const candidates = collectModelCandidates(ctx.st.getContext(), source, '');
-    const opts = [{ value: RULE_ALL, label: '全部 (all)' }];
-    for (const name of candidates) opts.push({ value: name, label: name });
-    return opts;
+    return buildSelectOptions({
+      head: { value: RULE_ALL, label: '全部 (all)' },
+      list: candidates,
+      skipCurrent: true,
+    });
   }
 
   function getCompressPresetOptions(s) {
-    const opts = [{ value: '', label: '跟随当前预设' }];
-    for (const name of cachedPresets) opts.push({ value: name, label: name });
-    if (s.compressPreset && !cachedPresets.includes(s.compressPreset)) {
-      opts.push({ value: s.compressPreset, label: `${s.compressPreset} · 未找到` });
-    }
-    return opts;
+    return buildSelectOptions({
+      head: { value: '', label: '跟随当前预设' },
+      list: cachedPresets,
+      current: s.compressPreset,
+    });
   }
 
   function getConnProxyOptions(s) {
-    const opts = [{ value: '', label: '不使用代理预设' }];
-    for (const name of cachedProxyNames) opts.push({ value: name, label: name });
-    const cur = s.connCompress.proxyPreset;
-    if (cur && !cachedProxyNames.includes(cur)) {
-      opts.push({ value: cur, label: `${cur} · 未找到` });
-    }
-    return opts;
+    return buildSelectOptions({
+      head: { value: '', label: '不使用代理预设' },
+      list: cachedProxyNames,
+      current: s.connCompress.proxyPreset,
+    });
   }
 
   function getConnModelOptions(s) {
@@ -101,12 +109,12 @@ export function createSettingsSchema(ctx, { onRunCompress }) {
     const conn = s.connCompress;
     const source = conn.source || ccSettings.chat_completion_source;
     const candidates = collectModelCandidates(stCtx, source, conn.model);
-    const opts = [{ value: '', label: '跟随该源的当前模型' }];
-    for (const name of candidates) opts.push({ value: name, label: name });
-    if (conn.model && !candidates.includes(conn.model)) {
-      opts.push({ value: conn.model, label: `${conn.model} · 当前已设` });
-    }
-    return opts;
+    return buildSelectOptions({
+      head: { value: '', label: '跟随该源的当前模型' },
+      list: candidates,
+      current: conn.model,
+      missingSuffix: '当前已设',
+    });
   }
 
   const items = [

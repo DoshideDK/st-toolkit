@@ -6,6 +6,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { copyTextToClipboard } from '../../shared/utils.js';
 import {
   canCreateHistoricalSwipe,
   deleteMessageSwipe,
@@ -882,7 +883,7 @@ export async function openUserSwipePicker(modCtx, mesId) {
           event.preventDefault();
           event.stopPropagation();
           try {
-            await navigator.clipboard.writeText(swipeText);
+            await copyTextToClipboard(swipeText);
             toastr.info('已复制', '', { timeOut: 2000 });
           } catch (_) {
             toastr.warning('复制失败');

@@ -4,6 +4,7 @@ import { saveSettings } from '../../core/settings.js';
 import { st } from '../../core/st-bridge.js';
 import { DEFAULT_CAPSULE_CONFIG, ensureCapsuleConfig } from '../../shared/floating-capsule.js';
 import { findMessageByTaskId, findTaskPath, hasTaskOnMessage } from '../../shared/swipe-branch.js';
+import { createKeyedQueue } from '../../shared/utils.js';
 
 export const LOG = '[后台生成]';
 export const MOD_VERSION = '0.4.0';
@@ -48,7 +49,7 @@ export const tasks = new Map();
 export const recentTasks = [];
 
 /** 按 chatKey 串行化后台落盘，避免同文件并发写覆盖 */
-const writeQueues = new Map();
+export const enqueueWrite = createKeyedQueue();
 
 /** 串行化 prompt 组装阶段（几十毫秒），防止连点并发 Swipe 时临时修改 chat[] 冲突 */
 let prepChain = Promise.resolve();
@@ -79,20 +80,6 @@ export function serializePrep(fn) {
   });
   prepChain = done.catch(() => {});
   return done;
-}
-
-export function enqueueWrite(chatKey, fn) {
-  const prev = writeQueues.get(chatKey) || Promise.resolve();
-  const next = prev.then(fn, fn);
-  writeQueues.set(
-    chatKey,
-    next.finally(() => {
-      if (writeQueues.get(chatKey) === next) {
-        writeQueues.delete(chatKey);
-      }
-    }),
-  );
-  return next;
 }
 
 export function getActiveTasks() {

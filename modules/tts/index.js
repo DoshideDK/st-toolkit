@@ -14,18 +14,16 @@ import {
 } from '../../shared/keep-alive.js';
 import {
   DEFAULT_GATEWAY_SETTINGS,
+  QUEUE_MODES,
   requestListening,
 } from './gateway-client.js';
 import { createGatewayPlayer } from './player.js';
 import { createTtsSettingsSchema } from './settings-ui.js';
 
+export { QUEUE_MODES };
+
 const CHAT_PRESET_METADATA_KEY = `${SETTINGS_KEY}_tts_preset_id`;
 const TTS_KEEPALIVE_LEASE = 'tts:playback';
-
-export const QUEUE_MODES = Object.freeze([
-  { value: 'interrupt', label: '插队' },
-  { value: 'queue', label: '排队' },
-]);
 
 export function resolveInterrupt(explicitInterrupt, settings = activeSettings) {
   if (typeof explicitInterrupt === 'boolean') return explicitInterrupt;
@@ -270,11 +268,5 @@ export default {
       activeSettings = null;
       activeSt = null;
     });
-  },
-
-  disable() {
-    player.setStateListener(null);
-    player.stop();
-    releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
   },
 };

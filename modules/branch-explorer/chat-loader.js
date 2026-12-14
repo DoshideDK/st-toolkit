@@ -6,6 +6,7 @@
 import { getActiveChatContext as resolveActiveChatContext, normalizeFileName } from '../../core/st-bridge.js';
 import { fetchCharacterChatList, fetchChatFile } from '../../shared/chat-api.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
+import { runConcurrencyPool } from '../../shared/utils.js';
 
 const FETCH_CONCURRENCY = 6;
 
@@ -221,13 +222,11 @@ export function createAllChatsLoader(ctx) {
     }
 
     // 并发池增量拉取剩余聊天文件
-    let cursor = 0;
     let lastNotifyAt = 0;
 
-    async function worker() {
-      while (cursor < pendingFiles.length) {
-        if (signal.aborted) return;
-        const fileName = pendingFiles[cursor++];
+    await runConcurrencyPool(
+      pendingFiles,
+      async fileName => {
         try {
           const messages = await fetchSingleChatMessages(ctx, info, fileName, signal);
           if (signal.aborted) return;
@@ -260,15 +259,9 @@ export function createAllChatsLoader(ctx) {
             }
           }
         }
-      }
-    }
-
-    const workers = [];
-    const workerCount = Math.min(FETCH_CONCURRENCY, pendingFiles.length);
-    for (let i = 0; i < workerCount; i++) {
-      workers.push(worker());
-    }
-    await Promise.all(workers);
+      },
+      { concurrency: FETCH_CONCURRENCY, signal },
+    );
 
     if (activeController === controller) {
       activeController = null;

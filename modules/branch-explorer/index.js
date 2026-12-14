@@ -102,9 +102,4 @@ export default {
       uiController = null;
     });
   },
-
-  disable() {
-    uiController?.destroy();
-    uiController = null;
-  },
 };

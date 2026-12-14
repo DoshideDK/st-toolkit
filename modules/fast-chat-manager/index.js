@@ -8,6 +8,7 @@
  * 4. 联动后台生成：后台静默落盘完成后自动标记对应角色缓存过期。
  */
 import { st } from '../../core/st-bridge.js';
+import { promoteJQueryEventHandlers } from '../../shared/utils.js';
 import {
   computeSignature,
   getCached,
@@ -566,12 +567,7 @@ function installClickInterceptor() {
     openFastChatManager(ctxInfo);
   });
 
-  const rawEl = $btn[0];
-  const events = $._data && $._data(rawEl, 'events');
-  if (events && Array.isArray(events.click) && events.click.length > 1) {
-    const ours = events.click.pop();
-    events.click.unshift(ours);
-  }
+  promoteJQueryEventHandlers($btn[0], 'click', EVENT_NS);
 }
 
 export default {
@@ -628,13 +624,8 @@ export default {
       if (ctxInfo) markCacheStale(ctxInfo.key);
     };
 
-    const ctx = st.getContext();
-    const ev = ctx.eventTypes || {};
-    if (ev.CHAT_CHANGED) onCleanup(st.on(ev.CHAT_CHANGED, onChatChanged));
-    if (ev.MESSAGE_SENT) onCleanup(st.on(ev.MESSAGE_SENT, onChatMutated));
-    if (ev.MESSAGE_RECEIVED) onCleanup(st.on(ev.MESSAGE_RECEIVED, onChatMutated));
-    if (ev.MESSAGE_DELETED) onCleanup(st.on(ev.MESSAGE_DELETED, onChatMutated));
-    if (ev.MESSAGE_EDITED) onCleanup(st.on(ev.MESSAGE_EDITED, onChatMutated));
+    onCleanup(st.onMany(['CHAT_CHANGED'], onChatChanged));
+    onCleanup(st.onMany(['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'MESSAGE_DELETED', 'MESSAGE_EDITED'], onChatMutated));
 
     // 联动后台生成：后台静默落盘完成后标记对应角色缓存过期
     onCleanup(

@@ -15,6 +15,11 @@ export const DEFAULT_GATEWAY_SETTINGS = Object.freeze({
 
 export const AUDIO_FORMATS = Object.freeze(['wav', 'mp3', 'ogg', 'flac']);
 
+export const QUEUE_MODES = Object.freeze([
+  { value: 'interrupt', label: '插队' },
+  { value: 'queue', label: '排队' },
+]);
+
 export function trimTrailingSlash(url) {
   return String(url || '').trim().replace(/\/+$/, '');
 }

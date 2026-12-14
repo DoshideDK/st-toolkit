@@ -9,6 +9,7 @@ import './shadow-base.css';
 
 import { createApp, h, shallowReactive } from 'vue';
 import { CSS_PREFIX } from '../core/meta.js';
+import { isEditableElement } from './utils.js';
 
 export const PORTAL_TARGET_KEY = Symbol('stk-portal-target');
 
@@ -82,13 +83,6 @@ function attachShadowStyles(shadowRoot, overrideCss = null) {
   const style = document.createElement('style');
   style.textContent = css;
   shadowRoot.appendChild(style);
-}
-
-function isEditableElement(node) {
-  if (!node || typeof node !== 'object') return false;
-  const tag = node.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return Boolean(node.isContentEditable);
 }
 
 /**

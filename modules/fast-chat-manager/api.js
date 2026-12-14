@@ -1,5 +1,6 @@
 import { st } from '../../core/st-bridge.js';
 import { fetchCharacterChatList } from '../../shared/chat-api.js';
+import { runConcurrencyPool } from '../../shared/utils.js';
 import { normalizeChatItem, sortChatsDesc } from './cache.js';
 
 export const FIRST_BATCH_SIZE = 15;
@@ -14,32 +15,6 @@ export async function fetchCharacterChats(avatarUrl, signal) {
     if (normalized) items.push(normalized);
   }
   return sortChatsDesc(items);
-}
-
-async function runPool(tasks, concurrency, signal) {
-  const results = [];
-  let cursor = 0;
-
-  async function worker() {
-    while (cursor < tasks.length) {
-      if (signal?.aborted) return;
-      const idx = cursor++;
-      try {
-        const val = await tasks[idx]();
-        if (val) results.push(val);
-      } catch (err) {
-        if (err?.name === 'AbortError') return;
-      }
-    }
-  }
-
-  const workers = [];
-  const count = Math.min(concurrency, tasks.length);
-  for (let i = 0; i < count; i++) {
-    workers.push(worker());
-  }
-  await Promise.all(workers);
-  return results;
 }
 
 async function fetchOneGroupChatInfo(chatId, headers, timestampToMoment, signal) {
@@ -77,10 +52,10 @@ export async function fetchGroupChatsProgressive(group, signal, onFirstBatch) {
   const firstIds = uniqueIds.slice(0, FIRST_BATCH_SIZE);
   const restIds = uniqueIds.slice(FIRST_BATCH_SIZE);
 
-  const firstTasks = firstIds.map(
-    id => () => fetchOneGroupChatInfo(id, headers, ctx.timestampToMoment, signal),
+  const fetchItem = async id => (await fetchOneGroupChatInfo(id, headers, ctx.timestampToMoment, signal)) || undefined;
+  const firstItems = sortChatsDesc(
+    await runConcurrencyPool(firstIds, fetchItem, { concurrency: GROUP_CONCURRENCY, signal }),
   );
-  const firstItems = sortChatsDesc(await runPool(firstTasks, GROUP_CONCURRENCY, signal));
 
   if (signal?.aborted) return firstItems;
   if (typeof onFirstBatch === 'function' && restIds.length > 0) {
@@ -91,10 +66,7 @@ export async function fetchGroupChatsProgressive(group, signal, onFirstBatch) {
     return firstItems;
   }
 
-  const restTasks = restIds.map(
-    id => () => fetchOneGroupChatInfo(id, headers, ctx.timestampToMoment, signal),
-  );
-  const restItems = await runPool(restTasks, GROUP_CONCURRENCY, signal);
+  const restItems = await runConcurrencyPool(restIds, fetchItem, { concurrency: GROUP_CONCURRENCY, signal });
   if (signal?.aborted) return firstItems;
 
   return sortChatsDesc([...firstItems, ...restItems]);

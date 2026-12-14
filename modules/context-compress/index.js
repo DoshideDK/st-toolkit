@@ -60,23 +60,6 @@ let activeCtx = null;
 let runner = null;
 let settingsUi = null;
 
-/**
- * 归一化嵌套配置对象，补齐缺失子字段。
- */
-function ensureSettings(modCtx) {
-  const s = modCtx.settings;
-  for (const key of ['connCompress', 'autoRule']) {
-    if (!s[key] || typeof s[key] !== 'object') {
-      s[key] = structuredClone(DEFAULT_SETTINGS[key]);
-    }
-    for (const sub of Object.keys(DEFAULT_SETTINGS[key])) {
-      if (!Object.hasOwn(s[key], sub)) {
-        s[key][sub] = structuredClone(DEFAULT_SETTINGS[key][sub]);
-      }
-    }
-  }
-}
-
 function registerSlashCommand(modCtx) {
   const stCtx = modCtx.st.getContext();
   try {
@@ -188,7 +171,6 @@ export default {
   ],
 
   settingsSchema(ctx) {
-    ensureSettings(ctx);
     settingsUi = createSettingsSchema(ctx, {
       onRunCompress: count => {
         if (!runner) {
@@ -203,7 +185,6 @@ export default {
 
   enable(ctx) {
     activeCtx = ctx;
-    ensureSettings(ctx);
     ctx.loadStyle(STYLE_URL);
 
     runner = createCompressionRunner(ctx, {

@@ -9,6 +9,7 @@
 
 import { CSS_PREFIX } from '../../core/meta.js';
 import { savePrefixGhostsSnapshot, savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
+import { isInputElementFocused, promoteJQueryEventHandlers } from '../../shared/utils.js';
 import {
   deleteChatMessage,
   duplicateMessageAsNewSwipe,
@@ -43,41 +44,7 @@ const EVENT_NS = `.${CSS_PREFIX}GlobalSwipe`;
 
 let activeCtx = null;
 
-/**
- * 将本模块的点击处理器提升至 jQuery document click 队列最前，
- * 确保在历史楼层上完全接管 .swipe_left / .swipe_right 而不触发 ST 原生检查。
- */
-function promoteSwipeHandlers() {
-  try {
-    const jq = window.jQuery || $;
-    const clickEvents = jq?._data?.(document, 'events')?.click;
-    const nsName = EVENT_NS.slice(1);
-    if (Array.isArray(clickEvents) && clickEvents.length >= 2) {
-      const ours = [];
-      for (let i = clickEvents.length - 1; i >= 0; i--) {
-        if (clickEvents[i]?.namespace === nsName) {
-          ours.unshift(clickEvents.splice(i, 1)[0]);
-        }
-      }
-      if (ours.length > 0) {
-        clickEvents.unshift(...ours);
-      }
-    }
-  } catch (_) {
-    // 忽略排序异常
-  }
-}
-
-function isInputElementFocused() {
-  const active = document.activeElement;
-  if (!active) return false;
-  // 与 ST 原生 RossAscends-mods.js 保持一致：#send_textarea 为空时允许方向键触发 Swipe
-  if (active.id === 'send_textarea') return false;
-  if (active instanceof HTMLVideoElement) return true;
-  const tag = active.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return Boolean(active.isContentEditable);
-}
+const isSwipeInputFocused = () => isInputElementFocused({ allowIds: ['send_textarea'], includeVideo: true });
 
 /**
  * 判断元素与其所在楼层之间是否存在横向可滚动容器（如代码块、宽表格），
@@ -289,7 +256,7 @@ function bindHistoricalSwipeClicks(modCtx) {
     }
   });
 
-  promoteSwipeHandlers();
+  promoteJQueryEventHandlers(document, 'click', EVENT_NS);
 
   return () => {
     $(document).off(EVENT_NS);
@@ -320,7 +287,7 @@ function bindHoverKeyboardSwipe(modCtx) {
   const onKeyDown = e => {
     if (e.isComposing || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    if (isInputElementFocused()) return;
+    if (isSwipeInputFocused()) return;
     if (String($('#send_textarea').val() ?? '') !== '') return;
     if (modCtx.st.isPopupOpen()) return;
     if ($('#character_popup').is(':visible')) return;
@@ -396,7 +363,7 @@ function bindTouchSwipe(modCtx) {
     if (stCtx?.powerUserSettings?.gestures === false) return;
     if (!Array.isArray(stCtx?.chat) || stCtx.chat.length === 0) return;
     if (modCtx.st.isPopupOpen()) return;
-    if ($('#curEditTextarea').length > 0 || isInputElementFocused()) return;
+    if ($('#curEditTextarea').length > 0 || isSwipeInputFocused()) return;
 
     const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!targetEl || !targetEl.closest('#sheld')) return;
@@ -769,10 +736,5 @@ export default {
     }
 
     refreshAllHistoricalSwipes(ctx);
-  },
-
-  disable() {
-    cleanupAllUI();
-    activeCtx = null;
   },
 };

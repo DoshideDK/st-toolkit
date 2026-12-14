@@ -6,6 +6,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { downloadTextFile } from '../../shared/utils.js';
 
 const LOG = '[缓存用量记录]';
 const TARGET_PATH = '/api/backends/chat-completions/generate';
@@ -334,14 +335,11 @@ export default {
           label: '导出 JSON',
           icon: 'download',
           onClick: ctx => {
-            const blob = new Blob([JSON.stringify(ctx.settings.records || [], null, 2)], {
-              type: 'application/json',
-            });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = `cache-usage-${Date.now()}.json`;
-            a.click();
-            URL.revokeObjectURL(a.href);
+            downloadTextFile(
+              `cache-usage-${Date.now()}.json`,
+              JSON.stringify(ctx.settings.records || [], null, 2),
+              'application/json',
+            );
           },
         },
         {

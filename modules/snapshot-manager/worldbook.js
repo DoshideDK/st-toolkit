@@ -3,21 +3,15 @@
  * 统一经由 core/st-bridge.js 访问 ST 上下文与内部模块，不直接 import ST 源码。
  */
 import { st } from '../../core/st-bridge.js';
+import { createKeyedQueue } from '../../shared/utils.js';
 
 const VALID_STRATEGY_TYPES = new Set(['constant', 'selective', 'vectorized']);
 
 /** 每个世界书一把串行操作锁，避免并发写覆盖 */
-const worldbookQueues = new Map();
+const enqueueByKey = createKeyedQueue();
 
 function enqueueWorldbook(name, task) {
-  const key = `worldbook:${name}`;
-  const previous = worldbookQueues.get(key) || Promise.resolve();
-  const next = previous.catch(() => undefined).then(task);
-  worldbookQueues.set(
-    key,
-    next.catch(() => undefined),
-  );
-  return next;
+  return enqueueByKey(`worldbook:${name}`, task);
 }
 
 function getEntryUid(entry) {

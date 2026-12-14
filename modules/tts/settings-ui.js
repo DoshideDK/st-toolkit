@@ -5,6 +5,7 @@
 import {
   AUDIO_FORMATS,
   DEFAULT_GATEWAY_SETTINGS,
+  QUEUE_MODES,
   fetchListeningPresets,
 } from './gateway-client.js';
 
@@ -136,10 +137,7 @@ export function createTtsSettingsSchema(
             type: 'select',
             align: 'end',
             searchable: false,
-            options: [
-              { value: 'interrupt', label: '插队' },
-              { value: 'queue', label: '排队' },
-            ],
+            options: QUEUE_MODES,
             get: s => (s.queueMode === 'queue' ? 'queue' : 'interrupt'),
             set: (val, s) => {
               s.queueMode = val === 'queue' ? 'queue' : 'interrupt';

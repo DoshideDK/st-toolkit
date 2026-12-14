@@ -3,6 +3,7 @@
  */
 
 import { LOG_PREFIX } from '../../core/meta.js';
+import { getCurrentChatId } from '../../core/st-bridge.js';
 import { isChatGenerating } from '../../shared/generation.js';
 import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import {
@@ -169,14 +170,6 @@ function collectPrevSummaries(chat, stCtx, targets) {
   return out;
 }
 
-function getChatId(stCtx) {
-  try {
-    return typeof stCtx.getCurrentChatId === 'function' ? stCtx.getCurrentChatId() : stCtx.chatId;
-  } catch {
-    return undefined;
-  }
-}
-
 export function createCompressionRunner(modCtx, { onAfterCompress } = {}) {
   let compressing = false;
   let pendingTaskInjection = null;
@@ -246,7 +239,7 @@ export function createCompressionRunner(modCtx, { onAfterCompress } = {}) {
     }
     const transcript = transcriptParts.join('\n\n');
 
-    const chatIdAtStart = getChatId(stCtx);
+    const chatIdAtStart = getCurrentChatId(stCtx);
     const targetRefs = targets.map(i => chat[i]);
     const hideRefs = toHide.map(i => chat[i]);
     const prevGhostRefs = prevSummaries.map(i => chat[i]);
@@ -293,7 +286,7 @@ export function createCompressionRunner(modCtx, { onAfterCompress } = {}) {
 
     await waitUserGenerationIdle();
     const ctxNow = modCtx.st.getContext();
-    if (getChatId(ctxNow) !== chatIdAtStart || ctxNow.chat !== chat) {
+    if (getCurrentChatId(ctxNow) !== chatIdAtStart || ctxNow.chat !== chat) {
       toastr.warning('压缩完成时聊天已切换，结果已丢弃');
       return;
     }

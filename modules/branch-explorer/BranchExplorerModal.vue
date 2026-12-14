@@ -38,7 +38,7 @@ import {
 } from '@lucide/vue';
 import { bus } from '../../core/bus.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
-import { scrollChatToMessage } from '../../shared/utils.js';
+import { copyTextToClipboard, scrollChatToMessage } from '../../shared/utils.js';
 import { PORTAL_TARGET_KEY } from '../../shared/vue-host.js';
 import StkDialog from '../../shared/ui/StkDialog.vue';
 import StkSwitch from '../../shared/ui/StkSwitch.vue';
@@ -518,17 +518,7 @@ async function selectEntry(entryId, { openMobilePreview = false, scrollNav = fal
 
 async function copyText(str) {
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(str);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = str;
-      ta.style.cssText = 'position:fixed;opacity:0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
+    await copyTextToClipboard(str);
     toastr.success('已复制消息正文', '分支搜索器');
   } catch (err) {
     console.warn('[分支搜索器] 复制失败:', err);

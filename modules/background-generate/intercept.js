@@ -1,4 +1,5 @@
 import { st } from '../../core/st-bridge.js';
+import { isInputElementFocused, promoteJQueryEventHandlers } from '../../shared/utils.js';
 import {
   LOG,
   isLiveBranchBusy,
@@ -81,14 +82,6 @@ function hasExistingNextSwipe() {
   const swipesLen = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
   const curSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
   return curSwipeId < swipesLen - 1;
-}
-
-function isInputElementFocused() {
-  const active = document.activeElement;
-  if (!active) return false;
-  const tag = active.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return Boolean(active.isContentEditable);
 }
 
 function onDocumentKeyDown(e) {
@@ -297,23 +290,7 @@ function bindPrioritySwipeHandlers() {
   $doc.on('click.bgGenSwipe', '.last_mes .swipe_right', handleSwipeRight);
   $doc.on('click.bgGenSwipe', '.last_mes .swipe_left', handleSwipeLeft);
 
-  try {
-    const jq = window.jQuery || $;
-    const clickEvents = jq?._data?.(document, 'events')?.click;
-    if (Array.isArray(clickEvents) && clickEvents.length >= 2) {
-      const ours = [];
-      for (let i = clickEvents.length - 1; i >= 0; i--) {
-        if (clickEvents[i]?.namespace === 'bgGenSwipe') {
-          ours.unshift(clickEvents.splice(i, 1)[0]);
-        }
-      }
-      if (ours.length > 0) {
-        clickEvents.unshift(...ours);
-      }
-    }
-  } catch (err) {
-    console.warn(LOG, '提升 swipe 处理器优先级失败:', err);
-  }
+  promoteJQueryEventHandlers(document, 'click', 'bgGenSwipe');
 }
 
 export function installInterceptors() {
