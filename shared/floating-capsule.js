@@ -476,99 +476,83 @@ export function createFloatingCapsule({
 }
 
 /**
- * 在模块 renderSettings 中渲染统一的 PC/移动分端胶囊配置表单。
- * 支持通过 renderExtra(extraHost, { device, profile, save }) 插入业务自定义行。
+ * 生成 PC/移动分端悬浮胶囊的声明式 settingsSchema 字段片段。
+ * 支持通过 extraItems({ device, profile, save }) 在「默认形态」与「失焦时」之间插入业务字段。
  */
-export function renderCapsuleSettings(
-  container,
-  { settings, saveSettings, onChange = null, extraDefaults = null, normalizeExtra = null, renderExtra = null },
-) {
-  const P = CSS_PREFIX;
+export function capsuleSettingsSchema({
+  settings,
+  saveSettings,
+  onChange = null,
+  extraDefaults = null,
+  normalizeExtra = null,
+  extraItems = null,
+}) {
   const capsuleCfg = ensureCapsuleConfig(settings, { extraDefaults, normalizeExtra });
   const currentDevice = isCapsuleMobileViewport() ? 'mobile' : 'desktop';
   let editingDevice = currentDevice;
 
-  const renderForm = () => {
-    const profile = capsuleCfg[editingDevice];
-    const segBtn = (group, value, label, currentVal) =>
-      `<button type="button" class="${P}-seg-btn${currentVal === value ? ' is-active' : ''}" data-cap-group="${group}" data-cap-val="${value}">${label}</button>`;
-
-    container.innerHTML = `
-      <div class="${P}-form">
-        <div class="${P}-seg is-full" role="tablist" aria-label="胶囊端切换">
-          <button type="button" class="${P}-seg-btn${editingDevice === 'desktop' ? ' is-active' : ''}" data-cap-tab="desktop">
-            ${currentDevice === 'desktop' ? `<span class="${P}-seg-dot" title="当前设备"></span>` : ''}
-            <span>PC 端</span>
-          </button>
-          <button type="button" class="${P}-seg-btn${editingDevice === 'mobile' ? ' is-active' : ''}" data-cap-tab="mobile">
-            ${currentDevice === 'mobile' ? `<span class="${P}-seg-dot" title="当前设备"></span>` : ''}
-            <span>移动端</span>
-          </button>
-        </div>
-        <div class="${P}-inline-row">
-          <span class="${P}-inline-label">默认形态</span>
-          <div class="${P}-seg">
-            ${segBtn('defaultState', 'disabled', '不启用', profile.defaultState)}
-            ${segBtn('defaultState', 'collapsed', '收纳', profile.defaultState)}
-            ${segBtn('defaultState', 'expanded', '展开', profile.defaultState)}
-          </div>
-        </div>
-        <div class="${P}-cap-extra-slot"></div>
-        <div class="${P}-inline-row">
-          <span class="${P}-inline-label">失焦时</span>
-          <div class="${P}-seg">
-            ${segBtn('onBlur', 'collapsed', '收纳', profile.onBlur)}
-            ${segBtn('onBlur', 'expanded', '展开', profile.onBlur)}
-          </div>
-        </div>
-      </div>
-    `;
-
-    const notifyChange = resetPanelState => {
-      saveSettings?.();
-      if (typeof onChange === 'function') {
-        const liveDevice = isCapsuleMobileViewport() ? 'mobile' : 'desktop';
-        onChange({ editingDevice, isCurrentDevice: liveDevice === editingDevice, resetPanelState });
-      }
-    };
-
-    const extraSlot = container.querySelector(`.${P}-cap-extra-slot`);
-    if (typeof renderExtra === 'function' && extraSlot) {
-      renderExtra(extraSlot, {
-        device: editingDevice,
-        profile,
-        save: (resetPanelState = false) => notifyChange(resetPanelState),
-      });
-      if (!extraSlot.childElementCount) {
-        extraSlot.remove();
-      }
-    } else if (extraSlot) {
-      extraSlot.remove();
+  const notifyChange = resetPanelState => {
+    saveSettings?.();
+    if (typeof onChange === 'function') {
+      const liveDevice = isCapsuleMobileViewport() ? 'mobile' : 'desktop';
+      onChange({ editingDevice, isCurrentDevice: liveDevice === editingDevice, resetPanelState });
     }
-
-    container.querySelectorAll('[data-cap-tab]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const next = btn.getAttribute('data-cap-tab');
-        if (next === 'desktop' || next === 'mobile') {
-          editingDevice = next;
-          renderForm();
-        }
-      });
-    });
-
-    container.querySelectorAll('[data-cap-group]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const group = btn.getAttribute('data-cap-group');
-        const val = btn.getAttribute('data-cap-val');
-        if (!group || !val) return;
-        capsuleCfg[editingDevice][group] = val;
-        renderForm();
-        notifyChange(group === 'defaultState');
-      });
-    });
   };
 
-  renderForm();
+  const getProfile = () => capsuleCfg[editingDevice];
+  const saveExtra = (resetPanelState = false) => notifyChange(resetPanelState);
+
+  const items = [
+    {
+      type: 'segmented',
+      full: true,
+      get: () => editingDevice,
+      set: next => {
+        if (next === 'desktop' || next === 'mobile') editingDevice = next;
+      },
+      options: () => [
+        { value: 'desktop', label: 'PC 端', dot: currentDevice === 'desktop' },
+        { value: 'mobile', label: '移动端', dot: currentDevice === 'mobile' },
+      ],
+    },
+    {
+      type: 'segmented',
+      label: '默认形态',
+      get: () => getProfile().defaultState,
+      set: val => {
+        getProfile().defaultState = val;
+        notifyChange(true);
+      },
+      options: [
+        { value: 'disabled', label: '不启用' },
+        { value: 'collapsed', label: '收纳' },
+        { value: 'expanded', label: '展开' },
+      ],
+    },
+  ];
+
+  if (typeof extraItems === 'function') {
+    const extras = extraItems({
+      getDevice: () => editingDevice,
+      getProfile,
+      save: saveExtra,
+    });
+    if (Array.isArray(extras)) items.push(...extras);
+  }
+
+  items.push({
+    type: 'segmented',
+    label: '失焦时',
+    get: () => getProfile().onBlur,
+    set: val => {
+      getProfile().onBlur = val;
+      notifyChange(false);
+    },
+    options: [
+      { value: 'collapsed', label: '收纳' },
+      { value: 'expanded', label: '展开' },
+    ],
+  });
+
+  return items;
 }

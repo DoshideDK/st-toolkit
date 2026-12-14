@@ -7,7 +7,7 @@
  * 3. 提供左下角选项菜单入口、/compress 斜杠命令与设置面板快捷执行。
  */
 
-import { CSS_PREFIX, LOG_PREFIX } from '../../core/meta.js';
+import { LOG_PREFIX } from '../../core/meta.js';
 import { registerGenerateInterceptor } from '../../core/interceptor.js';
 import { countHistoryTokens, countUserTurns, createCompressionRunner } from './compress.js';
 import {
@@ -18,11 +18,10 @@ import {
   renderAllGhostSummaries,
   syncGhostAnchors,
 } from './ghost.js';
-import { createSettingsUI } from './settings-ui.js';
+import { createSettingsSchema } from './settings-ui.js';
 
 const LOG = `${LOG_PREFIX}[上下文压缩]`;
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
-const MENU_EVENT_NS = `.${CSS_PREFIX}ContextCompressMenu`;
 const MENU_ITEM_ID = 'option_compress_context';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -103,22 +102,6 @@ function ensureAndMigrateSettings(modCtx) {
         s[key][sub] = structuredClone(DEFAULT_SETTINGS[key][sub]);
       }
     }
-  }
-}
-
-function syncMenuButton(modCtx) {
-  const want = Boolean(modCtx && modCtx.settings.menuCompress);
-  if (want && !$(`#${MENU_ITEM_ID}`).length) {
-    const html = `
-      <a id="${MENU_ITEM_ID}" class="interactable" tabindex="0">
-        <i class="fa-lg fa-solid fa-file-zipper"></i>
-        <span>压缩上下文</span>
-      </a>`;
-    const $anchor = $('#option_continue');
-    if ($anchor.length) $anchor.first().after(html);
-    else $('#options .options-content').append(html);
-  } else if (!want) {
-    $(`#${MENU_ITEM_ID}`).remove();
   }
 }
 
@@ -218,12 +201,23 @@ export default {
   defaultSettings: structuredClone(DEFAULT_SETTINGS),
   service,
 
-  renderSettings(container, ctx) {
-    ensureAndMigrateSettings(ctx);
-    settingsUi = createSettingsUI(container, ctx, {
-      onMenuOptionChange: () => {
-        if (activeCtx) syncMenuButton(activeCtx);
+  entries: [
+    {
+      id: MENU_ITEM_ID,
+      slot: 'options',
+      label: '压缩上下文',
+      icon: 'fa-solid fa-file-zipper',
+      after: '#option_continue',
+      when: s => Boolean(s.menuCompress),
+      onClick: () => {
+        runner?.runCompression().catch(e => console.error(LOG, e));
       },
+    },
+  ],
+
+  settingsSchema(ctx) {
+    ensureAndMigrateSettings(ctx);
+    settingsUi = createSettingsSchema(ctx, {
       onRunCompress: count => {
         if (!runner) {
           toastr.warning('请先启用「上下文压缩」模块');
@@ -232,6 +226,7 @@ export default {
         runner.runCompression(count).catch(e => console.error(LOG, e));
       },
     });
+    return settingsUi;
   },
 
   enable(ctx) {
@@ -260,24 +255,7 @@ export default {
       }),
     );
 
-    // 3. 左下角选项菜单按钮与点击委托
-    syncMenuButton(ctx);
-    $(document)
-      .off(MENU_EVENT_NS)
-      .on(`click${MENU_EVENT_NS}`, `#${MENU_ITEM_ID}`, () => {
-        try {
-          $('#options').hide();
-        } catch {
-          // 忽略
-        }
-        runner?.runCompression().catch(e => console.error(LOG, e));
-      });
-    ctx.onCleanup(() => {
-      $(document).off(MENU_EVENT_NS);
-      $(`#${MENU_ITEM_ID}`).remove();
-    });
-
-    // 4. 注册 /compress 斜杠命令
+    // 3. 注册 /compress 斜杠命令
     ctx.onCleanup(registerSlashCommand(ctx));
 
     // 5. 兼容外部刷新钩子 + 内部 bus 事件（供 swipe-branch 等联动刷新）

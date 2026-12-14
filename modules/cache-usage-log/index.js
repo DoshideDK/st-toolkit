@@ -319,68 +319,57 @@ export default {
     records: [],
   },
 
-  renderSettings(container, ctx) {
-    const s = ctx.settings;
-    const P = CSS_PREFIX;
-    container.innerHTML = `
-      <div class="${P}-form">
-        <label class="${P}-row" for="cul_badge">
-          <span class="${P}-row-text">
-            <span class="${P}-row-title">在消息旁显示用量条</span>
-          </span>
-          <span class="${P}-switch is-sm">
-            <input id="cul_badge" type="checkbox" ${s.showBadge ? 'checked' : ''} />
-            <span class="${P}-switch-track" aria-hidden="true"></span>
-          </span>
-        </label>
-        <div class="${P}-field">
-          <label class="${P}-field-label" for="cul_mode">缓存统计口径</label>
-          <select id="cul_mode" class="${P}-select">
-            <option value="auto">自动识别</option>
-            <option value="separate_from_input">不含缓存：↑ = input · 原生 Claude</option>
-            <option value="included_in_input">含缓存：↑ = input − R − W · OpenAI 等</option>
-            <option value="read_included_creation_separate">含读取不含写入：↑ = input − R</option>
-          </select>
-        </div>
-        <div class="${P}-actions">
-          <button type="button" id="cul_export" class="${P}-btn">
-            <i class="fa-solid fa-download"></i>
-            <span>导出 JSON</span>
-          </button>
-          <button type="button" id="cul_clear" class="${P}-btn ${P}-btn-danger">
-            <i class="fa-solid fa-trash-can"></i>
-            <span>清空记录</span>
-          </button>
-        </div>
-      </div>
-    `;
-
-    const $c = $(container);
-    $c.find('#cul_badge').on('change', function () {
-      s.showBadge = this.checked;
-      ctx.saveSettings();
-      renderAllBadges();
-    });
-    $c.find('#cul_mode')
-      .val(s.cacheInputMode || 'auto')
-      .on('change', function () {
-        s.cacheInputMode = this.value;
-        ctx.saveSettings();
-      });
-    $c.find('#cul_clear').on('click', () => {
-      s.records = [];
-      ctx.saveSettings();
-      toastr.info('已清空缓存用量记录', '缓存用量记录');
-    });
-    $c.find('#cul_export').on('click', () => {
-      const blob = new Blob([JSON.stringify(s.records || [], null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `cache-usage-${Date.now()}.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    });
-  },
+  settingsSchema: [
+    {
+      type: 'switch',
+      key: 'showBadge',
+      title: '在消息旁显示用量条',
+      defaultValue: true,
+      onChange: () => renderAllBadges(),
+    },
+    {
+      type: 'select',
+      key: 'cacheInputMode',
+      label: '缓存统计口径',
+      defaultValue: 'auto',
+      searchable: false,
+      options: [
+        { value: 'auto', label: '自动识别' },
+        { value: 'separate_from_input', label: '不含缓存：↑ = input · 原生 Claude' },
+        { value: 'included_in_input', label: '含缓存：↑ = input − R − W · OpenAI 等' },
+        { value: 'read_included_creation_separate', label: '含读取不含写入：↑ = input − R' },
+      ],
+    },
+    {
+      type: 'actions',
+      buttons: [
+        {
+          label: '导出 JSON',
+          icon: 'download',
+          onClick: ctx => {
+            const blob = new Blob([JSON.stringify(ctx.settings.records || [], null, 2)], {
+              type: 'application/json',
+            });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `cache-usage-${Date.now()}.json`;
+            a.click();
+            URL.revokeObjectURL(a.href);
+          },
+        },
+        {
+          label: '清空记录',
+          icon: 'trash',
+          variant: 'danger',
+          onClick: ctx => {
+            ctx.settings.records = [];
+            ctx.saveSettings();
+            toastr.info('已清空缓存用量记录', '缓存用量记录');
+          },
+        },
+      ],
+    },
+  ],
 
   enable(ctx) {
     modCtx = ctx;

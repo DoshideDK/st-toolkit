@@ -7,6 +7,9 @@ import BranchExplorerModal from '../modules/branch-explorer/BranchExplorerModal.
 import { createBranchExplorerUI } from '../modules/branch-explorer/ui.js';
 import SnapshotManagerWindow from '../modules/snapshot-manager/SnapshotManagerWindow.vue';
 import { createSnapshotManagerUI } from '../modules/snapshot-manager/ui.js';
+import StkSelect from '../shared/ui/StkSelect.vue';
+import StkSettingsPanel from '../shared/ui/StkSettingsPanel.vue';
+import { mountModuleEntries } from '../shared/entry-slots.js';
 
 function setupBrowserStubs() {
   globalThis.toastr = {
@@ -496,24 +499,292 @@ describe('Vue + Shadow DOM 静态回归门禁', () => {
     expect(violations).toEqual([]);
   });
 
-  it('Reka UI 弹层根组件须声明 :modal="false"，且虚拟列表不得使用内联 :ref 调用 measureElement', () => {
+  it('Reka UI 弹层根组件须声明 :modal="false"、禁用阻塞性 SelectRoot 与原生 <select>，且虚拟列表不得使用内联 :ref', () => {
     const violations = [];
     for (const file of collectVueFiles()) {
       const rel = path.relative(repoRoot, file);
       const content = fs.readFileSync(file, 'utf8');
-      for (const m of content.matchAll(/<(DialogRoot|DropdownMenuRoot)\b[^>]*>/g)) {
+      for (const m of content.matchAll(/<(DialogRoot|DropdownMenuRoot|PopoverRoot)\b[^>]*>/g)) {
         if (!/:modal\s*=\s*"false"/.test(m[0])) {
           violations.push(`${rel}: ${m[1]} 缺少 :modal="false"`);
         }
+      }
+      if (/<SelectRoot\b/.test(content)) {
+        violations.push(`${rel}: 禁止使用阻塞性 Reka SelectRoot，请统一使用 StkSelect`);
       }
       if (/:ref\s*=\s*"[^"]*measureElement/.test(content)) {
         violations.push(`${rel}: 禁止对 measureElement 使用内联 :ref`);
       }
     }
+    const scanJsDirs = ['core', 'shared', 'modules'];
+    const walkJs = dir => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkJs(full);
+        else if (entry.name.endsWith('.js') || entry.name.endsWith('.vue')) {
+          const text = fs.readFileSync(full, 'utf8');
+          if (/<select[\s>]/i.test(text)) {
+            violations.push(`${path.relative(repoRoot, full)}: 禁止在业务/UI 代码中使用原生 <select>`);
+          }
+        }
+      }
+    };
+    for (const d of scanJsDirs) walkJs(path.join(repoRoot, d));
+
     const shadowBase = fs.readFileSync(path.join(repoRoot, 'shared/shadow-base.css'), 'utf8');
     if (/\ball\s*:\s*initial\b/.test(shadowBase)) {
       violations.push('shared/shadow-base.css: 禁止使用 all: initial 切断 --SmartTheme* 继承');
     }
     expect(violations).toEqual([]);
+  });
+});
+
+describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
+  it('StkSelect 支持空字符串值、搜索过滤、自定义输入且不触发 aria-hidden 侵入', async () => {
+    const hostSibling = document.createElement('div');
+    hostSibling.id = 'sheld';
+    document.body.appendChild(hostSibling);
+
+    const inlineWrap = document.createElement('div');
+    document.body.appendChild(inlineWrap);
+
+    let selected = '';
+    const onOpen = vi.fn();
+    const handle = mountShadowApp(
+      StkSelect,
+      {
+        modelValue: selected,
+        emptyLabel: '跟随当前预设',
+        searchable: true,
+        allowCustom: true,
+        options: [
+          { value: 'claude-3-7', label: 'Claude 3.7 Sonnet' },
+          { value: 'deepseek-chat', label: 'DeepSeek Chat' },
+        ],
+        'onUpdate:modelValue': v => {
+          selected = v;
+          handle.updateProps({ modelValue: v });
+        },
+        onOpen,
+      },
+      { target: inlineWrap, injectCss: false, bodyPortal: true, isolateKeyboard: 'editable' },
+    );
+
+    await nextTick();
+    expect(handle.shadowRoot.textContent).toContain('跟随当前预设');
+    expect(handle.portalHost?.parentElement).toBe(document.body);
+
+    // 点击展开下拉，不触发 aria-hidden 或 body 滚动锁定
+    handle.shadowRoot.querySelector('button').click();
+    await new Promise(r => setTimeout(r, 30));
+    await flushTicks(4);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(hostSibling.getAttribute('aria-hidden')).toBeNull();
+    expect(document.body.style.overflow).not.toBe('hidden');
+    expect(handle.portalRoot.textContent).toContain('Claude 3.7 Sonnet');
+    expect(handle.portalRoot.textContent).toContain('DeepSeek Chat');
+
+    // 搜索过滤 + 自定义值选择
+    const searchInput = handle.portalRoot.querySelector('input[type="text"]');
+    expect(searchInput).toBeTruthy();
+    searchInput.value = 'my-custom-model';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushTicks(2);
+    expect(handle.portalRoot.textContent).toContain('使用「my-custom-model」');
+
+    // 编辑态按键隔离同样作用于 bodyPortal 内的搜索框
+    const outerKey = vi.fn();
+    document.body.addEventListener('keydown', outerKey);
+    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, composed: true }));
+    expect(outerKey).not.toHaveBeenCalled();
+    document.body.removeEventListener('keydown', outerKey);
+
+    const customBtn = Array.from(handle.portalRoot.querySelectorAll('[role="option"]')).find(b =>
+      b.textContent?.includes('my-custom-model'),
+    );
+    customBtn.click();
+    await flushTicks(2);
+    expect(selected).toBe('my-custom-model');
+
+    handle.unmount();
+    expect(handle.portalHost.parentElement).toBeNull();
+    hostSibling.remove();
+    inlineWrap.remove();
+  });
+
+  it('StkSettingsPanel 渲染声明式字段、读写嵌套路径、条件显隐并自动同步 entries', async () => {
+    const saveSettings = vi.fn();
+    const syncEntries = vi.fn();
+    const onExpand = vi.fn();
+    const settings = {
+      enabled: true,
+      flag: false,
+      mode: 'a',
+      nested: { enabled: false, name: 'init' },
+    };
+
+    const fakeMod = {
+      id: 'demo_mod',
+      name: '示例模块',
+      description: '用于验证声明式设置引擎',
+      enabled: true,
+      active: true,
+      hasSettingsUI: true,
+      settings,
+      def: {
+        id: 'demo_mod',
+        settingsSchema: () => ({
+          onExpand,
+          items: [
+            { type: 'switch', key: 'flag', title: '启用开关' },
+            {
+              type: 'segmented',
+              key: 'mode',
+              label: '模式',
+              options: [
+                { value: 'a', label: '模式 A' },
+                { value: 'b', label: '模式 B' },
+              ],
+            },
+            { type: 'switch', key: 'nested.enabled', title: '展开高级盒' },
+            {
+              type: 'box',
+              visible: s => Boolean(s.nested?.enabled),
+              items: [{ type: 'text', key: 'nested.name', label: '嵌套名称' }],
+            },
+          ],
+        }),
+      },
+    };
+
+    const fakeRegistry = {
+      list: () => [fakeMod],
+      toggle: vi.fn((_id, next) => {
+        fakeMod.enabled = next;
+      }),
+      syncEntries,
+      getReadonlyContext: () => ({ id: 'demo_mod', settings, saveSettings }),
+    };
+
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const handle = mountShadowApp(
+      StkSettingsPanel,
+      { registry: fakeRegistry },
+      { target, injectCss: false, bodyPortal: true },
+    );
+
+    await flushTicks(2);
+    expect(handle.shadowRoot.textContent).toContain('示例模块');
+    expect(handle.shadowRoot.textContent).toContain('已启用 1 / 1');
+    // 折叠态未展开，onExpand 尚未调用
+    expect(onExpand).not.toHaveBeenCalled();
+
+    // 点击模块头部展开设置区
+    const head = handle.shadowRoot.querySelector('[data-module-id="demo_mod"] > div');
+    head.click();
+    await flushTicks(3);
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(handle.shadowRoot.textContent).toContain('启用开关');
+    expect(handle.shadowRoot.textContent).not.toContain('嵌套名称');
+
+    // 切换分段按钮
+    const modeB = Array.from(handle.shadowRoot.querySelectorAll('[role="tab"]')).find(b =>
+      b.textContent?.includes('模式 B'),
+    );
+    modeB.click();
+    await flushTicks(2);
+    expect(settings.mode).toBe('b');
+    expect(saveSettings).toHaveBeenCalled();
+    expect(syncEntries).toHaveBeenCalledWith('demo_mod');
+
+    // 打开嵌套开关，条件 box 立即显现并支持嵌套路径写入
+    const nestedRow = Array.from(handle.shadowRoot.querySelectorAll('span')).find(s =>
+      s.textContent?.trim() === '展开高级盒',
+    );
+    nestedRow.click();
+    await flushTicks(2);
+    expect(settings.nested.enabled).toBe(true);
+    expect(handle.shadowRoot.textContent).toContain('嵌套名称');
+
+    const textInput = handle.shadowRoot.querySelector('input[type="text"]');
+    textInput.value = 'updated';
+    textInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushTicks(2);
+    expect(settings.nested.name).toBe('updated');
+
+    handle.unmount();
+    target.remove();
+  });
+
+  it('mountModuleEntries 统一管理 wand / qr / options 槽位、when 显隐同步、快捷键与彻底清理', () => {
+    document.body.innerHTML = `
+      <div id="extensionsMenu"></div>
+      <div id="send_form"></div>
+      <div id="options"><div class="options-content"><a id="option_continue"></a></div></div>
+    `;
+
+    const onWand = vi.fn();
+    const onQr = vi.fn();
+    const onOptions = vi.fn();
+    const onShortcut = vi.fn();
+    const ctx = {
+      settings: { showQr: false, showOpt: true, allowKey: true },
+      st: { getContext: () => ({ extensionSettings: {} }) },
+    };
+
+    const handle = mountModuleEntries(
+      'test_mod',
+      {
+        entries: [
+          { id: 't_wand', slot: 'wand', label: '魔棒入口', icon: 'fa-solid fa-star', onClick: onWand },
+          { id: 't_qr', slot: 'qr', label: 'QR入口', when: s => s.showQr, onClick: onQr },
+          {
+            id: 't_opt',
+            slot: 'options',
+            label: '选项入口',
+            icon: 'fa-solid fa-bolt',
+            after: '#option_continue',
+            when: s => s.showOpt,
+            onClick: onOptions,
+          },
+        ],
+        shortcuts: [{ combo: 'Mod+Shift+K', when: s => s.allowKey, onTrigger: onShortcut }],
+      },
+      ctx,
+    );
+
+    expect(document.getElementById('t_wand')).toBeTruthy();
+    expect(document.getElementById('t_qr')).toBeNull();
+    expect(document.getElementById('t_opt')).toBeTruthy();
+    expect(document.getElementById('option_continue').nextElementSibling?.id).toBe('t_opt');
+
+    document.getElementById('t_wand').click();
+    expect(onWand).toHaveBeenCalledTimes(1);
+    document.getElementById('t_opt').click();
+    expect(onOptions).toHaveBeenCalledTimes(1);
+
+    // 动态切换 when 并 sync()
+    ctx.settings.showQr = true;
+    ctx.settings.showOpt = false;
+    handle.sync();
+    expect(document.getElementById('t_qr')).toBeTruthy();
+    expect(document.getElementById('t_opt')).toBeNull();
+    document.getElementById('t_qr').click();
+    expect(onQr).toHaveBeenCalledTimes(1);
+
+    // 快捷键触发与条件关闭
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', ctrlKey: true, shiftKey: true, bubbles: true }));
+    expect(onShortcut).toHaveBeenCalledTimes(1);
+    ctx.settings.allowKey = false;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', ctrlKey: true, shiftKey: true, bubbles: true }));
+    expect(onShortcut).toHaveBeenCalledTimes(1);
+
+    // 彻底卸载清理
+    handle.dispose();
+    expect(document.getElementById('t_wand')).toBeNull();
+    expect(document.getElementById('t_qr')).toBeNull();
+    expect(document.querySelector('#send_form #qr--bar')).toBeNull();
   });
 });

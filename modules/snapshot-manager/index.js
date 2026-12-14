@@ -6,28 +6,18 @@
  * - 复用 SillyTavern 内置「API 连接配置 (Connection Manager)」，记录连接名并可选绑定世界书组合一键切换。
  * - 浮动可拖动/缩放窗口，支持拖拽排序、双击重命名与 JSON 备份导入导出（兼容旧版酒馆助手脚本备份）。
  */
-import { CSS_PREFIX } from '../../core/meta.js';
-import { createQrButton } from '../../shared/qr-button.js';
 import { createSnapshotManagerUI } from './ui.js';
 
 const LEGACY_LOCAL_KEY = 'wbm.settings.v1';
-const MENU_ITEM_ID = 'wbm_menu_item';
 
 let uiController = null;
-let qrController = null;
-let settingsSummaryEl = null;
 let currentCtx = null;
 
-function updateSettingsSummary() {
-  if (!settingsSummaryEl || !currentCtx) return;
-  const wbCount = Array.isArray(currentCtx.settings.worldbookPresets) ? currentCtx.settings.worldbookPresets.length : 0;
-  const cpCount = Array.isArray(currentCtx.settings.connectionSnapshots)
-    ? currentCtx.settings.connectionSnapshots.length
-    : 0;
-  const chCount = Array.isArray(currentCtx.settings.characterSnapshots)
-    ? currentCtx.settings.characterSnapshots.length
-    : 0;
-  settingsSummaryEl.textContent = `已保存：全局世界书 ${wbCount} 个 · 连接预设 ${cpCount} 个 · 角色快照 ${chCount} 个`;
+function formatSettingsSummary(settings) {
+  const wbCount = Array.isArray(settings?.worldbookPresets) ? settings.worldbookPresets.length : 0;
+  const cpCount = Array.isArray(settings?.connectionSnapshots) ? settings.connectionSnapshots.length : 0;
+  const chCount = Array.isArray(settings?.characterSnapshots) ? settings.characterSnapshots.length : 0;
+  return `已保存：全局世界书 ${wbCount} 个 · 连接预设 ${cpCount} 个 · 角色快照 ${chCount} 个`;
 }
 
 /**
@@ -67,25 +57,6 @@ function migrateLegacyLocalStorageIfNeeded(ctx) {
   }
 }
 
-function mountExtensionsMenuEntry(onClick) {
-  const $menu = $('#extensionsMenu');
-  if (!$menu.length || $(`#${MENU_ITEM_ID}`).length) return;
-  const $item = $(`
-    <div id="${MENU_ITEM_ID}" class="list-group-item flex-container flexGap5 interactable wbm-menu-item" title="快照管理器">
-      <i class="fa-solid fa-book-atlas"></i>
-      <span>快照管理器</span>
-    </div>`);
-  $item.on('click', () => {
-    $menu.fadeOut(150);
-    onClick();
-  });
-  $menu.append($item);
-}
-
-function unmountExtensionsMenuEntry() {
-  $(`#${MENU_ITEM_ID}`).remove();
-}
-
 export default {
   id: 'snapshot-manager',
   name: '快照管理器',
@@ -105,63 +76,45 @@ export default {
     toggle: () => uiController?.toggle(),
   },
 
-  renderSettings(container, ctx) {
-    currentCtx = ctx;
-    const P = CSS_PREFIX;
-    const showQr = ctx.settings.showQrButton !== false;
-    container.innerHTML = `
-      <div class="${P}-form">
-        <label class="${P}-row" for="wbm_settings_qr">
-          <span class="${P}-row-text">
-            <span class="${P}-row-title">在快捷回复栏显示入口</span>
-          </span>
-          <span class="${P}-switch is-sm">
-            <input type="checkbox" id="wbm_settings_qr" ${showQr ? 'checked' : ''} />
-            <span class="${P}-switch-track" aria-hidden="true"></span>
-          </span>
-        </label>
-        <div class="${P}-meta" id="wbm_settings_summary"></div>
-      </div>
-    `;
-    settingsSummaryEl = container.querySelector('#wbm_settings_summary');
-    updateSettingsSummary();
+  entries: [
+    {
+      id: 'wbm_menu_item',
+      slot: 'wand',
+      label: '快照管理器',
+      icon: 'fa-solid fa-book-atlas',
+      extraClass: 'wbm-menu-item',
+      onClick: () => uiController?.toggle(),
+    },
+    {
+      id: 'wbm_qr_button',
+      slot: 'qr',
+      label: '快照管理器',
+      when: s => s.showQrButton !== false,
+      onClick: () => uiController?.toggle(),
+    },
+  ],
 
-    container.querySelector('#wbm_settings_qr')?.addEventListener('change', event => {
-      const checked = Boolean(event.target.checked);
-      ctx.settings.showQrButton = checked;
-      ctx.saveSettings();
-      qrController?.setVisible(checked);
-    });
-  },
+  settingsSchema: [
+    {
+      type: 'switch',
+      key: 'showQrButton',
+      title: '在快捷回复栏显示入口',
+      defaultValue: true,
+    },
+    {
+      type: 'meta',
+      text: s => formatSettingsSummary(s),
+    },
+  ],
 
   enable(ctx) {
     currentCtx = ctx;
     migrateLegacyLocalStorageIfNeeded(ctx);
 
     uiController = createSnapshotManagerUI(ctx, {
-      onDataChanged: updateSettingsSummary,
+      onDataChanged: () => currentCtx?.refreshSettings(),
     });
-    updateSettingsSummary();
-
-    qrController = createQrButton(ctx, {
-      id: 'wbm_qr_button',
-      label: '快照管理器',
-      title: '快照管理器',
-      fallbackBarClass: 'wbm-qr-bar',
-      wrapperClass: 'wbm-qr-buttons',
-      eventNs: 'wbm_qr_combined',
-      onClick: () => uiController?.toggle(),
-    });
-    if (ctx.settings.showQrButton !== false) {
-      qrController.mount();
-    }
-    ctx.onCleanup(() => {
-      qrController?.unmount();
-      qrController = null;
-    });
-
-    mountExtensionsMenuEntry(() => uiController?.toggle());
-    ctx.onCleanup(unmountExtensionsMenuEntry);
+    currentCtx.refreshSettings();
 
     const stCtx = ctx.st.getContext();
     const ev = stCtx.eventTypes || {};
@@ -204,6 +157,5 @@ export default {
       uiController.destroy();
       uiController = null;
     }
-    unmountExtensionsMenuEntry();
   },
 };

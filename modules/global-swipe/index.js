@@ -612,72 +612,51 @@ export default {
     allowCreateOnRight: true,
   },
 
-  renderSettings(container, ctx) {
-    const s = ctx.settings;
-    const P = CSS_PREFIX;
-    const ID = `${P}_gs`;
-
-    container.innerHTML = `
-      <div class="${P}-form">
-        <div class="${P}-field">
-          <label class="${P}-field-label" for="${ID}_branch_mode">切换行为模式</label>
-          <select id="${ID}_branch_mode" class="${P}-select">
-            <option value="dependency">依赖分支模式：随 Swipe 切换后续楼层</option>
-            <option value="inplace">原地替换模式：仅替换当前楼层</option>
-          </select>
-          <div class="${P}-hint">依赖分支模式下，切换 Swipe 会自动收起并还原对应的后续对话分支。</div>
-        </div>
-        <div class="${P}-field">
-          <label class="${P}-field-label" for="${ID}_display_mode">历史楼层控件显示</label>
-          <select id="${ID}_display_mode" class="${P}-select">
-            <option value="multi">仅多 Swipe 楼层显示</option>
-            <option value="all">所有历史 AI 楼层始终显示</option>
-            <option value="hover">鼠标悬停时显示</option>
-          </select>
-        </div>
-        <label class="${P}-row" for="${ID}_allow_create">
-          <span class="${P}-row-text">
-            <span class="${P}-row-title">末条点右箭头直接后台新建 Swipe</span>
-            <span class="${P}-hint">需启用「后台生成」；关闭后将循环切回第 1 条。</span>
-          </span>
-          <span class="${P}-switch is-sm">
-            <input id="${ID}_allow_create" type="checkbox" ${s.allowCreateOnRight !== false ? 'checked' : ''} />
-            <span class="${P}-switch-track" aria-hidden="true"></span>
-          </span>
-        </label>
-      </div>
-    `;
-
-    const $c = $(container);
-    $c.find(`#${ID}_branch_mode`)
-      .val(s.branchMode || 'dependency')
-      .on('change', function () {
-        s.branchMode = this.value;
-        ctx.saveSettings();
-        if (activeCtx) {
-          scheduleRefreshAll(activeCtx);
-        }
-      });
-
-    $c.find(`#${ID}_display_mode`)
-      .val(s.displayMode || 'multi')
-      .on('change', function () {
-        s.displayMode = this.value;
-        ctx.saveSettings();
+  settingsSchema: [
+    {
+      type: 'select',
+      key: 'branchMode',
+      label: '切换行为模式',
+      defaultValue: 'dependency',
+      searchable: false,
+      hint: '依赖分支模式下，切换 Swipe 会自动收起并还原对应的后续对话分支。',
+      options: [
+        { value: 'dependency', label: '依赖分支模式：随 Swipe 切换后续楼层' },
+        { value: 'inplace', label: '原地替换模式：仅替换当前楼层' },
+      ],
+      onChange: () => {
+        if (activeCtx) scheduleRefreshAll(activeCtx);
+      },
+    },
+    {
+      type: 'select',
+      key: 'displayMode',
+      label: '历史楼层控件显示',
+      defaultValue: 'multi',
+      searchable: false,
+      options: [
+        { value: 'multi', label: '仅多 Swipe 楼层显示' },
+        { value: 'all', label: '所有历史 AI 楼层始终显示' },
+        { value: 'hover', label: '鼠标悬停时显示' },
+      ],
+      onChange: (_val, s) => {
         if (activeCtx) {
           syncBodyClasses(s);
           scheduleRefreshAll(activeCtx);
         }
-      });
-
-    $c.find(`#${ID}_allow_create`).on('change', function () {
-      s.allowCreateOnRight = this.checked;
-      ctx.saveSettings();
-      if (activeCtx) {
-        scheduleRefreshAll(activeCtx);
-      }
-    });
-  },
+      },
+    },
+    {
+      type: 'switch',
+      key: 'allowCreateOnRight',
+      title: '末条点右箭头直接后台新建 Swipe',
+      hint: '需启用「后台生成」；关闭后将循环切回第 1 条。',
+      defaultValue: true,
+      onChange: () => {
+        if (activeCtx) scheduleRefreshAll(activeCtx);
+      },
+    },
+  ],
 
   enable(ctx) {
     activeCtx = ctx;

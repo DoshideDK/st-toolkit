@@ -93,6 +93,8 @@ function isEditableElement(node) {
 
 /**
  * 在独立 Shadow DOM 中挂载 Vue 3 组件，返回可热更新 props 与彻底卸载的句柄。
+ * 当组件嵌套在滚动容器（如 ST 扩展抽屉）内时，传入 bodyPortal: true 可将
+ * Reka UI Portal 挂载到 document.body 顶层的独立 ShadowRoot，避免弹层被裁切。
  */
 export function mountShadowApp(Component, initialProps = {}, options = {}) {
   const {
@@ -102,17 +104,22 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     cssText = null,
     isolateKeyboard = 'editable',
     hostVars = null,
+    bodyPortal = false,
   } = options;
+
+  const applyHostVars = el => {
+    if (hostVars && typeof hostVars === 'object') {
+      for (const [key, val] of Object.entries(hostVars)) {
+        el.style.setProperty(key, val);
+      }
+    }
+  };
 
   const host = document.createElement('div');
   if (id) host.id = id;
   host.className = `${CSS_PREFIX}-shadow-host`;
   host.style.setProperty('display', 'contents', 'important');
-  if (hostVars && typeof hostVars === 'object') {
-    for (const [key, val] of Object.entries(hostVars)) {
-      host.style.setProperty(key, val);
-    }
-  }
+  applyHostVars(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });
 
@@ -125,9 +132,26 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
   appRoot.className = `${CSS_PREFIX}-app-root`;
   shadowRoot.appendChild(appRoot);
 
+  let portalHost = null;
+  let portalShadowRoot = null;
   const portalRoot = document.createElement('div');
   portalRoot.className = `${CSS_PREFIX}-portal-root`;
-  shadowRoot.appendChild(portalRoot);
+
+  if (bodyPortal && target !== document.body && document.body) {
+    portalHost = document.createElement('div');
+    if (id) portalHost.id = `${id}_portal`;
+    portalHost.className = `${CSS_PREFIX}-shadow-portal-host`;
+    portalHost.style.setProperty('display', 'contents', 'important');
+    applyHostVars(portalHost);
+    portalShadowRoot = portalHost.attachShadow({ mode: 'open' });
+    if (injectCss) {
+      attachShadowStyles(portalShadowRoot, cssText);
+    }
+    portalShadowRoot.appendChild(portalRoot);
+    document.body.appendChild(portalHost);
+  } else {
+    shadowRoot.appendChild(portalRoot);
+  }
 
   const onKeyEvent = e => {
     if (isolateKeyboard === 'none') return;
@@ -141,10 +165,13 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     }
   };
 
+  const keyRoots = portalShadowRoot ? [shadowRoot, portalShadowRoot] : [shadowRoot];
   if (isolateKeyboard !== 'none') {
-    shadowRoot.addEventListener('keydown', onKeyEvent);
-    shadowRoot.addEventListener('keyup', onKeyEvent);
-    shadowRoot.addEventListener('keypress', onKeyEvent);
+    for (const root of keyRoots) {
+      root.addEventListener('keydown', onKeyEvent);
+      root.addEventListener('keyup', onKeyEvent);
+      root.addEventListener('keypress', onKeyEvent);
+    }
   }
 
   const propsState = reactive({ ...(initialProps || {}) });
@@ -165,6 +192,8 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     host,
     shadowRoot,
     portalRoot,
+    portalHost,
+    portalShadowRoot,
     updateProps(nextProps = {}) {
       if (unmounted) return;
       Object.assign(propsState, nextProps);
@@ -173,14 +202,17 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
       if (unmounted) return;
       unmounted = true;
       if (isolateKeyboard !== 'none') {
-        shadowRoot.removeEventListener('keydown', onKeyEvent);
-        shadowRoot.removeEventListener('keyup', onKeyEvent);
-        shadowRoot.removeEventListener('keypress', onKeyEvent);
+        for (const root of keyRoots) {
+          root.removeEventListener('keydown', onKeyEvent);
+          root.removeEventListener('keyup', onKeyEvent);
+          root.removeEventListener('keypress', onKeyEvent);
+        }
       }
       try {
         app.unmount();
       } finally {
         host.remove();
+        portalHost?.remove();
       }
     },
   };

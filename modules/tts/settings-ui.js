@@ -1,17 +1,14 @@
 /**
- * TTS Gateway 设置面板（纯听书模式：仅管理网关连接、后端预设选择与客户端播报偏好）。
+ * TTS Gateway 声明式设置面板（纯听书模式：管理网关连接、后端预设与客户端播报偏好）。
  */
 
-import { CSS_PREFIX } from '../../core/meta.js';
 import {
   AUDIO_FORMATS,
   DEFAULT_GATEWAY_SETTINGS,
   fetchListeningPresets,
 } from './gateway-client.js';
-import { createPickerManager } from './picker.js';
 
-export function renderGatewayTtsSettings(
-  container,
+export function createTtsSettingsSchema(
   ctx,
   {
     getGatewaySettings,
@@ -20,153 +17,26 @@ export function renderGatewayTtsSettings(
     onPresetSyncRegister,
   } = {},
 ) {
-  const P = CSS_PREFIX;
-  const ID = `${P}_gwtts`;
-  const s = ctx.settings;
-
-  container.innerHTML = `
-    <div class="${P}-form">
-      <div class="${P}-field">
-        <div class="${P}-inline-row">
-          <span class="${P}-field-label">网关连接</span>
-          <button type="button" id="${ID}_refresh_gateway" class="stk-tts-icon-btn is-sm" title="刷新预设列表">
-            <i class="fa-solid fa-rotate" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="stk-tts-pair">
-          <input id="${ID}_endpoint" type="text" class="${P}-input" placeholder="http://127.0.0.1:8000" />
-          <input id="${ID}_token" type="password" class="${P}-input" placeholder="API Token，可选" autocomplete="off" />
-        </div>
-        <p class="${P}-hint" id="${ID}_gateway_status">未连接</p>
-      </div>
-
-      <div class="${P}-field">
-        <span class="${P}-field-label">听书预设</span>
-        <div class="stk-tts-pair" id="${ID}_preset_pair"></div>
-      </div>
-
-      <div class="${P}-divider"></div>
-
-      <div class="${P}-field">
-        <span class="${P}-field-label">格式 / 播报队列</span>
-        <div class="stk-tts-pair" id="${ID}_format_queue_pair"></div>
-      </div>
-
-      <label class="${P}-row" for="${ID}_stream">
-        <span class="${P}-row-text">
-          <span class="${P}-row-title">流式播放</span>
-        </span>
-        <span class="${P}-switch is-sm">
-          <input id="${ID}_stream" type="checkbox" />
-          <span class="${P}-switch-track" aria-hidden="true"></span>
-        </span>
-      </label>
-
-      <label class="${P}-row" for="${ID}_auto_play">
-        <span class="${P}-row-text">
-          <span class="${P}-row-title">自动播报</span>
-        </span>
-        <span class="${P}-switch is-sm">
-          <input id="${ID}_auto_play" type="checkbox" />
-          <span class="${P}-switch-track" aria-hidden="true"></span>
-        </span>
-      </label>
-
-      <label class="${P}-row" for="${ID}_narrate_user">
-        <span class="${P}-row-text">
-          <span class="${P}-row-title">播报用户消息</span>
-        </span>
-        <span class="${P}-switch is-sm">
-          <input id="${ID}_narrate_user" type="checkbox" />
-          <span class="${P}-switch-track" aria-hidden="true"></span>
-        </span>
-      </label>
-    </div>
-  `;
-
-  const $endpoint = container.querySelector(`#${ID}_endpoint`);
-  const $token = container.querySelector(`#${ID}_token`);
-  const $presetPair = container.querySelector(`#${ID}_preset_pair`);
-  const $formatQueuePair = container.querySelector(`#${ID}_format_queue_pair`);
-  const $stream = container.querySelector(`#${ID}_stream`);
-  const $autoPlay = container.querySelector(`#${ID}_auto_play`);
-  const $narrateUser = container.querySelector(`#${ID}_narrate_user`);
-  const $refreshBtn = container.querySelector(`#${ID}_refresh_gateway`);
-  const $status = container.querySelector(`#${ID}_gateway_status`);
-
   let cachedPresets = [];
+  let gatewayStatus = '未连接';
+  let refreshing = false;
   let debounceTimer = null;
-  const pickers = createPickerManager();
 
   const presetOptions = () => cachedPresets.map(p => ({ value: p.id, label: p.name }));
 
-  const globalPresetPicker = pickers.createPicker({
-    value: s.presetId || '',
-    emptyOptionLabel: '全局：未选预设',
-    searchable: true,
-    searchPlaceholder: '搜索预设...',
-    getOptions: presetOptions,
-    onSelect: nextId => {
-      s.presetId = nextId;
-      ctx.saveSettings();
-    },
-  });
-
-  const chatPresetPicker = pickers.createPicker({
-    value: getChatPresetId?.(ctx.st) || '',
-    emptyOptionLabel: '本聊：跟随全局',
-    searchable: true,
-    searchPlaceholder: '搜索预设...',
-    alignRight: true,
-    getOptions: presetOptions,
-    onSelect: nextId => {
-      setChatPresetId?.(ctx.st, nextId);
-    },
-  });
-  $presetPair.append(globalPresetPicker.el, chatPresetPicker.el);
-
-  const formatPicker = pickers.createPicker({
-    value: s.format || DEFAULT_GATEWAY_SETTINGS.format,
-    getOptions: () => AUDIO_FORMATS.map(fmt => ({ value: fmt, label: fmt.toUpperCase() })),
-    onSelect: nextFmt => {
-      s.format = nextFmt;
-      ctx.saveSettings();
-    },
-  });
-
-  const queueModePicker = pickers.createPicker({
-    value: s.queueMode === 'queue' ? 'queue' : 'interrupt',
-    alignRight: true,
-    getOptions: () => [
-      { value: 'interrupt', label: '插队' },
-      { value: 'queue', label: '排队' },
-    ],
-    onSelect: nextMode => {
-      s.queueMode = nextMode === 'queue' ? 'queue' : 'interrupt';
-      ctx.saveSettings();
-    },
-  });
-  $formatQueuePair.append(formatPicker.el, queueModePicker.el);
-
-  const syncAllPickers = () => {
-    formatPicker.setValue(s.format || DEFAULT_GATEWAY_SETTINGS.format);
-    queueModePicker.setValue(s.queueMode === 'queue' ? 'queue' : 'interrupt');
-    globalPresetPicker.setValue(s.presetId || '');
-    chatPresetPicker.setValue(getChatPresetId?.(ctx.st) || '');
-  };
-
   const refreshGatewayData = async () => {
-    $refreshBtn.disabled = true;
-    $status.textContent = '正在连接网关...';
+    refreshing = true;
+    gatewayStatus = '正在连接网关...';
+    ctx.refreshSettings();
     try {
-      const cfg = getGatewaySettings?.(s) || DEFAULT_GATEWAY_SETTINGS;
+      const cfg = getGatewaySettings?.(ctx.settings) || DEFAULT_GATEWAY_SETTINGS;
       cachedPresets = await fetchListeningPresets(cfg);
-      syncAllPickers();
-      $status.textContent = `已连接：${cachedPresets.length} 个听书预设`;
+      gatewayStatus = `已连接：${cachedPresets.length} 个听书预设`;
     } catch (err) {
-      $status.textContent = `连接异常：${err?.message || err}`;
+      gatewayStatus = `连接异常：${err?.message || err}`;
     } finally {
-      $refreshBtn.disabled = false;
+      refreshing = false;
+      ctx.refreshSettings();
     }
   };
 
@@ -178,44 +48,109 @@ export function renderGatewayTtsSettings(
     }, 350);
   };
 
-  $endpoint.value = s.endpoint ?? DEFAULT_GATEWAY_SETTINGS.endpoint;
-  $token.value = s.auth_token ?? '';
-  $stream.checked = s.stream !== false;
-  $autoPlay.checked = Boolean(s.autoPlay);
-  $narrateUser.checked = Boolean(s.narrateUser);
-  syncAllPickers();
+  onPresetSyncRegister?.(() => ctx.refreshSettings());
 
-  $endpoint.addEventListener('input', () => {
-    s.endpoint = $endpoint.value.trim();
-    ctx.saveSettings();
-    scheduleRefresh();
-  });
-
-  $token.addEventListener('input', () => {
-    s.auth_token = $token.value.trim();
-    ctx.saveSettings();
-    scheduleRefresh();
-  });
-
-  $stream.addEventListener('change', () => {
-    s.stream = $stream.checked;
-    ctx.saveSettings();
-  });
-
-  $autoPlay.addEventListener('change', () => {
-    s.autoPlay = $autoPlay.checked;
-    ctx.saveSettings();
-  });
-
-  $narrateUser.addEventListener('change', () => {
-    s.narrateUser = $narrateUser.checked;
-    ctx.saveSettings();
-  });
-
-  $refreshBtn.addEventListener('click', () => {
-    void refreshGatewayData();
-  });
-
-  onPresetSyncRegister?.(syncAllPickers);
-  void refreshGatewayData();
+  return {
+    onExpand: () => refreshGatewayData(),
+    cleanup: () => {
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+    },
+    items: [
+      {
+        type: 'grid',
+        cols: 2,
+        compact: true,
+        label: '网关连接',
+        action: {
+          icon: 'rotate',
+          title: '刷新预设列表',
+          disabled: () => refreshing,
+          spinning: () => refreshing,
+          onClick: () => void refreshGatewayData(),
+        },
+        hint: () => gatewayStatus,
+        items: [
+          {
+            type: 'text',
+            key: 'endpoint',
+            defaultValue: DEFAULT_GATEWAY_SETTINGS.endpoint,
+            placeholder: 'http://127.0.0.1:8000',
+            trim: true,
+            onChange: scheduleRefresh,
+          },
+          {
+            type: 'password',
+            key: 'auth_token',
+            defaultValue: '',
+            placeholder: 'API Token，可选',
+            trim: true,
+            onChange: scheduleRefresh,
+          },
+        ],
+      },
+      {
+        type: 'grid',
+        cols: 2,
+        compact: true,
+        label: '听书预设',
+        items: [
+          {
+            type: 'select',
+            key: 'presetId',
+            defaultValue: '',
+            emptyLabel: '全局：未选预设',
+            searchable: true,
+            searchPlaceholder: '搜索预设...',
+            options: presetOptions,
+          },
+          {
+            type: 'select',
+            emptyLabel: '本聊：跟随全局',
+            searchable: true,
+            searchPlaceholder: '搜索预设...',
+            align: 'end',
+            options: presetOptions,
+            get: () => getChatPresetId?.(ctx.st) || '',
+            set: nextId => setChatPresetId?.(ctx.st, nextId),
+          },
+        ],
+      },
+      { type: 'divider' },
+      {
+        type: 'grid',
+        cols: 2,
+        compact: true,
+        label: '格式 / 播报队列',
+        items: [
+          {
+            type: 'select',
+            key: 'format',
+            defaultValue: DEFAULT_GATEWAY_SETTINGS.format,
+            searchable: false,
+            options: AUDIO_FORMATS.map(fmt => ({ value: fmt, label: fmt.toUpperCase() })),
+          },
+          {
+            type: 'select',
+            align: 'end',
+            searchable: false,
+            options: [
+              { value: 'interrupt', label: '插队' },
+              { value: 'queue', label: '排队' },
+            ],
+            get: s => (s.queueMode === 'queue' ? 'queue' : 'interrupt'),
+            set: (val, s) => {
+              s.queueMode = val === 'queue' ? 'queue' : 'interrupt';
+              ctx.saveSettings();
+            },
+          },
+        ],
+      },
+      { type: 'switch', key: 'stream', title: '流式播放', defaultValue: true },
+      { type: 'switch', key: 'autoPlay', title: '自动播报', defaultValue: true },
+      { type: 'switch', key: 'narrateUser', title: '播报用户消息', defaultValue: false },
+    ],
+  };
 }

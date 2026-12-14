@@ -5,9 +5,8 @@
  * 2. 支持并发刷 Swipe、自由切分支/切角色卡，后台静默合并落盘并弹窗直达。
  * 3. 对其他模块（如 global-swipe / message-queue / ios-keep-alive）暴露 service 与 bus 事件。
  */
-import { CSS_PREFIX } from '../../core/meta.js';
 import { st } from '../../core/st-bridge.js';
-import { renderCapsuleSettings } from '../../shared/floating-capsule.js';
+import { capsuleSettingsSchema } from '../../shared/floating-capsule.js';
 import {
   CAPSULE_DEFAULT_SETTINGS,
   CAPSULE_EXTRA_DEFAULTS,
@@ -92,113 +91,89 @@ export default {
   },
   service,
 
-  renderSettings(container, ctx) {
-    const P = CSS_PREFIX;
-    const ID = `${P}_bg`;
+  settingsSchema(ctx) {
     const s = ctx.settings;
     if (typeof s.persistRecent !== 'boolean') s.persistRecent = true;
     s.maxRecent = normalizeMaxRecent(s.maxRecent, DEFAULT_MAX_RECENT_TASKS);
 
-    const capsuleSlot = document.createElement('div');
-    const historySlot = document.createElement('div');
-    historySlot.className = `${P}-form`;
-    historySlot.style.marginTop = '10px';
-    container.innerHTML = '';
-    container.appendChild(capsuleSlot);
-    container.appendChild(historySlot);
-
-    renderCapsuleSettings(capsuleSlot, {
-      settings: ctx.settings,
-      saveSettings: ctx.saveSettings,
-      extraDefaults: CAPSULE_EXTRA_DEFAULTS,
-      normalizeExtra: normalizeCapsuleExtra,
-      onChange: ({ isCurrentDevice, resetPanelState }) => {
-        if (!runtime.destroyed && runtime.settings && isCurrentDevice) {
-          applyCapsuleSettings({ resetPanelState });
-        }
+    return [
+      ...capsuleSettingsSchema({
+        settings: s,
+        saveSettings: ctx.saveSettings,
+        extraDefaults: CAPSULE_EXTRA_DEFAULTS,
+        normalizeExtra: normalizeCapsuleExtra,
+        onChange: ({ isCurrentDevice, resetPanelState }) => {
+          if (!runtime.destroyed && runtime.settings && isCurrentDevice) {
+            applyCapsuleSettings({ resetPanelState });
+          }
+        },
+        extraItems: ({ getProfile, save }) => [
+          {
+            type: 'numberPair',
+            label: '展开条数',
+            items: [
+              {
+                chipLabel: '进行中',
+                min: 1,
+                max: 50,
+                fallback: 5,
+                commit: 'change',
+                get: () => getProfile().activeLimit,
+                set: val => {
+                  getProfile().activeLimit = val;
+                  save(false);
+                },
+              },
+              {
+                chipLabel: '历史',
+                min: 1,
+                max: 50,
+                fallback: 5,
+                commit: 'change',
+                get: () => getProfile().recentLimit,
+                set: val => {
+                  getProfile().recentLimit = val;
+                  save(false);
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      { type: 'divider' },
+      {
+        type: 'switch',
+        key: 'persistRecent',
+        title: '保留最近任务记录',
+        hint: '保存到服务端设置，刷新或切换设备后仍保留历史记录并支持回跳。',
+        defaultValue: true,
+        onChange: checked => {
+          if (!checked) {
+            s.recentTasks = [];
+            ctx.saveSettings();
+          }
+          if (!runtime.destroyed && runtime.settings) {
+            persistRecentTasks();
+          }
+        },
       },
-      renderExtra: (slot, { profile, save }) => {
-        slot.innerHTML = `
-          <div class="${P}-inline-row">
-            <span class="${P}-inline-label">展开条数</span>
-            <div class="${P}-num-pair">
-              <label class="${P}-num-chip">
-                <span>进行中</span>
-                <input type="number" class="${P}-num-input" data-bg-limit="activeLimit" min="1" max="50" step="1" value="${profile.activeLimit}" />
-              </label>
-              <label class="${P}-num-chip">
-                <span>历史</span>
-                <input type="number" class="${P}-num-input" data-bg-limit="recentLimit" min="1" max="50" step="1" value="${profile.recentLimit}" />
-              </label>
-            </div>
-          </div>
-        `;
-        slot.querySelectorAll('[data-bg-limit]').forEach(input => {
-          const applyValue = () => {
-            const field = input.getAttribute('data-bg-limit');
-            const parsed = Number.parseInt(input.value, 10);
-            const clamped = Number.isFinite(parsed) ? Math.min(50, Math.max(1, parsed)) : 5;
-            input.value = String(clamped);
-            if (profile[field] !== clamped) {
-              profile[field] = clamped;
-              save(false);
-            }
-          };
-          input.addEventListener('change', applyValue);
-          input.addEventListener('blur', applyValue);
-        });
-      },
-    });
-
-    historySlot.innerHTML = `
-      <div class="${P}-divider"></div>
-      <label class="${P}-row" for="${ID}_persist_recent">
-        <span class="${P}-row-text">
-          <span class="${P}-row-title">保留最近任务记录</span>
-          <span class="${P}-hint">保存到服务端设置，刷新或切换设备后仍保留历史记录并支持回跳。</span>
-        </span>
-        <span class="${P}-switch is-sm">
-          <input id="${ID}_persist_recent" type="checkbox" ${s.persistRecent ? 'checked' : ''} />
-          <span class="${P}-switch-track" aria-hidden="true"></span>
-        </span>
-      </label>
-      <div class="${P}-inline-row">
-        <span class="${P}-inline-label">最多保留条数</span>
-        <label class="${P}-num-chip">
-          <span>条数</span>
-          <input id="${ID}_max_recent" type="number" class="${P}-num-input" min="1" max="200" step="1" value="${s.maxRecent}" />
-        </label>
-      </div>
-    `;
-
-    historySlot.querySelector(`#${ID}_persist_recent`)?.addEventListener('change', e => {
-      s.persistRecent = Boolean(e.target.checked);
-      if (!s.persistRecent) {
-        s.recentTasks = [];
-      }
-      ctx.saveSettings();
-      if (!runtime.destroyed && runtime.settings) {
-        persistRecentTasks();
-      }
-    });
-
-    const maxInput = historySlot.querySelector(`#${ID}_max_recent`);
-    if (maxInput) {
-      const applyMax = () => {
-        const clamped = normalizeMaxRecent(maxInput.value, DEFAULT_MAX_RECENT_TASKS);
-        maxInput.value = String(clamped);
-        if (s.maxRecent !== clamped) {
-          s.maxRecent = clamped;
-          ctx.saveSettings();
+      {
+        type: 'number',
+        key: 'maxRecent',
+        label: '最多保留条数',
+        chipLabel: '条数',
+        min: 1,
+        max: 200,
+        fallback: DEFAULT_MAX_RECENT_TASKS,
+        commit: 'change',
+        onChange: () => {
           if (!runtime.destroyed && runtime.settings) {
             persistRecentTasks();
             renderCapsule();
           }
-        }
-      };
-      maxInput.addEventListener('change', applyMax);
-      maxInput.addEventListener('blur', applyMax);
-    }
+        },
+      },
+    ];
   },
 
   enable({ bus: modBus, settings, getService, loadStyle, onCleanup }) {

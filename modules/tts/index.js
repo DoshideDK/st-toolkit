@@ -16,7 +16,7 @@ import {
   requestListening,
 } from './gateway-client.js';
 import { createGatewayPlayer, isIOSDevice } from './player.js';
-import { renderGatewayTtsSettings } from './settings-ui.js';
+import { createTtsSettingsSchema } from './settings-ui.js';
 
 const CHAT_PRESET_METADATA_KEY = `${SETTINGS_KEY}_tts_preset_id`;
 const TTS_KEEPALIVE_LEASE = 'tts:playback';
@@ -173,8 +173,8 @@ export default {
     isPlaying: () => player.isPlaying(),
   },
 
-  renderSettings(container, ctx) {
-    renderGatewayTtsSettings(container, ctx, {
+  settingsSchema(ctx) {
+    return createTtsSettingsSchema(ctx, {
       getGatewaySettings,
       getChatPresetId,
       setChatPresetId,
@@ -184,7 +184,7 @@ export default {
     });
   },
 
-  enable({ st, bus, settings, loadStyle, onCleanup }) {
+  enable({ st, bus, settings, onCleanup }) {
     activeSt = st;
     activeSettings = settings;
 
@@ -196,8 +196,6 @@ export default {
         releaseKeepAlive(TTS_KEEPALIVE_LEASE, { notify: false });
       }
     });
-
-    loadStyle?.(new URL('./style.css', import.meta.url).href);
 
     const onNarrateClick = e => handleNarrateButtonClickCapture(e, { st, settings });
     const removeUnlockListeners = () => {

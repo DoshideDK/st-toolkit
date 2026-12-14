@@ -7,33 +7,9 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
-import { createQrButton } from '../../shared/qr-button.js';
 import { createBranchExplorerUI } from './ui.js';
 
-const MENU_ITEM_ID = `${CSS_PREFIX}_be_menu_item`;
-
 let uiController = null;
-let qrController = null;
-
-function mountExtensionsMenuEntry(onClick) {
-  const $menu = $('#extensionsMenu');
-  if (!$menu.length || $(`#${MENU_ITEM_ID}`).length) return;
-  const $item = $(`
-    <div id="${MENU_ITEM_ID}" class="list-group-item flex-container flexGap5 interactable" title="分支搜索器">
-      <i class="fa-solid fa-code-branch"></i>
-      <span>分支搜索器</span>
-    </div>
-  `);
-  $item.on('click', () => {
-    $menu.fadeOut(150);
-    onClick();
-  });
-  $menu.append($item);
-}
-
-function unmountExtensionsMenuEntry() {
-  $(`#${MENU_ITEM_ID}`).remove();
-}
 
 export default {
   id: 'branch-explorer',
@@ -52,103 +28,59 @@ export default {
     toggle: () => uiController?.toggle(),
   },
 
-  renderSettings(container, ctx) {
-    const P = CSS_PREFIX;
-    const ID = `${P}_be`;
-    const s = ctx.settings;
+  entries: [
+    {
+      id: `${CSS_PREFIX}_be_menu_item`,
+      slot: 'wand',
+      label: '分支搜索器',
+      icon: 'fa-solid fa-code-branch',
+      onClick: () => uiController?.open(),
+    },
+    {
+      id: `${CSS_PREFIX}_be_qr_button`,
+      slot: 'qr',
+      label: '分支搜索',
+      title: '打开分支与全文搜索器',
+      when: s => s.showQrButton === true,
+      onClick: () => uiController?.open(),
+    },
+  ],
 
-    container.innerHTML = `
-      <div class="${P}-form">
-        <label class="${P}-row" for="${ID}_show_qr">
-          <span class="${P}-row-text">
-            <span class="${P}-row-title">在快捷回复栏显示入口</span>
-            <span class="${P}-hint">默认关闭；也可随时在扩展菜单中打开「分支搜索器」。</span>
-          </span>
-          <span class="${P}-switch is-sm">
-            <input id="${ID}_show_qr" type="checkbox" ${s.showQrButton === true ? 'checked' : ''} />
-            <span class="${P}-switch-track" aria-hidden="true"></span>
-          </span>
-        </label>
+  shortcuts: [
+    {
+      combo: 'Mod+Shift+F',
+      when: s => s.enableShortcut !== false,
+      onTrigger: () => uiController?.toggle(),
+    },
+  ],
 
-        <label class="${P}-row" for="${ID}_shortcut">
-          <span class="${P}-row-text">
-            <span class="${P}-row-title">启用快捷键 Ctrl/Cmd + Shift + F</span>
-            <span class="${P}-hint">快速打开或关闭当前聊天的分支搜索器。</span>
-          </span>
-          <span class="${P}-switch is-sm">
-            <input id="${ID}_shortcut" type="checkbox" ${s.enableShortcut !== false ? 'checked' : ''} />
-            <span class="${P}-switch-track" aria-hidden="true"></span>
-          </span>
-        </label>
-
-        <label class="${P}-row" for="${ID}_reasoning">
-          <span class="${P}-row-text">
-            <span class="${P}-row-title">默认同时搜索思考过程</span>
-            <span class="${P}-hint">检索正文时一并匹配消息的思考过程。</span>
-          </span>
-          <span class="${P}-switch is-sm">
-            <input id="${ID}_reasoning" type="checkbox" ${s.includeReasoning ? 'checked' : ''} />
-            <span class="${P}-switch-track" aria-hidden="true"></span>
-          </span>
-        </label>
-      </div>
-    `;
-
-    const $c = $(container);
-    $c.find(`#${ID}_show_qr`).on('change', function () {
-      s.showQrButton = this.checked;
-      ctx.saveSettings();
-      qrController?.setVisible(this.checked);
-    });
-
-    $c.find(`#${ID}_shortcut`).on('change', function () {
-      s.enableShortcut = this.checked;
-      ctx.saveSettings();
-    });
-
-    $c.find(`#${ID}_reasoning`).on('change', function () {
-      s.includeReasoning = this.checked;
-      ctx.saveSettings();
-    });
-  },
+  settingsSchema: [
+    {
+      type: 'switch',
+      key: 'showQrButton',
+      title: '在快捷回复栏显示入口',
+      hint: '默认关闭；也可随时在扩展菜单中打开「分支搜索器」。',
+      defaultValue: false,
+    },
+    {
+      type: 'switch',
+      key: 'enableShortcut',
+      title: '启用快捷键 Ctrl/Cmd + Shift + F',
+      hint: '快速打开或关闭当前聊天的分支搜索器。',
+      defaultValue: true,
+    },
+    {
+      type: 'switch',
+      key: 'includeReasoning',
+      title: '默认同时搜索思考过程',
+      hint: '检索正文时一并匹配消息的思考过程。',
+      defaultValue: false,
+    },
+  ],
 
   enable(ctx) {
     uiController = createBranchExplorerUI(ctx);
 
-    mountExtensionsMenuEntry(() => uiController?.open());
-    ctx.onCleanup(() => unmountExtensionsMenuEntry());
-
-    qrController = createQrButton(ctx, {
-      id: `${CSS_PREFIX}_be_qr_button`,
-      label: '分支搜索',
-      title: '打开分支与全文搜索器',
-      fallbackBarClass: `${CSS_PREFIX}-be-qr-bar`,
-      wrapperClass: `${CSS_PREFIX}-be-qr-buttons`,
-      eventNs: `${CSS_PREFIX}_be_qr_combined`,
-      onClick: () => uiController?.open(),
-    });
-    if (ctx.settings.showQrButton === true) {
-      qrController.mount();
-    }
-    ctx.onCleanup(() => {
-      qrController?.unmount();
-      qrController = null;
-    });
-
-    // 全局快捷键 Ctrl+Shift+F / Cmd+Shift+F
-    const onShortcut = e => {
-      if (ctx.settings.enableShortcut === false) return;
-      if (e.isComposing || e.altKey) return;
-      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
-      if (e.key !== 'F' && e.key !== 'f') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      uiController?.toggle();
-    };
-    window.addEventListener('keydown', onShortcut, true);
-    ctx.onCleanup(() => window.removeEventListener('keydown', onShortcut, true));
-
-    // 当面板打开时，监听聊天内容变化自动刷新索引
     const stCtx = ctx.st.getContext();
     const ev = stCtx.eventTypes || {};
     const refreshEvents = [
@@ -174,9 +106,6 @@ export default {
   },
 
   disable() {
-    unmountExtensionsMenuEntry();
-    qrController?.unmount();
-    qrController = null;
     uiController?.destroy();
     uiController = null;
   },

@@ -3,6 +3,7 @@ import { bus } from './bus.js';
 import { getModuleSettings, saveSettings } from './settings.js';
 import { st } from './st-bridge.js';
 import { loadStyle, unloadStyle } from './styles.js';
+import { mountModuleEntries } from '../shared/entry-slots.js';
 
 /**
  * 模块注册表与热启停生命周期管理。
@@ -13,6 +14,9 @@ import { loadStyle, unloadStyle } from './styles.js';
  *   description?: string,
  *   defaultSettings?: { enabled?: boolean, ... },
  *   service?: Record<string, Function>,
+ *   entries?: Array<{ slot | slots, label, icon?, title?, after?, when?, onClick }>,
+ *   shortcuts?: Array<{ combo, when?, onTrigger }>,
+ *   settingsSchema?: Array | ((ctx) => Array | { items, onExpand?, cleanup? }),
  *   renderSettings?: (container: HTMLElement, ctx) => void,
  *   enable?: (ctx) => void,
  *   disable?: (ctx) => void,
@@ -36,18 +40,23 @@ class ModuleRegistry {
       active: false,
       disposers: [],
       ctx: null,
+      entryHandle: null,
     });
   }
 
   #createModuleContext(entry) {
-    const styleId = `mod-${entry.def.id}`;
+    const modId = entry.def.id;
+    const styleId = `mod-${modId}`;
     return {
-      id: entry.def.id,
+      id: modId,
       st,
       bus,
       settings: entry.settings,
       saveSettings,
+      service: entry.def.service || null,
       getService: targetId => this.getService(targetId),
+      refreshSettings: () => this.notifySettingsChange(modId),
+      syncEntries: () => this.syncEntries(modId),
       loadStyle: href => loadStyle(styleId, href),
       unloadStyle: () => unloadStyle(styleId),
       onCleanup: fn => {
@@ -68,6 +77,14 @@ class ModuleRegistry {
 
     try {
       entry.def.enable?.(ctx);
+      if (entry.def.entries?.length || entry.def.shortcuts?.length) {
+        const handle = mountModuleEntries(id, entry.def, ctx);
+        entry.entryHandle = handle;
+        entry.disposers.push(() => {
+          handle.dispose();
+          if (entry.entryHandle === handle) entry.entryHandle = null;
+        });
+      }
       entry.active = true;
       entry.settings.enabled = true;
       bus.emit('module:enabled', { id });
@@ -76,6 +93,7 @@ class ModuleRegistry {
       console.error(LOG_PREFIX, `启用模块 "${id}" 失败:`, err);
       this.#runDisposers(entry);
       entry.ctx = null;
+      entry.entryHandle = null;
       entry.active = false;
     }
   }
@@ -93,6 +111,7 @@ class ModuleRegistry {
     this.#runDisposers(entry);
     unloadStyle(`mod-${id}`);
     entry.ctx = null;
+    entry.entryHandle = null;
     entry.active = false;
     entry.settings.enabled = false;
     bus.emit('module:disabled', { id });
@@ -120,6 +139,16 @@ class ModuleRegistry {
       this.disable(id);
     }
     saveSettings();
+  }
+
+  syncEntries(id) {
+    const entry = this.#entries.get(id);
+    if (!entry || !entry.active || !entry.entryHandle) return;
+    entry.entryHandle.sync();
+  }
+
+  notifySettingsChange(id) {
+    bus.emit('settings:refresh', { id: id || '*' });
   }
 
   startEnabled() {
@@ -154,7 +183,7 @@ class ModuleRegistry {
       description: entry.def.description || '',
       enabled: Boolean(entry.settings.enabled),
       active: entry.active,
-      hasSettingsUI: typeof entry.def.renderSettings === 'function',
+      hasSettingsUI: Boolean(entry.def.settingsSchema) || typeof entry.def.renderSettings === 'function',
       def: entry.def,
       settings: entry.settings,
     }));
