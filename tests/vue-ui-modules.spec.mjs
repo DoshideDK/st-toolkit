@@ -14,6 +14,7 @@ import { mountSettingsUI } from '../core/ui.js';
 import { mountModuleEntries } from '../shared/entry-slots.js';
 import BackgroundPanel from '../modules/background-generate/BackgroundPanel.vue';
 import QueueBar from '../modules/message-queue/QueueBar.vue';
+import { createFloatingCapsule } from '../shared/floating-capsule.js';
 
 function setupBrowserStubs() {
   globalThis.toastr = {
@@ -979,5 +980,57 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(handle.shadowRoot.textContent?.trim()).toBe('');
 
     handle.unmount();
+  });
+
+  it('floating-capsule 移动端禁用嵌套 backdrop-filter、避免 :has()/flex:1 1 0 并正确同步宿主宽度状态', () => {
+    const css = fs.readFileSync(path.resolve('shared/floating-capsule.css'), 'utf8');
+    expect(css).not.toMatch(/:has\([^)]*\)\s*>\s*#qr--bar/);
+    expect(css).not.toMatch(/flex:\s*1\s+1\s+0(?:\s*;|$)/);
+    expect(css).toMatch(/#stk_capsule_dock_mobile\s+\.stk-cap-pill[\s\S]*?backdrop-filter:\s*none;/);
+
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation(query => ({
+      matches: true,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    const sendForm = document.createElement('div');
+    sendForm.id = 'send_form';
+    const nonQr = document.createElement('div');
+    nonQr.id = 'nonQRFormItems';
+    sendForm.appendChild(nonQr);
+    document.body.appendChild(sendForm);
+
+    sendForm.getBoundingClientRect = () => ({ width: 390, height: 80, top: 0, left: 0, right: 390, bottom: 80 });
+
+    let mobileState = 'collapsed';
+    const cap = createFloatingCapsule({
+      id: 'bg-test',
+      getProfile: () => ({ defaultState: mobileState, onBlur: 'collapsed' }),
+    });
+
+    const dock = document.getElementById('stk_capsule_dock_mobile');
+    expect(dock).toBeTruthy();
+    expect(dock.classList.contains('is-active')).toBe(true);
+    expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(true);
+
+    dock.style.display = 'inline-flex';
+    dock.getBoundingClientRect = () => ({ width: 64, height: 28, top: 0, left: 326, right: 390, bottom: 28 });
+    cap.setBadge({ label: '后台 1', state: 'active' });
+    expect(sendForm.style.getPropertyValue('--stk-mobile-cap-w')).toBe('66px');
+
+    mobileState = 'disabled';
+    cap.applySettings({ resetPanelState: true });
+    expect(dock.classList.contains('is-active')).toBe(false);
+    expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(false);
+    expect(sendForm.style.getPropertyValue('--stk-mobile-cap-w')).toBe('');
+
+    cap.destroy();
+    expect(document.getElementById('stk_capsule_dock_mobile')).toBeNull();
+    expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(false);
+    sendForm.remove();
+    window.matchMedia = origMatchMedia;
   });
 });

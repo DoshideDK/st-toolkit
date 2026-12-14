@@ -17,6 +17,7 @@ function ensureBarContainer() {
   bar = document.createElement('div');
   bar.id = BAR_ID;
   bar.style.width = '100%';
+  bar.style.display = 'none';
   if (nonQR && nonQR.parentElement) {
     nonQR.before(bar);
   } else if (sendForm) {
@@ -69,6 +70,13 @@ export function mountQueueUI({ onAction, onEnqueue }) {
 
 export function renderQueueBar({ state, hasActiveDispatch, sendButtonReady }) {
   const count = state.items.length;
+
+  if (typeof document !== 'undefined') {
+    const bar = document.getElementById(BAR_ID);
+    if (bar) {
+      bar.style.display = count > 0 ? 'block' : 'none';
+    }
+  }
 
   if (typeof globalThis.$ === 'function') {
     const $badge = $(`#${ENQUEUE_BTN_ID} .mq-badge`);
