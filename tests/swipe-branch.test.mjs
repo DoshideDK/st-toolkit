@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { bus } from '../core/bus.js';
 import {
   BRANCH_TAIL_KEY,
+  GHOST_EXT_KEY,
   PREFIX_GHOSTS_KEY,
   PREFIX_HIDDEN_KEY,
   TASK_TRACK_KEY,
@@ -14,11 +15,17 @@ import {
   computeBranchPath,
   findMessageByTaskId,
   findTaskPath,
+  getGhostId,
   hasTaskOnMessage,
   locateBranchEndpoint,
   restorePrefixGhosts,
+  restorePrefixHidden,
   savePrefixGhostsSnapshot,
   savePrefixHiddenSnapshot,
+  spliceSwipeSlot,
+  syncCurrentToSwipe,
+  syncSwipeToMessage,
+  writeGhostIdOnMessage,
 } from '../shared/swipe-branch.js';
 
 test('collectPrefixHidden 与 savePrefixHiddenSnapshot：区分真正隐藏楼层与 isSmallSys，无隐藏时清除键', () => {
@@ -290,4 +297,73 @@ test('buildChatBranchTree：边界处理（空数组、越界 swipe_id、isSmall
   const branchNode = tree.root[1];
   assert.equal(branchNode.kind, 'branch');
   assert.equal(branchNode.activeSwipeId, 1);
+});
+
+test('syncCurrentToSwipe / syncSwipeToMessage / spliceSwipeSlot / restorePrefixHidden / writeGhostIdOnMessage', () => {
+  const msg = {
+    mes: 'v0-edited',
+    swipe_id: 0,
+    send_date: 'D0',
+    gen_started: 'S0',
+    gen_finished: 'F0',
+    extra: { tag: 'a' },
+    swipes: ['v0', 'v1', 'v2'],
+    swipe_info: [
+      { send_date: 'D0', extra: {} },
+      { extra: { tag: 'b' } },
+      { send_date: 'D2', gen_started: 'S2', gen_finished: 'F2', extra: { tag: 'c' } },
+    ],
+  };
+
+  syncCurrentToSwipe({ chat: [msg, {}], chatMetadata: {} }, msg);
+  assert.equal(msg.swipes[0], 'v0-edited');
+  assert.equal(msg.swipe_info[0].extra.tag, 'a');
+
+  // preserveSendDate: false 精确对齐原生覆写；true 保留原 send_date
+  assert.equal(syncSwipeToMessage(msg, 1), true);
+  assert.equal(msg.mes, 'v1');
+  assert.equal(msg.send_date, undefined);
+
+  msg.send_date = 'KEEP';
+  assert.equal(syncSwipeToMessage(msg, 1, { preserveSendDate: true }), true);
+  assert.equal(msg.send_date, 'KEEP');
+  assert.equal(msg.extra.tag, 'b');
+
+  // 删除当前槽位之前的槽位会左移 swipe_id
+  msg.swipe_id = 2;
+  assert.equal(spliceSwipeSlot(msg, 0), true);
+  assert.equal(msg.swipes.length, 2);
+  assert.equal(msg.swipe_id, 1);
+
+  // writeGhostIdOnMessage 同步写入与清理 msg.extra 与当前 swipe_info.extra
+  writeGhostIdOnMessage(msg, 'g_test');
+  assert.equal(getGhostId(msg), 'g_test');
+  assert.equal(msg.swipe_info[1].extra[GHOST_EXT_KEY].ghostId, 'g_test');
+  writeGhostIdOnMessage(msg, null);
+  assert.equal(getGhostId(msg), null);
+  assert.equal(GHOST_EXT_KEY in msg.extra, false);
+
+  // restorePrefixHidden 支持纯内存恢复并通过 onToggle 通知调用方
+  const chat = [
+    { is_system: false, extra: {} },
+    { is_system: true, extra: { isSmallSys: true } },
+    { is_system: true, extra: {} },
+  ];
+  const targetInfo = { [PREFIX_HIDDEN_KEY]: [0] };
+  const toggled = [];
+  assert.equal(
+    restorePrefixHidden(chat, 2, targetInfo, {
+      hadCurrentHidden: true,
+      onToggle: (idx, hidden) => toggled.push([idx, hidden]),
+    }),
+    true,
+  );
+  assert.equal(chat[0].is_system, true);
+  assert.equal(chat[1].is_system, true);
+  assert.equal(chat[2].is_system, false);
+  assert.deepEqual(toggled, [
+    [0, true],
+    [2, false],
+  ]);
+  assert.equal(PREFIX_HIDDEN_KEY in targetInfo, false);
 });

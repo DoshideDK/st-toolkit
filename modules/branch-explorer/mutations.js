@@ -14,6 +14,9 @@ import {
   PREFIX_HIDDEN_KEY,
   TASK_TRACK_KEY,
   restorePrefixGhosts,
+  restorePrefixHidden,
+  spliceSwipeSlot,
+  syncSwipeToMessage,
 } from '../../shared/swipe-branch.js';
 import { getActiveChatContext } from './chat-loader.js';
 
@@ -174,45 +177,6 @@ function remapPrefixIndicesInTree(messages, { mode, minIndex = 0, offset = 0, re
       }
     }
   }
-}
-
-/**
- * 同步目标 swipe 槽位内容与元数据到消息主字段。
- */
-function syncSwipeToMessageLocal(msg, targetSwipeId) {
-  if (!Array.isArray(msg.swipes) || typeof msg.swipes[targetSwipeId] !== 'string') {
-    return false;
-  }
-  const info = msg.swipe_info?.[targetSwipeId];
-  msg.swipe_id = targetSwipeId;
-  msg.mes = msg.swipes[targetSwipeId];
-  msg.send_date = info?.send_date ?? msg.send_date;
-  msg.gen_started = info?.gen_started;
-  msg.gen_finished = info?.gen_finished;
-  msg.extra = structuredClone(info?.extra || {});
-  return true;
-}
-
-/**
- * 在内存中恢复前缀隐藏态（仅针对顶层可见 chatArray）。
- */
-function applyPrefixHiddenToChat(chat, mesId, targetInfo) {
-  if (!targetInfo || !Array.isArray(targetInfo[PREFIX_HIDDEN_KEY])) return false;
-  const hiddenSet = new Set(targetInfo[PREFIX_HIDDEN_KEY]);
-  delete targetInfo[PREFIX_HIDDEN_KEY];
-
-  let changed = false;
-  const limit = Math.min(mesId, (chat?.length || 0) - 1);
-  for (let i = 0; i <= limit; i++) {
-    const m = chat[i];
-    if (!m || m.extra?.isSmallSys) continue;
-    const wantHidden = hiddenSet.has(i);
-    if (Boolean(m.is_system) !== wantHidden) {
-      m.is_system = wantHidden;
-      changed = true;
-    }
-  }
-  return changed;
 }
 
 /**
@@ -435,14 +399,7 @@ export function applyDeleteInChatArray(chatArray, entry, { recursive = true } = 
     const tail = msg.swipe_info?.[swipeIndex]?.[BRANCH_TAIL_KEY];
     const deletedCount = 1 + (Array.isArray(tail) ? countEntriesInArray(tail) : 0);
 
-    msg.swipes.splice(swipeIndex, 1);
-    if (Array.isArray(msg.swipe_info) && swipeIndex < msg.swipe_info.length) {
-      msg.swipe_info.splice(swipeIndex, 1);
-    }
-    if (swipeIndex < msg.swipe_id) {
-      msg.swipe_id -= 1;
-    }
-    msg.swipe_id = Math.max(0, Math.min(msg.swipe_id, msg.swipes.length - 1));
+    spliceSwipeSlot(msg, swipeIndex);
 
     return {
       deletedCount,
@@ -463,10 +420,10 @@ export function applyDeleteInChatArray(chatArray, entry, { recursive = true } = 
     const deletedCount = 1 + countEntriesInArray(droppedTail);
 
     // 切到相邻存活 Swipe，并恢复其保存的分支与前缀状态
-    syncSwipeToMessageLocal(msg, neighborId);
+    syncSwipeToMessage(msg, neighborId, { preserveSendDate: true });
 
     if (isLiveContainer) {
-      applyPrefixHiddenToChat(chatArray, entry.mesId, neighborInfo);
+      restorePrefixHidden(chatArray, entry.mesId, neighborInfo);
       restorePrefixGhosts(chatArray, entry.mesId, neighborInfo, true);
     }
 
@@ -477,14 +434,7 @@ export function applyDeleteInChatArray(chatArray, entry, { recursive = true } = 
     }
 
     // 移除原激活 Swipe 槽位并修正 swipe_id
-    msg.swipes.splice(swipeIndex, 1);
-    if (Array.isArray(msg.swipe_info) && swipeIndex < msg.swipe_info.length) {
-      msg.swipe_info.splice(swipeIndex, 1);
-    }
-    if (swipeIndex < msg.swipe_id) {
-      msg.swipe_id -= 1;
-    }
-    msg.swipe_id = Math.max(0, Math.min(msg.swipe_id, msg.swipes.length - 1));
+    spliceSwipeSlot(msg, swipeIndex);
 
     return {
       deletedCount,
@@ -496,15 +446,8 @@ export function applyDeleteInChatArray(chatArray, entry, { recursive = true } = 
   }
 
   // 非递归（仅当相邻 Swipe 无独立子分支时允许）：原地切换到相邻 Swipe，保留下方楼层不动
-  syncSwipeToMessageLocal(msg, neighborId);
-  msg.swipes.splice(swipeIndex, 1);
-  if (Array.isArray(msg.swipe_info) && swipeIndex < msg.swipe_info.length) {
-    msg.swipe_info.splice(swipeIndex, 1);
-  }
-  if (swipeIndex < msg.swipe_id) {
-    msg.swipe_id -= 1;
-  }
-  msg.swipe_id = Math.max(0, Math.min(msg.swipe_id, msg.swipes.length - 1));
+  syncSwipeToMessage(msg, neighborId, { preserveSendDate: true });
+  spliceSwipeSlot(msg, swipeIndex);
 
   return {
     deletedCount: 1,

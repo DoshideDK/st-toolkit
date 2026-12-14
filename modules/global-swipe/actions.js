@@ -19,8 +19,12 @@ import {
   collectPrefixGhosts,
   collectPrefixHidden,
   restorePrefixGhosts,
+  restorePrefixHidden as restorePrefixHiddenCore,
   savePrefixGhostsSnapshot,
   savePrefixHiddenSnapshot,
+  spliceSwipeSlot,
+  syncCurrentToSwipe,
+  syncSwipeToMessage,
 } from '../../shared/swipe-branch.js';
 
 const LOG = '[全局 Swipe]';
@@ -109,29 +113,15 @@ export function isHistoricalSwipeableMessage(stCtx, mesId) {
  * 只要目标槽位带有 PREFIX_HIDDEN_KEY，或离开前的原分支存在隐藏楼层（hadCurrentHidden），均执行精确同步。
  */
 function restorePrefixHidden(chat, mesId, targetInfo, hadCurrentHidden = false) {
-  const hasTargetKey = Boolean(targetInfo && Array.isArray(targetInfo[PREFIX_HIDDEN_KEY]));
-  if (!hasTargetKey && !hadCurrentHidden) return false;
-  const hiddenSet = new Set(hasTargetKey ? targetInfo[PREFIX_HIDDEN_KEY] : []);
-  if (hasTargetKey) {
-    delete targetInfo[PREFIX_HIDDEN_KEY];
-  }
-
-  let changed = false;
-  const limit = Math.min(mesId, (chat?.length || 0) - 1);
-  for (let i = 0; i <= limit; i++) {
-    const m = chat[i];
-    if (!m || m.extra?.isSmallSys) continue;
-    const wantHidden = hiddenSet.has(i);
-    if (Boolean(m.is_system) !== wantHidden) {
-      m.is_system = wantHidden;
+  return restorePrefixHiddenCore(chat, mesId, targetInfo, {
+    hadCurrentHidden,
+    onToggle: (i, wantHidden) => {
       const $m = $(`#chat > .mes[mesid="${i}"]`);
       if ($m.length) {
         $m.attr('is_system', String(wantHidden));
       }
-      changed = true;
-    }
-  }
-  return changed;
+    },
+  });
 }
 
 /**
@@ -206,44 +196,6 @@ export function canCreateHistoricalSwipe(modCtx, mesId) {
   if (st.isNativeBusy() || st.isPopupOpen()) return false;
   if (!st.getCurrentChatFileName()) return false;
 
-  return true;
-}
-
-/**
- * 将当前消息状态回写到 swipe_info[swipe_id]（与 ST 原生 syncMesToSwipe 保持一致）。
- */
-function syncCurrentToSwipe(stCtx, msg) {
-  const curId = msg.swipe_id;
-  if (typeof curId !== 'number' || !Array.isArray(msg.swipes) || !Array.isArray(msg.swipe_info)) {
-    return;
-  }
-  if (typeof msg.swipes[curId] !== 'string') return;
-
-  if (stCtx.chatMetadata?.tainted || (Array.isArray(stCtx.chat) && stCtx.chat.length > 1)) {
-    msg.swipes[curId] = msg.mes;
-  }
-
-  const info = msg.swipe_info[curId] || (msg.swipe_info[curId] = {});
-  info.send_date = msg.send_date;
-  info.gen_started = msg.gen_started;
-  info.gen_finished = msg.gen_finished;
-  info.extra = structuredClone(msg.extra || {});
-}
-
-/**
- * 将目标 swipe_id 的内容与元数据同步到消息主字段（与 ST 原生 syncSwipeToMes 保持一致）。
- */
-function syncSwipeToMessage(msg, targetSwipeId) {
-  if (!Array.isArray(msg.swipes) || typeof msg.swipes[targetSwipeId] !== 'string') {
-    return false;
-  }
-  const info = msg.swipe_info?.[targetSwipeId];
-  msg.swipe_id = targetSwipeId;
-  msg.mes = msg.swipes[targetSwipeId];
-  msg.send_date = info?.send_date;
-  msg.gen_started = info?.gen_started;
-  msg.gen_finished = info?.gen_finished;
-  msg.extra = structuredClone(info?.extra || {});
   return true;
 }
 
@@ -1441,14 +1393,7 @@ export async function deleteMessageSwipe(
   }
 
   // 此时 targetIdx 一定不再是当前激活的 swipe_id，安全移除
-  msg.swipes.splice(targetIdx, 1);
-  if (Array.isArray(msg.swipe_info) && targetIdx < msg.swipe_info.length) {
-    msg.swipe_info.splice(targetIdx, 1);
-  }
-  if (targetIdx < msg.swipe_id) {
-    msg.swipe_id -= 1;
-  }
-  msg.swipe_id = Math.max(0, Math.min(msg.swipe_id, msg.swipes.length - 1));
+  spliceSwipeSlot(msg, targetIdx);
 
   if (stCtx.chatMetadata) {
     stCtx.chatMetadata.tainted = true;

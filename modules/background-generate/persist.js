@@ -1,7 +1,7 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
 import { mutateChatFileWithRetry } from '../../shared/chat-api.js';
-import { findMessageByTaskId, findTaskPath } from '../../shared/swipe-branch.js';
+import { findMessageByTaskId, findTaskPath, syncSwipeToMessage } from '../../shared/swipe-branch.js';
 import { scrollChatToMessage } from '../../shared/utils.js';
 import {
   LOG,
@@ -28,13 +28,7 @@ async function fallbackSwitchVisibleSwipe(ctx, mesId, swipeIndex) {
   if (swipeIndex < 0 || swipeIndex >= msg.swipes.length) return false;
 
   if (msg.swipe_id !== swipeIndex) {
-    const info = msg.swipe_info?.[swipeIndex];
-    msg.swipe_id = swipeIndex;
-    msg.mes = msg.swipes[swipeIndex];
-    msg.send_date = info?.send_date ?? msg.send_date;
-    msg.gen_started = info?.gen_started ?? msg.gen_started;
-    msg.gen_finished = info?.gen_finished ?? msg.gen_finished;
-    msg.extra = structuredClone(info?.extra || {});
+    syncSwipeToMessage(msg, swipeIndex, { preserveSendDate: true, preserveGenTimes: true });
     try {
       ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
     } catch (_) {

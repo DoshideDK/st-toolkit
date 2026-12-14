@@ -21,7 +21,72 @@ export const TASK_TRACK_KEY = `${CSS_PREFIX}_bg_task_id`;
 /** 存于 msg.swipe_info[swipeId] 上，永久标识生成该 Swipe 的后台任务 ID（落盘后保留，使每条 Swipe 作为独立单位可精确追踪） */
 export const SWIPE_ORIGIN_KEY = `${CSS_PREFIX}_bg_origin_id`;
 
-const GHOST_EXT_KEY = 'compress_cache';
+export const GHOST_EXT_KEY = 'compress_cache';
+
+export function getGhostId(msg) {
+  const id = msg?.extra?.[GHOST_EXT_KEY]?.ghostId;
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
+
+/**
+ * 将当前消息内容与元数据回写到 swipe_info[swipe_id]（与 ST 原生 syncMesToSwipe 保持一致）。
+ */
+export function syncCurrentToSwipe(stCtx, msg) {
+  const curId = msg?.swipe_id;
+  if (typeof curId !== 'number' || !Array.isArray(msg.swipes) || !Array.isArray(msg.swipe_info)) {
+    return;
+  }
+  if (typeof msg.swipes[curId] !== 'string') return;
+
+  if (stCtx?.chatMetadata?.tainted || (Array.isArray(stCtx?.chat) && stCtx.chat.length > 1)) {
+    msg.swipes[curId] = msg.mes;
+  }
+
+  const info = msg.swipe_info[curId] || (msg.swipe_info[curId] = {});
+  info.send_date = msg.send_date;
+  info.gen_started = msg.gen_started;
+  info.gen_finished = msg.gen_finished;
+  info.extra = structuredClone(msg.extra || {});
+}
+
+/**
+ * 将目标 swipe_id 的内容与元数据同步到消息主字段。
+ */
+export function syncSwipeToMessage(
+  msg,
+  targetSwipeId,
+  { preserveSendDate = false, preserveGenTimes = false } = {},
+) {
+  if (!msg || !Array.isArray(msg.swipes) || typeof msg.swipes[targetSwipeId] !== 'string') {
+    return false;
+  }
+  const info = msg.swipe_info?.[targetSwipeId];
+  msg.swipe_id = targetSwipeId;
+  msg.mes = msg.swipes[targetSwipeId];
+  msg.send_date = preserveSendDate ? (info?.send_date ?? msg.send_date) : info?.send_date;
+  msg.gen_started = preserveGenTimes ? (info?.gen_started ?? msg.gen_started) : info?.gen_started;
+  msg.gen_finished = preserveGenTimes ? (info?.gen_finished ?? msg.gen_finished) : info?.gen_finished;
+  msg.extra = structuredClone(info?.extra || {});
+  return true;
+}
+
+/**
+ * 从消息的 swipes / swipe_info 中移除指定槽位，并修正与夹取 swipe_id。
+ */
+export function spliceSwipeSlot(msg, removeIdx) {
+  if (!msg || !Array.isArray(msg.swipes) || removeIdx < 0 || removeIdx >= msg.swipes.length) {
+    return false;
+  }
+  msg.swipes.splice(removeIdx, 1);
+  if (Array.isArray(msg.swipe_info) && removeIdx < msg.swipe_info.length) {
+    msg.swipe_info.splice(removeIdx, 1);
+  }
+  if (typeof msg.swipe_id === 'number' && removeIdx < msg.swipe_id) {
+    msg.swipe_id -= 1;
+  }
+  msg.swipe_id = Math.max(0, Math.min(msg.swipe_id ?? 0, msg.swipes.length - 1));
+  return true;
+}
 
 /**
  * 收集 0..mesId 中被 /hide 隐藏（is_system === true 且非 isSmallSys）的楼层索引数组。
@@ -54,6 +119,32 @@ export function savePrefixHiddenSnapshot(chat, mesId, swipeInfo) {
 }
 
 /**
+ * 按「缺省即全可见」语义恢复 0..mesId 的 is_system 状态，可通过 onToggle 回调同步 DOM。
+ */
+export function restorePrefixHidden(chat, mesId, targetInfo, { hadCurrentHidden = false, onToggle = null } = {}) {
+  const hasTargetKey = Boolean(targetInfo && Array.isArray(targetInfo[PREFIX_HIDDEN_KEY]));
+  if (!hasTargetKey && !hadCurrentHidden) return false;
+  const hiddenSet = new Set(hasTargetKey ? targetInfo[PREFIX_HIDDEN_KEY] : []);
+  if (hasTargetKey) {
+    delete targetInfo[PREFIX_HIDDEN_KEY];
+  }
+
+  let changed = false;
+  const limit = Math.min(mesId, (chat?.length || 0) - 1);
+  for (let i = 0; i <= limit; i++) {
+    const m = chat[i];
+    if (!m || m.extra?.isSmallSys) continue;
+    const wantHidden = hiddenSet.has(i);
+    if (Boolean(m.is_system) !== wantHidden) {
+      m.is_system = wantHidden;
+      onToggle?.(i, wantHidden);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
  * 收集 0..mesId 上挂载的幽灵摘要引用映射 { [String(i)]: ghostId }。
  */
 export function collectPrefixGhosts(chat, mesId) {
@@ -61,9 +152,9 @@ export function collectPrefixGhosts(chat, mesId) {
   if (!Array.isArray(chat)) return ghosts;
   const limit = Math.min(mesId, chat.length - 1);
   for (let i = 0; i <= limit; i++) {
-    const gid = chat[i]?.extra?.[GHOST_EXT_KEY]?.ghostId;
-    if (typeof gid === 'string' && gid.trim()) {
-      ghosts[String(i)] = gid.trim();
+    const gid = getGhostId(chat[i]);
+    if (gid) {
+      ghosts[String(i)] = gid;
     }
   }
   return ghosts;
@@ -83,7 +174,7 @@ export function savePrefixGhostsSnapshot(chat, mesId, swipeInfo) {
   return ghosts;
 }
 
-function writeGhostIdOnMessage(msg, ghostId) {
+export function writeGhostIdOnMessage(msg, ghostId) {
   if (!msg || typeof msg !== 'object') return;
   const applyToExtra = ex => {
     if (ghostId) {

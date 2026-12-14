@@ -8,8 +8,9 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { GHOST_EXT_KEY, getGhostId, writeGhostIdOnMessage } from '../../shared/swipe-branch.js';
 
-export const GHOST_EXT_KEY = 'compress_cache';
+export { GHOST_EXT_KEY, getGhostId };
 export const GHOST_POOL_KEY = 'compress_ghosts';
 
 const EVENT_NS = `.${CSS_PREFIX}GhostCard`;
@@ -128,11 +129,6 @@ function createGhostId() {
   return `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function getGhostId(msg) {
-  const id = msg?.extra?.[GHOST_EXT_KEY]?.ghostId;
-  return typeof id === 'string' && id.trim() ? id.trim() : null;
-}
-
 export function getGhostSummary(msg, stCtx) {
   const id = getGhostId(msg);
   if (!id) return null;
@@ -159,34 +155,12 @@ export function putGhostSummaryToPool(summaryObj, stCtx) {
 }
 
 export function setGhostIdOnMessage(msg, ghostId) {
-  if (!msg || typeof msg !== 'object' || !ghostId) return;
-  if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
-  if (!msg.extra[GHOST_EXT_KEY] || typeof msg.extra[GHOST_EXT_KEY] !== 'object') {
-    msg.extra[GHOST_EXT_KEY] = {};
-  }
-  msg.extra[GHOST_EXT_KEY].ghostId = ghostId;
-
-  const sw = Array.isArray(msg.swipe_info) ? msg.swipe_info[msg.swipe_id] : null;
-  if (sw && typeof sw === 'object') {
-    if (!sw.extra || typeof sw.extra !== 'object') sw.extra = {};
-    if (!sw.extra[GHOST_EXT_KEY] || typeof sw.extra[GHOST_EXT_KEY] !== 'object') {
-      sw.extra[GHOST_EXT_KEY] = {};
-    }
-    sw.extra[GHOST_EXT_KEY].ghostId = ghostId;
-  }
+  if (!ghostId) return;
+  writeGhostIdOnMessage(msg, ghostId);
 }
 
 export function clearGhostSummary(msg) {
-  const cleanExtra = ex => {
-    if (!ex?.[GHOST_EXT_KEY]) return;
-    delete ex[GHOST_EXT_KEY].ghostId;
-    if (Object.keys(ex[GHOST_EXT_KEY]).length === 0) {
-      delete ex[GHOST_EXT_KEY];
-    }
-  };
-  cleanExtra(msg?.extra);
-  const sw = Array.isArray(msg?.swipe_info) ? msg.swipe_info[msg.swipe_id] : null;
-  cleanExtra(sw?.extra);
+  writeGhostIdOnMessage(msg, null);
 }
 
 /**
