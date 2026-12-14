@@ -138,12 +138,29 @@
     height: 6px;
   }
 
+  /* 用 CSS Grid 显式划分 QR 栏与胶囊双列轨道，避免 flex-wrap + flex-basis: 0 在 iOS WebKit 下的宽度塌陷 */
+  #send_form.stk-has-mobile-capsule {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  #send_form.stk-has-mobile-capsule > * {
+    grid-column: 1 / -1;
+  }
+
   #send_form.stk-has-mobile-capsule > #qr--bar {
-    flex: 1 1 calc(100% - var(--stk-mobile-cap-w, 0px));
-    width: calc(100% - var(--stk-mobile-cap-w, 0px));
-    max-width: calc(100% - var(--stk-mobile-cap-w, 0px));
+    grid-column: 1 / 2;
+    order: 1;
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
     box-sizing: border-box;
+  }
+
+  #send_form.stk-has-mobile-capsule > #stk_capsule_dock_mobile.is-active {
+    grid-column: 2 / 3;
+    justify-self: end;
   }
 
   #send_form.stk-has-mobile-capsule > #qr--bar.popoutVisible {
