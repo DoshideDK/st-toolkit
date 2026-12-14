@@ -13,7 +13,7 @@ import {
   X,
 } from '@lucide/vue';
 import { DISPLAY_NAME, VERSION } from '../../core/meta.js';
-import { downloadTextFile } from '../../shared/utils.js';
+import { clonePlainData, downloadTextFile } from '../../shared/utils.js';
 import StkConfirmDialog from '../../shared/ui/StkConfirmDialog.vue';
 import StkDialog from '../../shared/ui/StkDialog.vue';
 import {
@@ -80,9 +80,9 @@ function getPrefs() {
 
 const state = reactive({
   activeTab: getPrefs().activeTab,
-  worldbookPresets: getPrefs().worldbookPresets.slice(),
-  connectionSnapshots: getPrefs().connectionSnapshots.slice(),
-  characterSnapshots: getPrefs().characterSnapshots.slice(),
+  worldbookPresets: clonePlainData(getPrefs().worldbookPresets),
+  connectionSnapshots: clonePlainData(getPrefs().connectionSnapshots),
+  characterSnapshots: clonePlainData(getPrefs().characterSnapshots),
   names: [],
   globalNames: new Set(),
   metaTick: 0,
@@ -102,17 +102,17 @@ const { winRect, draggingWindow, clampCurrentRect, startWindowPointer } = useFlo
 function syncFromSettings() {
   const prefs = getPrefs();
   state.activeTab = prefs.activeTab;
-  state.worldbookPresets = prefs.worldbookPresets.slice();
-  state.connectionSnapshots = prefs.connectionSnapshots.slice();
-  state.characterSnapshots = prefs.characterSnapshots.slice();
+  state.worldbookPresets = clonePlainData(prefs.worldbookPresets);
+  state.connectionSnapshots = clonePlainData(prefs.connectionSnapshots);
+  state.characterSnapshots = clonePlainData(prefs.characterSnapshots);
 }
 
 function persistPrefs() {
   const prefs = getPrefs();
   prefs.activeTab = state.activeTab;
-  prefs.worldbookPresets = state.worldbookPresets.slice();
-  prefs.connectionSnapshots = state.connectionSnapshots.slice();
-  prefs.characterSnapshots = state.characterSnapshots.slice();
+  prefs.worldbookPresets = clonePlainData(state.worldbookPresets);
+  prefs.connectionSnapshots = clonePlainData(state.connectionSnapshots);
+  prefs.characterSnapshots = clonePlainData(state.characterSnapshots);
   props.ctx.saveSettings();
   props.onDataChanged?.();
 }
@@ -361,20 +361,28 @@ async function applyCharacterSnapshot(id) {
   });
 }
 
-async function openDuplicateModal(collectionKey, id) {
+function openDuplicateModal(collectionKey, id) {
   const item = state[collectionKey].find(x => x.id === id);
   if (!item) return;
   const meta = COLLECTION_META[collectionKey];
   state.duplicateModal = {
     collectionKey,
-    item,
+    item: clonePlainData(item),
     title: `复制${meta.label}`,
     name: `${item.name} 副本`,
   };
-  await nextTick();
-  duplicateInputRef.value?.focus();
-  duplicateInputRef.value?.select();
 }
+
+watch(
+  [() => state.duplicateModal, duplicateInputRef],
+  ([modal, el]) => {
+    if (!modal || !el) return;
+    nextTick(() => {
+      el.focus?.();
+      el.select?.();
+    });
+  },
+);
 
 function submitDuplicateModal() {
   const m = state.duplicateModal;
@@ -383,7 +391,7 @@ function submitDuplicateModal() {
   if (!name) return;
   const meta = COLLECTION_META[m.collectionKey];
   state[m.collectionKey].push({
-    ...structuredClone(m.item),
+    ...clonePlainData(m.item),
     id: uniqueId(meta.prefix),
     name,
     createdAt: Date.now(),

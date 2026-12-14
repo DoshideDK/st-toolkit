@@ -1,7 +1,7 @@
 /**
  * 浮动可拖动/可缩放窗口几何组合式函数（带视口夹取与 localStorage 坐标记忆）。
  */
-import { reactive, ref, watch } from 'vue';
+import { onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useWindowSize } from '@vueuse/core';
 
 export function useFloatingWindow({
@@ -82,9 +82,12 @@ export function useFloatingWindow({
     clampCurrentRect();
   });
 
+  let activePointerCleanup = null;
+
   function startWindowPointer(event, mode) {
     if (!event.isPrimary || event.button !== 0) return;
     event.preventDefault();
+    activePointerCleanup?.(false);
     const pointerId = event.pointerId;
     const handle = event.currentTarget;
     const start = { ...winRect, cx: event.clientX, cy: event.clientY };
@@ -105,20 +108,28 @@ export function useFloatingWindow({
       );
     };
 
-    const onEnd = () => {
+    const cleanup = (persist = true) => {
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onEnd);
       document.removeEventListener('pointercancel', onEnd);
       if (handle?.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
       draggingWindow.value = false;
-      saveWinRect();
+      activePointerCleanup = null;
+      if (persist) saveWinRect();
     };
+
+    const onEnd = () => cleanup(true);
+    activePointerCleanup = cleanup;
 
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onEnd);
     document.addEventListener('pointercancel', onEnd);
     handle?.setPointerCapture?.(pointerId);
   }
+
+  onBeforeUnmount(() => {
+    activePointerCleanup?.(false);
+  });
 
   return {
     winRect,

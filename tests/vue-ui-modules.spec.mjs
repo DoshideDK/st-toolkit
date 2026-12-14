@@ -447,21 +447,56 @@ describe('SnapshotManagerWindow (Vue 3 + Reka UI + SortableJS)', () => {
     expect(handle.shadowRoot.textContent).toContain('暂无角色快照');
     expect(saveSettings).toHaveBeenCalled();
 
-    // 切回全局世界书标签页并验证删除确认弹窗
+    // 切回全局世界书标签页，验证复制、导出不会在 Vue Proxy 上抛 DataCloneError，再验证删除
     const wbTab = tabs.find(t => t.textContent?.includes('全局世界书'));
     wbTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
     await flushTicks(4);
-    const deleteBtn = handle.shadowRoot.querySelector('button[title="删除"]');
-    expect(deleteBtn).toBeTruthy();
-    deleteBtn.click();
+
+    // 1. 复制预设（之前对 reactive Proxy 调用 structuredClone 会炸 DataCloneError）
+    const duplicateBtn = handle.shadowRoot.querySelector('button[title="复制"]');
+    expect(duplicateBtn).toBeTruthy();
+    duplicateBtn.click();
     await flushTicks(4);
-    expect(handle.shadowRoot.textContent).toContain('确定删除「主线世界书」吗');
-    const confirmDeleteBtn = Array.from(handle.shadowRoot.querySelectorAll('button')).find(
-      b => b.textContent?.trim() === '删除',
+    const confirmDupBtn = Array.from(handle.shadowRoot.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === '复制',
     );
-    expect(confirmDeleteBtn).toBeTruthy();
-    confirmDeleteBtn.click();
+    expect(confirmDupBtn).toBeTruthy();
+    confirmDupBtn.click();
     await flushTicks(4);
+    expect(ctx.settings.worldbookPresets.length).toBe(2);
+    expect(ctx.settings.worldbookPresets[1].name).toBe('主线世界书 副本');
+    expect(() => structuredClone(ctx.settings.worldbookPresets)).not.toThrow();
+
+    // 2. 导出备份（之前 buildBackupPayload 对 reactive 数组调用 structuredClone 会炸）
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-backup');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const exportBtn = handle.shadowRoot.querySelector('button[title="把全部预设导出为备份文件"]');
+      expect(exportBtn).toBeTruthy();
+      exportBtn.click();
+      await flushTicks(2);
+      expect(globalThis.toastr.error).not.toHaveBeenCalled();
+      expect(globalThis.toastr.success).toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+
+    // 3. 删除两条至空再确认清空
+    for (let i = 0; i < 2; i += 1) {
+      const deleteBtn = handle.shadowRoot.querySelector('button[title="删除"]');
+      expect(deleteBtn).toBeTruthy();
+      deleteBtn.click();
+      await flushTicks(4);
+      const confirmDeleteBtn = Array.from(handle.shadowRoot.querySelectorAll('button')).find(
+        b => b.textContent?.trim() === '删除',
+      );
+      expect(confirmDeleteBtn).toBeTruthy();
+      confirmDeleteBtn.click();
+      await flushTicks(4);
+    }
     expect(ctx.settings.worldbookPresets.length).toBe(0);
     expect(onDataChanged).toHaveBeenCalled();
 
@@ -563,6 +598,12 @@ describe('Vue + Shadow DOM 静态回归门禁', () => {
       }
       if (/:ref\s*=\s*"[^"]*measureElement/.test(content)) {
         violations.push(`${rel}: 禁止对 measureElement 使用内联 :ref`);
+      }
+      if (/\bstructuredClone\s*\(/.test(content)) {
+        violations.push(`${rel}: Vue 组件内禁止直接调用 structuredClone，请改用 shared/utils.js 的 clonePlainData`);
+      }
+      if (/\b(?:h-screen|max-h-screen|100vh)\b/.test(content)) {
+        violations.push(`${rel}: 禁止使用 h-screen / 100vh，请改用 100dvh 或 StkDialog :fullscreen 适配 iOS Safari`);
       }
     }
     const scanJsDirs = ['core', 'shared', 'modules'];
@@ -910,10 +951,13 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
         onTogglePauseQueue,
         onClearRecent,
       },
-      { injectCss: false, displayContents: true },
+      { injectCss: false, layout: 'flex-col' },
     );
 
     await flushTicks(2);
+    expect(handle.host.style.display).toBe('flex');
+    expect(handle.shadowRoot.querySelector('.stk-app-root').style.display).toBe('flex');
+    expect(handle.portalRoot.style.display).toBe('contents');
     const text = handle.shadowRoot.textContent || '';
     expect(text).toContain('后台生成 · 1进行中 · 1队列');
     expect(text).toContain('待发队列 1');
@@ -982,11 +1026,12 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     handle.unmount();
   });
 
-  it('floating-capsule 移动端禁用嵌套 backdrop-filter、避免 :has()/flex:1 1 0 并正确同步宿主宽度状态', () => {
+  it('floating-capsule 移动端使用纯 CSS Grid 双列布局、禁用嵌套 backdrop-filter 并正确同步宿主状态类', () => {
     const css = fs.readFileSync(path.resolve('shared/floating-capsule.css'), 'utf8');
     expect(css).not.toMatch(/:has\([^)]*\)\s*>\s*#qr--bar/);
     expect(css).not.toMatch(/flex:\s*1\s+1\s+0(?:\s*;|$)/);
     expect(css).toMatch(/#stk_capsule_dock_mobile\s+\.stk-cap-pill[\s\S]*?backdrop-filter:\s*none;/);
+    expect(css).toMatch(/#send_form\.stk-has-mobile-capsule\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto;/);
 
     const origMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn().mockImplementation(query => ({
@@ -1003,8 +1048,6 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     sendForm.appendChild(nonQr);
     document.body.appendChild(sendForm);
 
-    sendForm.getBoundingClientRect = () => ({ width: 390, height: 80, top: 0, left: 0, right: 390, bottom: 80 });
-
     let mobileState = 'collapsed';
     const cap = createFloatingCapsule({
       id: 'bg-test',
@@ -1016,16 +1059,10 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(dock.classList.contains('is-active')).toBe(true);
     expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(true);
 
-    dock.style.display = 'inline-flex';
-    dock.getBoundingClientRect = () => ({ width: 64, height: 28, top: 0, left: 326, right: 390, bottom: 28 });
-    cap.setBadge({ label: '后台 1', state: 'active' });
-    expect(sendForm.style.getPropertyValue('--stk-mobile-cap-w')).toBe('66px');
-
     mobileState = 'disabled';
     cap.applySettings({ resetPanelState: true });
     expect(dock.classList.contains('is-active')).toBe(false);
     expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(false);
-    expect(sendForm.style.getPropertyValue('--stk-mobile-cap-w')).toBe('');
 
     cap.destroy();
     expect(document.getElementById('stk_capsule_dock_mobile')).toBeNull();

@@ -15,6 +15,7 @@ import {
   splitChatHeader,
 } from '../shared/chat-api.js';
 import {
+  clonePlainData,
   computeFocusScrollTop,
   createKeyedQueue,
   escapeHtml,
@@ -522,4 +523,13 @@ test('shared/utils：isEditableElement、createKeyedQueue、runConcurrencyPool �
   } finally {
     globalThis.$ = prevDollar;
   }
+
+  // clonePlainData：深拷贝并剥离 Proxy，避免 structuredClone 抛 DataCloneError
+  const proxied = new Proxy({ a: 1, nested: new Proxy([1, { b: 2 }], {}) }, {});
+  assert.throws(() => structuredClone(proxied));
+  const plain = clonePlainData(proxied);
+  assert.deepEqual(plain, { a: 1, nested: [1, { b: 2 }] });
+  assert.deepEqual(structuredClone(plain), plain);
+  assert.equal(clonePlainData(null), null);
+  assert.equal(clonePlainData(undefined), undefined);
 });

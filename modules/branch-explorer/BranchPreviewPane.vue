@@ -63,6 +63,7 @@ watch(
       focusPreviewMatch(0, { smooth: false });
     }
   },
+  { immediate: true },
 );
 </script>
 

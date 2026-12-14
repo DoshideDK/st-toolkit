@@ -5,6 +5,7 @@
  * - 复用的连接切换与世界书应用步骤
  */
 
+import { clonePlainData } from '../../shared/utils.js';
 import {
   applyWorldbookSnapshot,
   hasCharacter,
@@ -194,9 +195,9 @@ export function buildBackupPayload({ worldbookPresets, connectionSnapshots, char
     version: 3,
     script: MODULE_TITLE,
     exportedAt: new Date().toISOString(),
-    worldbookPresets: structuredClone(worldbookPresets),
-    connectionSnapshots: structuredClone(connectionSnapshots),
-    characterSnapshots: structuredClone(characterSnapshots),
+    worldbookPresets: clonePlainData(worldbookPresets),
+    connectionSnapshots: clonePlainData(connectionSnapshots),
+    characterSnapshots: clonePlainData(characterSnapshots),
   };
 }
 

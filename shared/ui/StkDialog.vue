@@ -15,8 +15,9 @@ const props = defineProps({
   open: { type: Boolean, default: false },
   title: { type: String, default: '' },
   description: { type: String, default: '' },
-  contentClass: { type: String, default: 'w-[min(560px,94vw)] max-h-[86vh]' },
+  contentClass: { type: String, default: 'w-[min(560px,94vw)] max-h-[86dvh]' },
   overlayClass: { type: String, default: '' },
+  fullscreen: { type: Boolean, default: false },
   hideHeader: { type: Boolean, default: false },
   closeOnOutside: { type: Boolean, default: true },
   zIndex: { type: Number, default: 10040 },
@@ -54,8 +55,15 @@ function handleInteractOutside(e) {
         @click="handleBackdropClick"
       />
       <DialogContent
-        class="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col overflow-hidden rounded-2xl border border-border bg-surface text-fg shadow-2xl outline-none"
-        :class="contentClass"
+        class="fixed flex flex-col overflow-hidden bg-surface text-fg outline-none"
+        :class="
+          fullscreen
+            ? 'inset-0 h-[100dvh] max-h-[100dvh] w-[100dvw] rounded-none border-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
+            : [
+                'left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border shadow-2xl',
+                contentClass,
+              ]
+        "
         :style="{ zIndex: zIndex + 1 }"
         @mousedown.stop
         @touchstart.stop

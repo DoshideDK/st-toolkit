@@ -11,12 +11,13 @@ const emit = defineEmits(['close', 'submit']);
 const nameInputRef = ref(null);
 
 watch(
-  () => props.modal,
-  async val => {
-    if (!val) return;
-    await nextTick();
-    nameInputRef.value?.focus();
-    nameInputRef.value?.select();
+  [() => props.modal, nameInputRef],
+  ([val, el]) => {
+    if (!val || !el) return;
+    nextTick(() => {
+      el.focus?.();
+      el.select?.();
+    });
   },
 );
 </script>

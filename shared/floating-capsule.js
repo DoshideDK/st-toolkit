@@ -19,11 +19,8 @@ const STYLE_URL = new URL('./floating-capsule.css', import.meta.url).href;
 const DESKTOP_DOCK_ID = `${CSS_PREFIX}_capsule_dock_desktop`;
 const MOBILE_DOCK_ID = `${CSS_PREFIX}_capsule_dock_mobile`;
 const MOBILE_ACTIVE_FORM_CLASS = `${CSS_PREFIX}-has-mobile-capsule`;
-const MOBILE_CAP_WIDTH_VAR = `--${CSS_PREFIX}-mobile-cap-w`;
 
 let activeInstances = 0;
-let mobileDockResizeObserver = null;
-let mobileDockMeasureRaf = null;
 
 export const DEFAULT_CAPSULE_CONFIG = Object.freeze({
   desktop: Object.freeze({
@@ -98,64 +95,13 @@ function ensureDesktopDock() {
   return el;
 }
 
-function clearMobileDockMeasureRaf() {
-  if (mobileDockMeasureRaf !== null && typeof window !== 'undefined') {
-    window.cancelAnimationFrame?.(mobileDockMeasureRaf);
-    mobileDockMeasureRaf = null;
-  }
-}
-
-function disconnectMobileDockObserver() {
-  clearMobileDockMeasureRaf();
-  if (mobileDockResizeObserver) {
-    mobileDockResizeObserver.disconnect();
-    mobileDockResizeObserver = null;
-  }
-}
-
-function updateMobileDockWidthVar(sendForm, mobileDock) {
-  if (!sendForm || !mobileDock) return;
-  if (!mobileDock.classList.contains('is-active')) {
-    sendForm.style.removeProperty(MOBILE_CAP_WIDTH_VAR);
-    return;
-  }
-  const computedDisplay = typeof window !== 'undefined' ? window.getComputedStyle?.(mobileDock)?.display : '';
-  if (computedDisplay && computedDisplay !== 'inline-flex' && computedDisplay !== 'flex') {
-    return;
-  }
-  const dockWidth = mobileDock.getBoundingClientRect?.().width || 0;
-  if (!(dockWidth > 0)) return;
-  const formWidth = sendForm.getBoundingClientRect?.().width || 0;
-  const maxAllowed = formWidth > 0 ? Math.floor(formWidth * 0.6) : Math.ceil(dockWidth) + 2;
-  const clamped = Math.max(0, Math.min(Math.ceil(dockWidth) + 2, maxAllowed));
-  sendForm.style.setProperty(MOBILE_CAP_WIDTH_VAR, `${clamped}px`);
-}
-
 function syncMobileDockState() {
   if (typeof document === 'undefined') return;
   const sendForm = document.getElementById('send_form');
   const mobileDock = document.getElementById(MOBILE_DOCK_ID);
   const hasVisible = Boolean(mobileDock?.querySelector(`.${CSS_PREFIX}-cap-pill:not(.is-hidden)`));
-  if (mobileDock) {
-    mobileDock.classList.toggle('is-active', hasVisible);
-  }
-  if (!sendForm) return;
-  sendForm.classList.toggle(MOBILE_ACTIVE_FORM_CLASS, hasVisible);
-  if (!hasVisible) {
-    clearMobileDockMeasureRaf();
-    sendForm.style.removeProperty(MOBILE_CAP_WIDTH_VAR);
-    return;
-  }
-  updateMobileDockWidthVar(sendForm, mobileDock);
-  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-    clearMobileDockMeasureRaf();
-    mobileDockMeasureRaf = window.requestAnimationFrame(() => {
-      mobileDockMeasureRaf = null;
-      const liveForm = document.getElementById('send_form');
-      const liveDock = document.getElementById(MOBILE_DOCK_ID);
-      if (liveForm && liveDock) updateMobileDockWidthVar(liveForm, liveDock);
-    });
-  }
+  mobileDock?.classList.toggle('is-active', hasVisible);
+  sendForm?.classList.toggle(MOBILE_ACTIVE_FORM_CLASS, hasVisible);
 }
 
 function ensureMobileDock() {
@@ -172,14 +118,6 @@ function ensureMobileDock() {
       sendForm.prepend(el);
     }
   }
-  if (!mobileDockResizeObserver && typeof ResizeObserver === 'function') {
-    mobileDockResizeObserver = new ResizeObserver(() => {
-      const liveForm = document.getElementById('send_form');
-      const liveDock = document.getElementById(MOBILE_DOCK_ID);
-      if (liveForm && liveDock) updateMobileDockWidthVar(liveForm, liveDock);
-    });
-    mobileDockResizeObserver.observe(el);
-  }
   return el;
 }
 
@@ -190,7 +128,6 @@ function cleanupDocksIfEmpty() {
   }
   const mobile = document.getElementById(MOBILE_DOCK_ID);
   if (mobile && mobile.children.length === 0) {
-    disconnectMobileDockObserver();
     mobile.remove();
   }
   syncMobileDockState();
@@ -198,8 +135,7 @@ function cleanupDocksIfEmpty() {
 
 function retainSharedResources() {
   if (activeInstances === 0) {
-    const link = loadStyle(STYLE_ID, STYLE_URL);
-    link?.addEventListener?.('load', () => syncMobileDockState(), { once: true });
+    loadStyle(STYLE_ID, STYLE_URL);
   }
   activeInstances += 1;
 }
@@ -208,7 +144,6 @@ function releaseSharedResources() {
   activeInstances = Math.max(0, activeInstances - 1);
   cleanupDocksIfEmpty();
   if (activeInstances === 0) {
-    disconnectMobileDockObserver();
     unloadStyle(STYLE_ID);
   }
 }
@@ -332,7 +267,6 @@ export function createFloatingCapsule({
       const textEl = pill.querySelector(`.${CSS_PREFIX}-cap-text`);
       if (textEl) textEl.textContent = label;
     }
-    syncMobileDockState();
   }
 
   function render() {
@@ -420,7 +354,6 @@ export function createFloatingCapsule({
   document.addEventListener('click', onOutsideClick, false);
 
   const onResize = () => {
-    syncMobileDockState();
     if (opened) {
       positionPanel();
     }

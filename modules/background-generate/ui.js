@@ -320,7 +320,7 @@ export function mountUI() {
             id: 'stk_bg_panel_shadow_host',
             target: panelEl,
             isolateKeyboard: 'none',
-            displayContents: true,
+            layout: 'flex-col',
           },
         );
       } else {

@@ -20,11 +20,15 @@ const renameDraft = ref('');
 const renameInputRef = ref(null);
 let sortable = null;
 
-function initSortable() {
+function destroySortable() {
   sortable?.destroy();
   sortable = null;
-  if (!listRef.value) return;
-  sortable = Sortable.create(listRef.value, {
+}
+
+function initSortable(el = listRef.value) {
+  destroySortable();
+  if (!el) return;
+  sortable = Sortable.create(el, {
     handle: '.stk-drag-handle',
     animation: 180,
     ghostClass: 'wbm-drag-ghost',
@@ -43,20 +47,16 @@ function initSortable() {
   });
 }
 
-onMounted(initSortable);
+onMounted(() => initSortable(listRef.value));
 watch(
-  () => props.items.length,
-  async len => {
-    if (len > 0) {
-      await nextTick();
-      if (!sortable) initSortable();
-    }
+  listRef,
+  el => {
+    if (el) initSortable(el);
+    else destroySortable();
   },
+  { flush: 'post' },
 );
-onBeforeUnmount(() => {
-  sortable?.destroy();
-  sortable = null;
-});
+onBeforeUnmount(destroySortable);
 
 async function startRename(item) {
   if (props.busy) return;

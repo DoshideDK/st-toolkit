@@ -12,12 +12,13 @@ const emit = defineEmits(['close', 'submit']);
 const detachInputRef = ref(null);
 
 watch(
-  () => props.modal,
-  async val => {
-    if (val?.type !== 'detach') return;
-    await nextTick();
-    detachInputRef.value?.focus();
-    detachInputRef.value?.select();
+  [() => props.modal, detachInputRef],
+  ([val, el]) => {
+    if (val?.type !== 'detach' || !el) return;
+    nextTick(() => {
+      el.focus?.();
+      el.select?.();
+    });
   },
 );
 </script>

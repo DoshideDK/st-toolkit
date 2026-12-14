@@ -99,7 +99,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     isolateKeyboard = 'editable',
     hostVars = null,
     bodyPortal = false,
-    displayContents = false,
+    layout = 'contents',
   } = options;
 
   const applyHostVars = el => {
@@ -113,7 +113,17 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
   const host = document.createElement('div');
   if (id) host.id = id;
   host.className = `${CSS_PREFIX}-shadow-host`;
-  host.style.setProperty('display', 'contents', 'important');
+  if (layout === 'flex-col') {
+    Object.assign(host.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      flex: '1 1 auto',
+      minHeight: '0',
+      width: '100%',
+    });
+  } else {
+    host.style.setProperty('display', 'contents', 'important');
+  }
   applyHostVars(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });
@@ -125,8 +135,14 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
 
   const appRoot = document.createElement('div');
   appRoot.className = `${CSS_PREFIX}-app-root`;
-  if (displayContents) {
-    appRoot.style.setProperty('display', 'contents', 'important');
+  if (layout === 'flex-col') {
+    Object.assign(appRoot.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      flex: '1 1 auto',
+      minHeight: '0',
+      width: '100%',
+    });
   }
   shadowRoot.appendChild(appRoot);
 
@@ -134,6 +150,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
   let portalShadowRoot = null;
   const portalRoot = document.createElement('div');
   portalRoot.className = `${CSS_PREFIX}-portal-root`;
+  portalRoot.style.setProperty('display', 'contents', 'important');
 
   if (bodyPortal && target !== document.body && document.body) {
     portalHost = document.createElement('div');

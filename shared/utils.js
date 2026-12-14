@@ -213,3 +213,14 @@ export async function copyTextToClipboard(text) {
   document.execCommand('copy');
   ta.remove();
 }
+
+/**
+ * 深拷贝 JSON 可序列化数据并彻底剥离 Vue 响应式 Proxy，
+ * 避免对响应式对象调用 structuredClone 抛出 DataCloneError 或把 Proxy 写入宿主设置。
+ */
+export function clonePlainData(value) {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  return JSON.parse(JSON.stringify(value));
+}

@@ -690,14 +690,11 @@ onBeforeUnmount(() => {
   <StkDialog
     :open="open"
     title="分支搜索器"
+    :fullscreen="isMobile"
     :hide-header="true"
     :close-on-outside="!state.confirmModal"
     :z-index="10030"
-    :content-class="
-      isMobile
-        ? 'w-screen h-screen max-h-screen rounded-none border-none'
-        : 'w-[min(1240px,96vw)] h-[min(860px,90vh)]'
-    "
+    content-class="w-[min(1240px,96vw)] h-[min(860px,90dvh)]"
     @update:open="val => { if (!val) emit('close'); }"
   >
     <div class="flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0">
