@@ -1,0 +1,12 @@
+{
+  "display_name": "ST Toolkit",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js?v=efa8a20",
+  "css": "styles/panel.css?v=efa8a20",
+  "author": "dk",
+  "version": "0.1.0",
+  "homePage": "",
+  "generate_interceptor": "stkGenerateInterceptor"
+}

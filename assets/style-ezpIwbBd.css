@@ -1,0 +1,164 @@
+/* ==================== 设置面板局部微调 ==================== */
+
+.stk-cc-num-sm {
+  width: 44px;
+}
+
+.stk-cc-num-lg {
+  width: 68px;
+}
+
+.stk-cc-run-count {
+  width: 96px;
+  height: 28px;
+  line-height: 26px;
+}
+
+.stk-cc-conn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 75%, transparent);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.stk-cc-conn-box[hidden] {
+  display: none !important;
+}
+
+/* ==================== 幽灵摘要卡片（独立位于两层楼之间，不占楼层） ==================== */
+
+.stk-ghost-card {
+  display: block;
+  width: calc(100% - 20px);
+  max-width: calc(100% - 20px);
+  min-width: 0;
+  align-self: center;
+  flex-shrink: 0;
+  margin: 4px 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--SmartThemeBorderColor, rgba(160, 180, 220, 0.35));
+  background: var(--SmartThemeBlurTintColor, rgba(20, 24, 34, 0.35));
+  font-size: 0.86em;
+  line-height: 1.5;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* 折叠态：单行图标 + 截断预览 + 右侧操作按钮 */
+.stk-ghost-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.stk-ghost-icon {
+  order: 0;
+  opacity: 0.72;
+  flex-shrink: 0;
+  font-size: 0.95em;
+}
+
+.stk-ghost-content {
+  order: 1;
+  flex: 1 1 0%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.72;
+  cursor: pointer;
+}
+
+.stk-ghost-content:hover {
+  opacity: 0.9;
+}
+
+.stk-ghost-actions {
+  order: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 展开态：原地无缝扩充为完整多行正文，图标居左、操作按钮贴右上角 */
+.stk-ghost-card.is-expanded .stk-ghost-main {
+  display: block;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-main::after {
+  content: '';
+  display: block;
+  clear: both;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-actions {
+  position: relative;
+  z-index: 2;
+  float: right;
+  margin: 0 0 4px 10px;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-icon {
+  float: left;
+  margin: 3px 7px 0 0;
+}
+
+.stk-ghost-card.is-expanded .stk-ghost-content {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: visible;
+  text-overflow: clip;
+  opacity: 0.92;
+  cursor: text;
+}
+
+/* 编辑态：保留顶部图标与操作栏，下方原地显示输入框 */
+.stk-ghost-card.is-editing .stk-ghost-content {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.stk-ghost-btn {
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+  background: transparent;
+  color: inherit;
+  font-size: 0.85em;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.stk-ghost-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.stk-ghost-editor {
+  margin-top: 6px;
+}
+
+.stk-ghost-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.stk-ghost-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+}

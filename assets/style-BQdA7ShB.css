@@ -1,0 +1,339 @@
+/* ==================== 全局 Swipe 历史楼层显隐控制 ==================== */
+/* 仅作用于 .mes:not(.last_mes).stk-gs-eligible，完全不干扰末层原生逻辑 */
+
+/* 0. 末层受管楼层（末层用户消息）：与原生末层 AI 保持一致，始终显示计数与右箭头，多条时显示左箭头 */
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible .swipes-counter,
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible.stk-gs-multi .swipe_left,
+body.stk-gs-enabled #chat .mes.last_mes.stk-gs-eligible:is(.stk-gs-multi, .stk-gs-can-create) .swipe_right {
+  opacity: 0.35 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 统一末层 AI 与历史楼层的左右箭头亮度，取消末条右箭头提亮 */
+body.stk-gs-enabled #chat .mes.last_mes.last_swipe :is(.swipes-counter, .swipe_right) {
+  opacity: 0.35;
+}
+
+/* 1. 模式 multi（默认）：仅多 Swipe 或正在生成的历史 AI/用户楼层显示计数与左右箭头 */
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-generating) .swipes-counter,
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi .swipe_left,
+body.stk-gs-enabled.stk-gs-mode-multi #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-generating) .swipe_right {
+  opacity: 0.35 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 2. 模式 all：所有历史 AI 楼层均显示计数；多条显示左箭头；多条或可新建显示右箭头 */
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible .swipes-counter,
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi .swipe_left,
+body.stk-gs-enabled.stk-gs-mode-all #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-can-create, .stk-gs-generating) .swipe_right {
+  opacity: 0.35 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 3. 模式 hover：仅悬停/聚焦或正在生成时显示 */
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible:is(:hover, :focus-within, .stk-gs-generating) .swipes-counter,
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible.stk-gs-multi:is(:hover, :focus-within, .stk-gs-generating) .swipe_left,
+body.stk-gs-enabled.stk-gs-mode-hover #chat .mes:not(.last_mes).stk-gs-eligible:is(.stk-gs-multi, .stk-gs-can-create, .stk-gs-generating):is(:hover, :focus-within, .stk-gs-generating) .swipe_right {
+  opacity: 0.45 !important;
+  visibility: visible;
+  display: flex;
+  pointer-events: auto;
+  interactivity: auto;
+}
+
+/* 悬停在按钮或计数上时高亮 */
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) :is(.swipe_left, .swipe_right, .swipes-counter.swipe-picker-enabled):hover {
+  opacity: 0.9 !important;
+}
+
+/* 消除点击/关闭弹窗后焦点的白框与移动端点击高亮残留 */
+body.stk-gs-enabled #chat .mes :is(.swipe_left, .swipe_right, .swipes-counter),
+body.stk-gs-enabled #chat .mes :is(.swipe_left, .swipe_right, .swipes-counter):is(:focus, :focus-visible, :active) {
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ==================== 右侧合并 < 1/n > 控件 + 超长楼层粘性跟随 ==================== */
+/* 保持 ST 原生按钮样式不变，仅合并到右侧横排并支持超长楼层粘性贴底 */
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipe_left {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock {
+  position: sticky;
+  align-self: flex-end;
+  right: 0;
+  bottom: 4px;
+  flex: 0 0 0;
+  width: 0;
+  min-width: 0;
+  overflow: visible;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 4px;
+  z-index: 20;
+  pointer-events: none;
+  transform: none !important;
+  animation: none !important;
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock :is(.swipe_left, .swipes-counter, .swipe_right) {
+  transform: none !important;
+  animation: none !important;
+  transition: opacity 0.12s ease !important;
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_left {
+  order: 1;
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  display: flex;
+  flex: 0 0 auto;
+  touch-action: manipulation;
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipes-counter {
+  order: 2;
+  position: static;
+  flex: 0 0 auto;
+  min-width: 34px;
+  justify-content: center;
+  margin-bottom: 0;
+  align-items: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  touch-action: manipulation;
+}
+
+body.stk-gs-enabled #chat .mes:is(.last_mes, .stk-gs-eligible) > .swipeRightBlock .swipe_right {
+  order: 3;
+  position: static;
+  right: auto;
+  flex: 0 0 auto;
+  touch-action: manipulation;
+}
+
+/* ==================== 底行左侧快捷按钮组（编辑 / 重试 / 复制 / 删除） ==================== */
+body.stk-gs-enabled #chat .mes .stk-gs-mes-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  padding-right: 96px;
+  min-height: 28px;
+  box-sizing: border-box;
+}
+
+/* 消息处于编辑态时隐藏底行按钮组 */
+body.stk-gs-enabled #chat .mes:has(#curEditTextarea) .stk-gs-mes-actions {
+  display: none;
+}
+
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--SmartThemeBodyColor, inherit);
+  opacity: 0.35;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn:hover {
+  opacity: 0.9;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn,
+body.stk-gs-enabled #chat .mes .stk-gs-mes-action-btn:is(:focus, :focus-visible, :active) {
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 后台生成点击跳转目标楼层时的短暂高亮反馈 */
+#chat .mes.stk-gs-jump-flash {
+  animation: stk-gs-jump-highlight 1.3s ease-out;
+}
+
+@keyframes stk-gs-jump-highlight {
+  0% {
+    box-shadow: inset 0 0 0 2px var(--SmartThemeQuoteColor, #60a5fa);
+    background-color: rgba(96, 165, 250, 0.14);
+  }
+  100% {
+    box-shadow: inset 0 0 0 2px transparent;
+    background-color: transparent;
+  }
+}
+
+/* 后台生成中状态指示（脉冲小圆点） */
+.stk-gs-gen-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--SmartThemeQuoteColor, #4ade80);
+  margin-right: 4px;
+  align-self: center;
+  flex-shrink: 0;
+  animation: stk-gs-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes stk-gs-pulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+/* 历史楼层 Swipe Picker 注入的「切换」按钮 */
+.stk-gs-picker-go {
+  min-width: 64px;
+  text-align: center;
+}
+
+/* Swipe Picker 依赖分支层数徽章 */
+.stk-gs-branch-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: normal;
+  background: rgba(96, 165, 250, 0.16);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  color: var(--SmartThemeQuoteColor, #93c5fd);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* Swipe Selection 搜索过滤栏 */
+.stk-gs-search-bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  min-height: 34px;
+  max-height: 34px;
+  margin: 8px 0 0 0;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+  flex: 0 0 34px;
+  overflow: hidden;
+}
+
+.stk-gs-search-bar:focus-within {
+  border-color: var(--interactable-outline-color-faint, rgba(255, 255, 255, 0.45));
+}
+
+.stk-gs-search-icon {
+  opacity: 0.6;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.stk-gs-search-input,
+.stk-gs-search-input:focus,
+.stk-gs-search-input:focus-visible {
+  box-sizing: border-box !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
+  border: none !important;
+  outline: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  font-size: 13px !important;
+  line-height: 32px !important;
+  color: var(--SmartThemeBodyColor, inherit) !important;
+  font-family: var(--mainFontFamily, inherit) !important;
+  transform: none !important;
+  transition: none !important;
+}
+
+.stk-gs-search-input::placeholder {
+  color: var(--SmartThemeEmColor, inherit);
+  opacity: 0.65;
+}
+
+.stk-gs-search-count {
+  font-size: 12px;
+  opacity: 0.65;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stk-gs-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.stk-gs-search-clear:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stk-gs-search-empty {
+  text-align: center;
+  opacity: 0.55;
+  padding: 20px 10px;
+  font-size: 13px;
+}
+
+.stk-gs-search-hidden,
+.stk-gs-search-clear[hidden],
+.stk-gs-search-count[hidden],
+.stk-gs-search-empty[hidden] {
+  display: none !important;
+}

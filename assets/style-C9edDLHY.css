@@ -1,0 +1,37 @@
+.fcm-sync-banner {
+  position: absolute;
+  right: 18px;
+  bottom: 12px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 0.8em;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--SmartThemeBlurTintColor, rgba(20, 20, 20, 0.88));
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  opacity: 0.9;
+}
+
+.fcm-spacer {
+  box-sizing: border-box;
+  width: 100%;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.fcm-load-progress {
+  text-align: center;
+  padding: 10px;
+  font-size: 0.85em;
+  opacity: 0.72;
+}
+
+.fcm-empty-state {
+  text-align: center;
+  padding: 24px 12px;
+  opacity: 0.7;
+}
