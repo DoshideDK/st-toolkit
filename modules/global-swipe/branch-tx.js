@@ -1,0 +1,615 @@
+/**
+ * 全局 Swipe 分支切换与事务引擎：
+ * - 楼层可滑动与受管状态判定
+ * - 分支收起、恢复、尾段 DOM 同步、视口锚点锁定与统一变更提交事务
+ * - switchHistoricalSwipe / handleNativeSwipeRestore / revealBranchPath
+ */
+
+import { bus } from '../../core/bus.js';
+import { CSS_PREFIX } from '../../core/meta.js';
+import { scrollChatToMessage } from '../../shared/utils.js';
+import {
+  BRANCH_TAIL_KEY,
+  PREFIX_GHOSTS_KEY,
+  PREFIX_HIDDEN_KEY,
+  collectPrefixGhosts,
+  collectPrefixHidden,
+  restorePrefixGhosts,
+  restorePrefixHidden as restorePrefixHiddenCore,
+  savePrefixGhostsSnapshot,
+  savePrefixHiddenSnapshot,
+  syncCurrentToSwipe,
+  syncSwipeToMessage,
+} from '../../shared/swipe-branch.js';
+
+export const LOG = '[全局 Swipe]';
+const JUMP_FLASH_CLASS = `${CSS_PREFIX}-gs-jump-flash`;
+export { BRANCH_TAIL_KEY, PREFIX_GHOSTS_KEY, PREFIX_HIDDEN_KEY };
+
+let isSwitching = false;
+let internalSwipeEmitDepth = 0;
+
+export function isBranchSwitching() {
+  return isSwitching;
+}
+
+export async function withSwitchLock(fn) {
+  if (isSwitching) return false;
+  isSwitching = true;
+  try {
+    return await fn();
+  } finally {
+    isSwitching = false;
+  }
+}
+
+export async function emitInternalMessageSwiped(stCtx, mesId) {
+  internalSwipeEmitDepth++;
+  try {
+    await stCtx.eventSource.emit(stCtx.eventTypes.MESSAGE_SWIPED, mesId);
+  } catch (err) {
+    console.warn(LOG, '派发 MESSAGE_SWIPED 事件异常:', err);
+  } finally {
+    internalSwipeEmitDepth--;
+  }
+}
+
+export function isDependencyMode(modCtx) {
+  return (modCtx?.settings?.branchMode || 'dependency') === 'dependency';
+}
+
+export function getSwipeBranchCount(msg, swipeId) {
+  const tail = msg?.swipe_info?.[swipeId]?.[BRANCH_TAIL_KEY];
+  return Array.isArray(tail) ? tail.length : 0;
+}
+
+export function isSwipeableAiMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
+  const msg = stCtx.chat[mesId];
+  if (!msg) return false;
+  if (msg.is_user) return false;
+  if (msg.extra?.isSmallSys) return false;
+  if (msg.extra?.swipeable === false) return false;
+  return true;
+}
+
+export function isSwipeableUserMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
+  const msg = stCtx.chat[mesId];
+  if (!msg) return false;
+  if (!msg.is_user) return false;
+  if (msg.extra?.isSmallSys) return false;
+  if (msg.extra?.swipeable === false) return false;
+  return true;
+}
+
+export function isSwipeableMessage(stCtx, mesId) {
+  return isSwipeableAiMessage(stCtx, mesId) || isSwipeableUserMessage(stCtx, mesId);
+}
+
+export function isManagedSwipeMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) return false;
+  if (isSwipeableUserMessage(stCtx, mesId)) return true;
+  if (!isSwipeableAiMessage(stCtx, mesId)) return false;
+  if (mesId < stCtx.chat.length - 1) return true;
+  return Boolean(stCtx.chat[mesId]?.is_system);
+}
+
+export function isHistoricalSwipeableMessage(stCtx, mesId) {
+  if (!stCtx || !Array.isArray(stCtx.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length - 1) return false;
+  return isSwipeableAiMessage(stCtx, mesId);
+}
+
+export function isMessageEditing(mesId) {
+  return $(`#chat > .mes[mesid="${mesId}"] .mes_edit_done:visible`).length > 0;
+}
+
+export function restorePrefixHidden(chat, mesId, targetInfo, hadCurrentHidden = false) {
+  return restorePrefixHiddenCore(chat, mesId, targetInfo, {
+    hadCurrentHidden,
+    onToggle: (i, wantHidden) => {
+      const $m = $(`#chat > .mes[mesid="${i}"]`);
+      if ($m.length) {
+        $m.attr('is_system', String(wantHidden));
+      }
+    },
+  });
+}
+
+export function openMessageEditor(mesId) {
+  const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
+  if (!$mes.length) return false;
+  if ($mes.find('.mes_edit_done:visible').length > 0) {
+    $mes.find('.edit_textarea').trigger('focus');
+    return true;
+  }
+  const $editBtn = $mes.find('.mes_edit').first();
+  if (!$editBtn.length) return false;
+  $editBtn.trigger('click');
+  return true;
+}
+
+export function getLastMessageBranchTargetSwipeId(modCtx, mesId, direction) {
+  if (!modCtx || !isDependencyMode(modCtx)) return -1;
+  const stCtx = modCtx.st.getContext();
+  if (!Array.isArray(stCtx?.chat) || mesId !== stCtx.chat.length - 1) return -1;
+  if (!isSwipeableAiMessage(stCtx, mesId)) return -1;
+
+  const msg = stCtx.chat[mesId];
+  if (!Array.isArray(msg.swipes) || msg.swipes.length <= 1) return -1;
+
+  const total = msg.swipes.length;
+  const cur = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+  let targetId = -1;
+
+  if (direction === 'left') {
+    if (cur <= 0) return -1;
+    targetId = cur - 1;
+  } else if (direction === 'right') {
+    if (cur >= total - 1) return -1;
+    targetId = cur + 1;
+  }
+
+  if (targetId < 0 || targetId >= total) return -1;
+  const targetInfo = msg.swipe_info?.[targetId];
+  const hasBranch = getSwipeBranchCount(msg, targetId) > 0;
+  const hasTargetPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
+  const hasCurrentPrefixHidden = collectPrefixHidden(stCtx.chat, mesId).length > 0;
+  const hasTargetPrefixGhosts = Boolean(targetInfo?.[PREFIX_GHOSTS_KEY] && typeof targetInfo[PREFIX_GHOSTS_KEY] === 'object');
+  const hasCurrentPrefixGhosts = Object.keys(collectPrefixGhosts(stCtx.chat, mesId)).length > 0;
+  return hasBranch || hasTargetPrefixHidden || hasCurrentPrefixHidden || hasTargetPrefixGhosts || hasCurrentPrefixGhosts
+    ? targetId
+    : -1;
+}
+
+export function canCreateHistoricalSwipe(modCtx, mesId) {
+  if (!modCtx) return false;
+  if (modCtx.settings?.allowCreateOnRight === false) return false;
+  if (!Number.isInteger(mesId) || mesId <= 0) return false;
+
+  const bg = modCtx.getService('background-generate');
+  if (!bg || typeof bg.submitSwipe !== 'function') return false;
+
+  const { st } = modCtx;
+  if (!st.isSingleCharChatReady()) return false;
+  if (st.isNativeBusy() || st.isPopupOpen()) return false;
+  if (!st.getCurrentChatFileName()) return false;
+
+  return true;
+}
+
+export async function waitIfBgPrepping(modCtx) {
+  const originChatKey = modCtx.st.computeCurrentChatKey();
+  const bg = modCtx.getService('background-generate');
+  if (bg?.isPreppingPrompt?.()) {
+    try {
+      await bg.whenPrepIdle();
+    } catch (_) {
+      // 忽略等待异常
+    }
+    if (modCtx.st.computeCurrentChatKey() !== originChatKey) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function syncAuxiliaryMessageDOM(mesId, msg) {
+  const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
+  if (!$mes.length) return;
+
+  $mes.attr('swipeid', String(msg.swipe_id));
+
+  if (msg.send_date) {
+    $mes.find('.timestamp').first().text(msg.send_date);
+  }
+
+  const $tokenDisplay = $mes.find('.tokenCounterDisplay');
+  if ($tokenDisplay.length) {
+    const tc = msg.extra?.token_count;
+    $tokenDisplay.text(typeof tc === 'number' && tc > 0 ? `${tc}t` : '');
+  }
+}
+
+export function hasNativeBusyConflict(modCtx) {
+  if (modCtx.st.isNativeBusy()) {
+    toastr.info('当前正在原生生成或切换回复，请稍后再切换分支', '全局 Swipe');
+    return true;
+  }
+  return false;
+}
+
+export function captureMessageScrollAnchor(mesId) {
+  const chatEl = document.getElementById('chat');
+  const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+  if (!chatEl || !mesEl) return null;
+  const chatRect = chatEl.getBoundingClientRect();
+  const mesRect = mesEl.getBoundingClientRect();
+  return {
+    offsetTop: mesRect.top - chatRect.top,
+    scrollTop: chatEl.scrollTop,
+  };
+}
+
+export function restoreMessageScrollAnchor(mesId, anchor, { stabilize = false } = {}) {
+  const apply = () => {
+    const chatEl = document.getElementById('chat');
+    const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
+    if (!chatEl || !mesEl) return;
+
+    const chatRect = chatEl.getBoundingClientRect();
+    const mesRect = mesEl.getBoundingClientRect();
+    const desiredOffset =
+      anchor && Number.isFinite(anchor.offsetTop) && anchor.offsetTop >= 0
+        ? Math.min(anchor.offsetTop, Math.max(16, chatEl.clientHeight - 80))
+        : 16;
+    const nextScrollTop = chatEl.scrollTop + (mesRect.top - chatRect.top) - desiredOffset;
+    chatEl.scrollTop = Math.max(0, nextScrollTop);
+  };
+
+  apply();
+  if (stabilize) {
+    window.requestAnimationFrame(() => {
+      apply();
+      window.requestAnimationFrame(apply);
+    });
+  }
+}
+
+export function scrollToMessage(mesId, { flash = false } = {}) {
+  return scrollChatToMessage(mesId, {
+    bus,
+    flashClass: flash ? JUMP_FLASH_CLASS : '',
+    stabilize: true,
+  });
+}
+
+export async function syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId) {
+  const { redisplayChat } = await modCtx.st.loadNativeModules();
+  await redisplayChat({ startIndex: mesId + 1, fade: false });
+
+  const lastId = stCtx.chat.length - 1;
+  if (lastId >= 0 && lastId === mesId) {
+    const $cur = $(`#chat > .mes[mesid="${mesId}"]`);
+    if ($cur.length) {
+      $cur.addClass('last_mes');
+    }
+    modCtx.st.refreshSwipeUI(stCtx, mesId);
+  }
+}
+
+/**
+ * 依赖分支模式下，将当前楼层之后的对话以及前缀隐藏/幽灵摘要快照收进原 Swipe 槽位。
+ */
+export function stashBranchOnCurrentSwipe(stCtx, msg, mesId, prevSwipeId) {
+  const currentTail = stCtx.chat.splice(mesId + 1);
+  const prevInfo = msg.swipe_info[prevSwipeId] || (msg.swipe_info[prevSwipeId] = {});
+  let branchChanged = false;
+  if (currentTail.length > 0) {
+    prevInfo[BRANCH_TAIL_KEY] = structuredClone(currentTail);
+    branchChanged = true;
+  } else {
+    delete prevInfo[BRANCH_TAIL_KEY];
+  }
+  const hadCurrentHidden = savePrefixHiddenSnapshot(stCtx.chat, mesId, prevInfo).length > 0;
+  const hadCurrentGhosts = Object.keys(savePrefixGhostsSnapshot(stCtx.chat, mesId, prevInfo)).length > 0;
+  return { branchChanged, hadCurrentHidden, hadCurrentGhosts };
+}
+
+/**
+ * 依赖分支模式下，从目标 Swipe 槽位恢复前缀隐藏态、幽灵摘要与后续分支楼层。
+ */
+export function restoreBranchFromSwipe(
+  stCtx,
+  mesId,
+  targetInfo,
+  { hadCurrentHidden = false, hadCurrentGhosts = false } = {},
+) {
+  restorePrefixHidden(stCtx.chat, mesId, targetInfo, hadCurrentHidden);
+  restorePrefixGhosts(stCtx.chat, mesId, targetInfo, hadCurrentGhosts);
+  const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
+  if (Array.isArray(savedTail) && savedTail.length > 0) {
+    stCtx.chat.push(...structuredClone(savedTail));
+    delete targetInfo[BRANCH_TAIL_KEY];
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Swipe / 分支变更后的统一收尾管线：
+ * 尾段 DOM 重绘 -> 视口锚点锁定 -> UI 回调 -> 内部总线通知 -> MESSAGE_SWIPED -> saveChat。
+ */
+export async function commitSwipeMutation(
+  modCtx,
+  stCtx,
+  {
+    mesId,
+    redrawTailFromMesId = mesId,
+    scrollAnchor = null,
+    restoreAnchor = false,
+    branchChanged = false,
+    refreshLastIfNoBranch = false,
+    alwaysRefreshSwipeUI = false,
+    onAfterSwitch,
+    onAfterBranchChange,
+    tailErrorLabel = `重渲染楼层 #${redrawTailFromMesId} 后续分支失败:`,
+    saveErrorLabel = '保存聊天失败:',
+  },
+) {
+  if (branchChanged) {
+    try {
+      await syncTailDOMAfterBranchSwitch(modCtx, stCtx, redrawTailFromMesId);
+    } catch (err) {
+      console.warn(LOG, tailErrorLabel, err);
+    }
+  } else if (refreshLastIfNoBranch) {
+    modCtx.st.refreshSwipeUI(stCtx, mesId);
+  }
+
+  if (alwaysRefreshSwipeUI) {
+    modCtx.st.refreshSwipeUI(stCtx, mesId);
+  }
+
+  if (restoreAnchor) {
+    restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: branchChanged });
+  }
+
+  if (branchChanged && onAfterBranchChange) {
+    onAfterBranchChange();
+  } else {
+    onAfterSwitch?.(mesId);
+  }
+
+  if (branchChanged) {
+    modCtx.bus.emit('gs:branch:changed', { mesId });
+  }
+
+  await emitInternalMessageSwiped(stCtx, mesId);
+
+  try {
+    await stCtx.saveChat();
+  } catch (err) {
+    console.warn(LOG, saveErrorLabel, err);
+  }
+}
+
+export async function switchHistoricalSwipe(
+  modCtx,
+  mesId,
+  targetSwipeId,
+  { onAfterSwitch, onAfterBranchChange, allowLast = false } = {},
+) {
+  if (!modCtx || isSwitching) return false;
+  if (!(await waitIfBgPrepping(modCtx))) return false;
+
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  const eligible = allowLast ? isSwipeableMessage(stCtx, mesId) : isManagedSwipeMessage(stCtx, mesId);
+  if (!eligible) return false;
+
+  if (isMessageEditing(mesId)) {
+    toastr.info('请先完成该楼层的消息编辑后再切换 Swipe', '全局 Swipe');
+    return false;
+  }
+
+  const msg = stCtx.chat[mesId];
+  st.ensureMessageSwipesInitialized(msg);
+
+  const total = msg.swipes.length;
+  if (total <= 1) return false;
+
+  const clampedTarget = ((targetSwipeId % total) + total) % total;
+  if (clampedTarget === msg.swipe_id) {
+    onAfterSwitch?.(mesId);
+    return true;
+  }
+
+  const dependencyMode = isDependencyMode(modCtx);
+  if (dependencyMode && hasNativeBusyConflict(modCtx)) {
+    return false;
+  }
+
+  const scrollAnchor = captureMessageScrollAnchor(mesId);
+
+  return withSwitchLock(async () => {
+    const prevSwipeId = msg.swipe_id;
+    if (typeof msg.swipes[clampedTarget] !== 'string') {
+      console.warn(LOG, `切换历史楼层 #${mesId} 到 Swipe #${clampedTarget} 失败：目标槽位无效`);
+      return false;
+    }
+
+    syncCurrentToSwipe(stCtx, msg);
+    let branchChanged = false;
+    let stash = { branchChanged: false, hadCurrentHidden: false, hadCurrentGhosts: false };
+    const targetInfo = msg.swipe_info[clampedTarget];
+
+    if (dependencyMode) {
+      stash = stashBranchOnCurrentSwipe(stCtx, msg, mesId, prevSwipeId);
+      branchChanged = stash.branchChanged;
+    }
+
+    syncSwipeToMessage(msg, clampedTarget);
+
+    if (dependencyMode && restoreBranchFromSwipe(stCtx, mesId, targetInfo, stash)) {
+      branchChanged = true;
+    }
+
+    try {
+      stCtx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
+    } catch (err) {
+      console.warn(LOG, `重渲染历史楼层 #${mesId} 失败:`, err);
+    }
+    syncAuxiliaryMessageDOM(mesId, msg);
+
+    await commitSwipeMutation(modCtx, stCtx, {
+      mesId,
+      scrollAnchor,
+      restoreAnchor: true,
+      branchChanged,
+      refreshLastIfNoBranch: mesId === stCtx.chat.length - 1 && !msg.is_user && !msg.is_system,
+      onAfterSwitch,
+      onAfterBranchChange,
+      tailErrorLabel: `重渲染楼层 #${mesId} 后续分支失败:`,
+      saveErrorLabel: '保存聊天失败:',
+    });
+
+    return true;
+  });
+}
+
+export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestore } = {}) {
+  if (!modCtx || !isDependencyMode(modCtx)) return false;
+  if (internalSwipeEmitDepth > 0 || isSwitching) return false;
+
+  const mesId = Number(rawMesId);
+  const stCtx = modCtx.st.getContext();
+  if (!Array.isArray(stCtx?.chat)) return false;
+  if (!Number.isInteger(mesId) || mesId < 0 || mesId !== stCtx.chat.length - 1) return false;
+
+  const msg = stCtx.chat[mesId];
+  if (!msg || !Array.isArray(msg.swipes) || !Array.isArray(msg.swipe_info)) return false;
+
+  const curSwipeId = msg.swipe_id;
+  if (!Number.isInteger(curSwipeId) || curSwipeId < 0 || curSwipeId >= msg.swipes.length) {
+    return false;
+  }
+
+  const targetInfo = msg.swipe_info[curSwipeId];
+  const savedTail = targetInfo?.[BRANCH_TAIL_KEY];
+  const hasTail = Array.isArray(savedTail) && savedTail.length > 0;
+  const hasPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
+  const hasPrefixGhosts = Boolean(targetInfo?.[PREFIX_GHOSTS_KEY] && typeof targetInfo[PREFIX_GHOSTS_KEY] === 'object');
+  if (!hasTail && !hasPrefixHidden && !hasPrefixGhosts) return false;
+
+  const scrollAnchor = captureMessageScrollAnchor(mesId);
+
+  return withSwitchLock(async () => {
+    try {
+      if (hasPrefixHidden) {
+        restorePrefixHidden(stCtx.chat, mesId, targetInfo);
+      }
+      if (hasPrefixGhosts) {
+        restorePrefixGhosts(stCtx.chat, mesId, targetInfo);
+      }
+      if (hasTail) {
+        stCtx.chat.push(...structuredClone(savedTail));
+        delete targetInfo[BRANCH_TAIL_KEY];
+
+        await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
+        restoreMessageScrollAnchor(mesId, scrollAnchor, { stabilize: true });
+      }
+      onAfterRestore?.();
+      if (hasTail) {
+        modCtx.bus.emit('gs:branch:changed', { mesId });
+      }
+
+      try {
+        await stCtx.saveChat();
+      } catch (err) {
+        console.warn(LOG, '恢复分支后保存聊天失败:', err);
+      }
+      return true;
+    } catch (err) {
+      console.warn(LOG, `恢复楼层 #${mesId} 分支失败:`, err);
+      return false;
+    }
+  });
+}
+
+export async function revealBranchPath(
+  modCtx,
+  steps,
+  { scroll = true, flash = true, onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx || !Array.isArray(steps) || steps.length === 0) return false;
+  if (isSwitching) return false;
+  if (!(await waitIfBgPrepping(modCtx))) return false;
+  if (hasNativeBusyConflict(modCtx)) return false;
+
+  const { st } = modCtx;
+  const stCtx = st.getContext();
+  if (!Array.isArray(stCtx?.chat)) return false;
+
+  const dependencyMode = isDependencyMode(modCtx);
+  const finalStep = steps[steps.length - 1];
+
+  return withSwitchLock(async () => {
+    let firstChangedMesId = -1;
+    let branchChanged = false;
+    let anyChanged = false;
+
+    for (let i = 0; i < steps.length; i++) {
+      const { mesId, swipeIndex } = steps[i];
+      if (!Number.isInteger(mesId) || mesId < 0 || mesId >= stCtx.chat.length) {
+        return false;
+      }
+
+      const msg = stCtx.chat[mesId];
+      if (!isSwipeableMessage(stCtx, mesId)) return false;
+      st.ensureMessageSwipesInitialized(msg);
+
+      if (!Number.isInteger(swipeIndex) || swipeIndex < 0 || swipeIndex >= msg.swipes.length) {
+        return false;
+      }
+
+      if (msg.swipe_id === swipeIndex) {
+        continue;
+      }
+
+      const prevSwipeId = msg.swipe_id;
+      syncCurrentToSwipe(stCtx, msg);
+
+      const shouldManageBranch = i < steps.length - 1 || dependencyMode;
+      const targetInfo = msg.swipe_info[swipeIndex];
+      let stash = { branchChanged: false, hadCurrentHidden: false, hadCurrentGhosts: false };
+      if (shouldManageBranch) {
+        stash = stashBranchOnCurrentSwipe(stCtx, msg, mesId, prevSwipeId);
+        if (stash.branchChanged) branchChanged = true;
+      }
+
+      syncSwipeToMessage(msg, swipeIndex);
+
+      if (shouldManageBranch && restoreBranchFromSwipe(stCtx, mesId, targetInfo, stash)) {
+        branchChanged = true;
+      }
+
+      anyChanged = true;
+      if (firstChangedMesId === -1) {
+        firstChangedMesId = mesId;
+      }
+    }
+
+    if (anyChanged && firstChangedMesId !== -1) {
+      const firstMsg = stCtx.chat[firstChangedMesId];
+      if (firstMsg) {
+        try {
+          stCtx.updateMessageBlock(firstChangedMesId, firstMsg, { rerenderMessage: true });
+        } catch (err) {
+          console.warn(LOG, `跳转重渲染楼层 #${firstChangedMesId} 失败:`, err);
+        }
+        syncAuxiliaryMessageDOM(firstChangedMesId, firstMsg);
+      }
+
+      await commitSwipeMutation(modCtx, stCtx, {
+        mesId: finalStep.mesId,
+        redrawTailFromMesId: firstChangedMesId,
+        branchChanged,
+        alwaysRefreshSwipeUI: true,
+        onAfterSwitch,
+        onAfterBranchChange,
+        tailErrorLabel: `跳转重渲染楼层 #${firstChangedMesId} 后续分支失败:`,
+        saveErrorLabel: '跳转分支后保存聊天失败:',
+      });
+    }
+
+    if (scroll) {
+      scrollToMessage(finalStep.mesId, { flash });
+    }
+    return true;
+  });
+}

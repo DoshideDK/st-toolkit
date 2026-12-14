@@ -16,7 +16,6 @@ import {
   getLastMessageBranchTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
-  hideCurrentBranchMessages,
   isManagedSwipeMessage,
   isSwipeableMessage,
   retryMessageAsNewSwipe,
@@ -24,8 +23,10 @@ import {
   saveEditedMessageAsNewSwipe,
   scrollToMessage,
   switchHistoricalSwipe,
-  unhideCurrentBranchMessages,
 } from './actions.js';
+import { enhanceHideUnhideSlashCommands } from './visibility-cmd.js';
+
+export { enhanceHideUnhideSlashCommands };
 import {
   cleanupAllUI,
   EDIT_SAVE_SWIPE_CLASS,
@@ -461,97 +462,6 @@ function bindTouchSwipe(modCtx) {
   return () => {
     document.removeEventListener('swiped-left', onSwipedLeft, true);
     document.removeEventListener('swiped-right', onSwipedRight, true);
-  };
-}
-
-function patchBranchVisibilityCommand(modCtx, { commandName, enumDescription, argDescriptionSuffix, runAll, onAfterChange }) {
-  const stCtx = modCtx?.st?.getContext?.();
-  const cmd = stCtx?.SlashCommandParser?.commands?.[commandName];
-  if (!cmd || typeof cmd.callback !== 'function') {
-    return () => {};
-  }
-
-  const origCallback = cmd.callback;
-  const firstArg = Array.isArray(cmd.unnamedArgumentList) ? cmd.unnamedArgumentList[0] : null;
-  const origTypeList = firstArg && Array.isArray(firstArg.typeList) ? [...firstArg.typeList] : null;
-  const origEnumProvider = firstArg ? firstArg.enumProvider : null;
-  const origDescription = firstArg ? firstArg.description : null;
-
-  const EnumValueCtor = stCtx?.SlashCommandEnumValue;
-  const subcommandType = stCtx?.ARGUMENT_TYPE?.SUBCOMMAND || 'subcommand';
-
-  if (firstArg) {
-    if (Array.isArray(firstArg.typeList) && !firstArg.typeList.includes(subcommandType)) {
-      firstArg.typeList = [...firstArg.typeList, subcommandType];
-    }
-    firstArg.enumProvider = (executor, scope) => {
-      const baseList = typeof origEnumProvider === 'function' ? origEnumProvider(executor, scope) || [] : [];
-      const hasAll = baseList.some(item => (typeof item === 'string' ? item : item?.value) === 'all');
-      if (hasAll) return baseList;
-      const allItem =
-        typeof EnumValueCtor === 'function'
-          ? new EnumValueCtor('all', enumDescription, 'enum', '◊')
-          : { value: 'all', description: enumDescription, type: 'enum', typeIcon: '◊' };
-      return [allItem, ...baseList];
-    };
-    if (typeof origDescription === 'string' && !origDescription.includes('all')) {
-      firstArg.description = `${origDescription} ${argDescriptionSuffix}`;
-    }
-  }
-
-  const wrappedCallback = async (args, value) => {
-    if (String(value ?? '').trim().toLowerCase() === 'all') {
-      const nameFilter = String(args?.name ?? '').trim();
-      const changed = await runAll(modCtx, { nameFilter });
-      if (changed > 0) {
-        onAfterChange?.();
-      }
-      return '';
-    }
-    return origCallback(args, value);
-  };
-
-  cmd.callback = wrappedCallback;
-
-  return () => {
-    if (cmd.callback === wrappedCallback) {
-      cmd.callback = origCallback;
-    }
-    if (firstArg) {
-      if (origTypeList !== null) {
-        firstArg.typeList = origTypeList;
-      }
-      firstArg.enumProvider = origEnumProvider;
-      if (origDescription !== null) {
-        firstArg.description = origDescription;
-      }
-    }
-  };
-}
-
-/**
- * 为原生 /hide 与 /unhide 斜杠命令对称扩展 `all` 子命令：
- * 仅操作当前可见 Swipe 分支中的楼层，不影响其他 Swipe 分支或其他聊天记录。
- * 禁用模块时无痕还原原始命令定义。
- */
-export function enhanceHideUnhideSlashCommands(modCtx, { onAfterChange } = {}) {
-  const restoreHide = patchBranchVisibilityCommand(modCtx, {
-    commandName: 'hide',
-    enumDescription: '隐藏当前 Swipe 分支的所有楼层',
-    argDescriptionSuffix: '(or "all" to hide all messages in current swipe branch)',
-    runAll: hideCurrentBranchMessages,
-    onAfterChange,
-  });
-  const restoreUnhide = patchBranchVisibilityCommand(modCtx, {
-    commandName: 'unhide',
-    enumDescription: '取消隐藏当前 Swipe 分支的所有楼层',
-    argDescriptionSuffix: '(or "all" to unhide all messages in current swipe branch)',
-    runAll: unhideCurrentBranchMessages,
-    onAfterChange,
-  });
-  return () => {
-    restoreUnhide();
-    restoreHide();
   };
 }
 
