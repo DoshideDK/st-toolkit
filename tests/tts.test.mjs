@@ -5,7 +5,6 @@ import {
   DEFAULT_GATEWAY_SETTINGS,
   buildAuthHeaders,
   buildListeningPayload,
-  cleanStMessageText,
   fetchListeningPresets,
 } from '../modules/tts/gateway-client.js';
 import {
@@ -62,13 +61,6 @@ function makeWavBytes(samples, sampleRate = 24000, channels = 1) {
   }
   return new Uint8Array(buf);
 }
-
-test('cleanStMessageText：剥离思考块、details 块与 HTML 标签并保留换行', () => {
-  const raw =
-    '<think>内部推理过程</think>\n<details><summary>状态</summary>HP 100</details>张三笑道：<br>“你好！”<span class="fx">世界</span>';
-  assert.equal(cleanStMessageText(raw), '张三笑道：\n“你好！”世界');
-  assert.equal(cleanStMessageText(''), '');
-});
 
 test('Listening 请求体与鉴权头构造：严格引用后端预设不发送覆盖字段', () => {
   assert.deepEqual(buildAuthHeaders('secret-123', { Accept: 'audio/*' }), {

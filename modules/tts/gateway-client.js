@@ -15,28 +15,8 @@ export const DEFAULT_GATEWAY_SETTINGS = Object.freeze({
 
 export const AUDIO_FORMATS = Object.freeze(['wav', 'mp3', 'ogg', 'flac']);
 
-const THINK_BLOCK_RE = /<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi;
-const DETAILS_BLOCK_RE = /<details\b[^>]*>[\s\S]*?<\/details>/gi;
-const BR_TAG_RE = /<br\s*\/?>/gi;
-const HTML_TAG_RE = /<\/?[a-z][^>]*>/gi;
-
 export function trimTrailingSlash(url) {
   return String(url || '').trim().replace(/\/+$/, '');
-}
-
-/**
- * 清洗 SillyTavern 消息文本：剥离思维链块、折叠块与 HTML 标记，避免空正文无效请求。
- */
-export function cleanStMessageText(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  return raw
-    .replace(THINK_BLOCK_RE, '')
-    .replace(DETAILS_BLOCK_RE, '')
-    .replace(BR_TAG_RE, '\n')
-    .replace(HTML_TAG_RE, '')
-    .replace(/\r\n?/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
 /**

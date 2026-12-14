@@ -13,7 +13,6 @@ import {
 } from '../../shared/keep-alive.js';
 import {
   DEFAULT_GATEWAY_SETTINGS,
-  cleanStMessageText,
   requestListening,
 } from './gateway-client.js';
 import { createGatewayPlayer, isIOSDevice } from './player.js';
@@ -86,7 +85,7 @@ function resolveMessageText(st, message) {
   const raw = narrateTranslatedOnly
     ? message?.extra?.display_text || message.mes || ''
     : message.mes || '';
-  return cleanStMessageText(String(raw));
+  return String(raw).trim();
 }
 
 /**
@@ -96,8 +95,8 @@ export function speakListenMessage(
   text,
   { interrupt, title = '', st = activeSt, settings = activeSettings, fetchImpl = fetch } = {},
 ) {
-  const cleaned = cleanStMessageText(text);
-  if (!cleaned) return false;
+  const rawText = String(text ?? '').trim();
+  if (!rawText) return false;
 
   const cfg = getGatewaySettings(settings);
   const playbackRate = getPlaybackRate(st);
@@ -110,7 +109,7 @@ export function speakListenMessage(
       requestListening(
         cfg,
         {
-          text: cleaned,
+          text: rawText,
           presetId,
           stream: useStream,
         },
@@ -220,10 +219,10 @@ export default {
     }
 
     const speakAutoText = (text, roleName) => {
-      const cleaned = cleanStMessageText(String(text || ''));
-      if (!cleaned) return false;
+      const rawText = String(text || '').trim();
+      if (!rawText) return false;
       const title = roleName ? `朗读：${roleName}` : '';
-      return speakListenMessage(cleaned, { title, st, settings });
+      return speakListenMessage(rawText, { title, st, settings });
     };
 
     const eventTypes = st?.getContext?.()?.eventTypes || {};
