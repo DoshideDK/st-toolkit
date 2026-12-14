@@ -3,7 +3,7 @@
  * 统一声明式扩展总设置面板（Shadow DOM + Vue 3 + Reka UI）。
  * 渲染所有已注册模块开关、可展开折叠区及模块声明的 settingsSchema。
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, shallowRef } from 'vue';
 import { ChevronRight } from '@lucide/vue';
 import { bus } from '../../core/bus.js';
 import StkSettingsField from './StkSettingsField.vue';
@@ -13,7 +13,7 @@ const props = defineProps({
   registry: { type: Object, required: true },
 });
 
-const modules = ref([]);
+const modules = shallowRef([]);
 const expandedMap = reactive({});
 const revMap = reactive({});
 

@@ -7,7 +7,7 @@
 import 'virtual:uno.css';
 import './shadow-base.css';
 
-import { createApp, h, reactive } from 'vue';
+import { createApp, h, shallowReactive } from 'vue';
 import { CSS_PREFIX } from '../core/meta.js';
 
 export const PORTAL_TARGET_KEY = Symbol('stk-portal-target');
@@ -178,7 +178,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     }
   }
 
-  const propsState = reactive({ ...(initialProps || {}) });
+  const propsState = shallowReactive({ ...(initialProps || {}) });
   const app = createApp({
     name: 'StkShadowHostWrapper',
     render() {

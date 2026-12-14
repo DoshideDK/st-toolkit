@@ -9,6 +9,8 @@ import SnapshotManagerWindow from '../modules/snapshot-manager/SnapshotManagerWi
 import { createSnapshotManagerUI } from '../modules/snapshot-manager/ui.js';
 import StkSelect from '../shared/ui/StkSelect.vue';
 import StkSettingsPanel from '../shared/ui/StkSettingsPanel.vue';
+import { registry } from '../core/registry.js';
+import { mountSettingsUI } from '../core/ui.js';
 import { mountModuleEntries } from '../shared/entry-slots.js';
 import BackgroundPanel from '../modules/background-generate/BackgroundPanel.vue';
 import QueueBar from '../modules/message-queue/QueueBar.vue';
@@ -114,6 +116,42 @@ describe('shared/vue-host mountShadowApp', () => {
 
     expect(hasAsyncLink).toBe(false);
     expect(styleReadyAtMount).toBe(true);
+    handle.unmount();
+  });
+
+  it('使用 shallowReactive 托管 props，不会深代理带私有字段的类实例', async () => {
+    class PrivateStore {
+      #items;
+      constructor(items) {
+        this.#items = items;
+      }
+      #count() {
+        return this.#items.length;
+      }
+      summary() {
+        return `${this.#count()}:${this.#items.join(',')}`;
+      }
+    }
+
+    const TestComp = defineComponent({
+      props: { store: Object },
+      setup(props) {
+        return () => h('div', { class: 'private-summary' }, props.store.summary());
+      },
+    });
+
+    const handle = mountShadowApp(
+      TestComp,
+      { store: new PrivateStore(['a', 'b']) },
+      { id: 'private_field_test_host', injectCss: false },
+    );
+
+    expect(handle.shadowRoot.querySelector('.private-summary')?.textContent).toBe('2:a,b');
+
+    handle.updateProps({ store: new PrivateStore(['x', 'y', 'z']) });
+    await nextTick();
+    expect(handle.shadowRoot.querySelector('.private-summary')?.textContent).toBe('3:x,y,z');
+
     handle.unmount();
   });
 });
@@ -718,6 +756,53 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
 
     handle.unmount();
     target.remove();
+  });
+
+  it('mountSettingsUI 使用真实 ModuleRegistry（含私有字段）正常挂载并渲染模块列表', async () => {
+    const prevST = globalThis.SillyTavern;
+    const extSettings = {};
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        extensionSettings: extSettings,
+        saveSettingsDebounced: vi.fn(),
+        eventSource: { on() {}, removeListener() {}, emit() {} },
+        eventTypes: {},
+      }),
+    };
+
+    try {
+      if (!registry.getEntry('real_registry_test_mod')) {
+        registry.register({
+          id: 'real_registry_test_mod',
+          name: '真实注册表测试模块',
+          description: '验证私有字段实例不被 Vue Proxy 破坏',
+          defaultSettings: { enabled: true, flag: false },
+          settingsSchema: [{ type: 'switch', key: 'flag', title: '测试开关' }],
+          enable() {},
+        });
+      }
+
+      const container = document.createElement('div');
+      container.id = 'extensions_settings2';
+      document.body.appendChild(container);
+
+      const handle = mountSettingsUI();
+      await flushTicks(2);
+
+      expect(handle).toBeTruthy();
+      expect(container.querySelector('.inline-drawer-content')).toBeTruthy();
+      expect(handle.shadowRoot.textContent).toContain('真实注册表测试模块');
+
+      const head = handle.shadowRoot.querySelector('[data-module-id="real_registry_test_mod"] > div');
+      head.click();
+      await flushTicks(2);
+      expect(handle.shadowRoot.textContent).toContain('测试开关');
+
+      handle.unmount();
+      document.getElementById('stk_settings_root')?.remove();
+    } finally {
+      globalThis.SillyTavern = prevST;
+    }
   });
 
   it('mountModuleEntries 统一管理 wand / qr / options 槽位、when 显隐同步、快捷键与彻底清理', () => {
