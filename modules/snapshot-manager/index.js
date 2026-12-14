@@ -7,10 +7,9 @@
  * - 浮动可拖动/缩放窗口，支持拖拽排序、双击重命名与 JSON 备份导入导出（兼容旧版酒馆助手脚本备份）。
  */
 import { CSS_PREFIX } from '../../core/meta.js';
+import { createQrButton } from '../../shared/qr-button.js';
 import { createSnapshotManagerUI } from './ui.js';
-import { createQrButtonController } from './qr-button.js';
 
-const STYLE_URL = new URL('./style.css', import.meta.url).href;
 const LEGACY_LOCAL_KEY = 'wbm.settings.v1';
 const MENU_ITEM_ID = 'wbm_menu_item';
 
@@ -138,14 +137,21 @@ export default {
   enable(ctx) {
     currentCtx = ctx;
     migrateLegacyLocalStorageIfNeeded(ctx);
-    ctx.loadStyle(STYLE_URL);
 
     uiController = createSnapshotManagerUI(ctx, {
       onDataChanged: updateSettingsSummary,
     });
     updateSettingsSummary();
 
-    qrController = createQrButtonController(ctx, () => uiController?.toggle());
+    qrController = createQrButton(ctx, {
+      id: 'wbm_qr_button',
+      label: '快照管理器',
+      title: '快照管理器',
+      fallbackBarClass: 'wbm-qr-bar',
+      wrapperClass: 'wbm-qr-buttons',
+      eventNs: 'wbm_qr_combined',
+      onClick: () => uiController?.toggle(),
+    });
     if (ctx.settings.showQrButton !== false) {
       qrController.mount();
     }
