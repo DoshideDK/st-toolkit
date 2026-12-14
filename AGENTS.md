@@ -2,26 +2,29 @@
 
 ## 一、工作流与约束
 
-1. **Git URL 直装（运行时零构建原生 ESM）**：
-   - 运行时代码采用纯原生 JavaScript (ES Modules) + 原生 CSS，直接在浏览器运行，通过 SillyTavern「扩展 -> 安装扩展」以 Git URL 直接安装与更新。
-   - 任何改动均**不得影响 Git URL 直装**（不得要求用户安装依赖或执行构建/打包步骤才能运行，禁止引入 TypeScript、Vue、Webpack、Tailwind 等构建链或运行时 npm 依赖）。
-   - 在不影响 Git URL 直装的前提下，允许保留零依赖的本地开发/测试辅助配置（如 `package.json` 中的 `npm test` 脚本）。
+1. **开发与分发双分支（`main` 源码 + `dist` 构建产物直装）**：
+   - `main` 分支存放业务源码、测试与构建配置（`dist/` 与 `node_modules/` 不入库）；每次推送到 `main` 由 `.github/workflows/publish-dist.yml` 自动测试、构建并将 `dist/` 内容作为根目录发布到 `dist` 分支。
+   - 用户在 SillyTavern「扩展 -> 安装扩展」中填写本仓库 Git URL 与 `dist` 分支即可零构建直装与 fast-forward 更新。
+   - **分层技术栈**：ST 宿主补丁、状态机与纯逻辑保持原生 ESM；重型独立工作台 UI 采用 **Vue 3 + Reka UI + VueUse + TanStack Virtual + UnoCSS + Shadow DOM**（统一经 `shared/vue-host.js` 挂载隔离，避免污染 ST 原生样式）。
 2. **命名去耦合**：
    - 扩展标识、展示名、设置存储键与 CSS 前缀**仅**定义在 `manifest.json` 和 `core/meta.js`，其余代码禁止硬编码仓库名/扩展名。
 3. **验证与交付**：
-   - 修改后用 `node --check <file>` 校验所有改动到的 `.js` 语法。
-   - **开发测试与持久化**：开发功能或修复时应编写并运行测试；有长期回归价值的测试用例应持久化到 `tests/` 目录（使用 Node 原生 `node:test`），统一通过 `npm test` 执行并保证全部通过。
-   - **自动提交与推送**：完成一个明确的功能需求/修复并准备交付用户验收时，在所有改动到的 `.js` 通过 `node --check` 校验且 `npm test` 通过后，可直接执行 `git commit` 并 `git push` 到 `main` 分支（仅限代码改动；纯文档类修改例外，不自动推送）。
+   - 修改后用 `node --check <file>` 校验所有改动到的纯 `.js` 语法，并执行 `pnpm test`（同时运行 `node:test` 单元测试与 `vitest` UI 测试）及 `pnpm run build` + `node --check dist/index.js` 确认构建产物无误。
+   - **开发测试与持久化**：开发功能或修复时应编写并运行测试；纯逻辑回归用例持久化到 `tests/*.test.mjs`（Node 原生 `node:test`），Vue UI 回归用例持久化到 `tests/*.spec.mjs`（Vitest + jsdom），统一通过 `pnpm test` 全部通过。
+   - **自动提交与推送**：完成一个明确的功能需求/修复并准备交付用户验收时，在语法校验、`pnpm test` 与 `pnpm run build` 全部通过后，可直接执行 `git commit` 并 `git push` 到 `main` 分支（触发 Actions 自动更新 `dist` 分支；纯文档类修改例外，不自动推送）。
 
 ---
 
 ## 二、目录与架构规范
 
 ```text
-├── manifest.json        # ST 扩展清单
-├── package.json         # 零依赖本地脚本入口（npm test，不影响 Git URL 直装）
+├── manifest.json        # ST 扩展清单（构建时写入 dist/ 并附加构建指纹）
+├── package.json         # pnpm 依赖与开发/测试/构建脚本
+├── vite.config.mjs      # Vite + Vue 3 + UnoCSS 打包与 Vitest 配置
+├── uno.config.mjs       # UnoCSS 主题变量与快捷类配置（presetWind3 兼容 Shadow DOM）
+├── .github/workflows/   # 推送 main 后自动测试、构建并发布至 dist 分支
 ├── index.js             # 极薄入口：初始化 shared、注册模块、挂载设置面板
-├── styles/panel.css     # 总设置面板样式
+├── styles/panel.css     # 总设置面板样式（ST Light DOM 设置折叠区）
 ├── core/                # 基础设施层（不含业务逻辑）
 │   ├── meta.js          # 唯一扩展命名与前缀定义
 │   ├── st-bridge.js     # SillyTavern 接口适配层（优先 getContext()，集中隔离内部模块）
@@ -31,9 +34,14 @@
 │   ├── settings.js      # 基于 extensionSettings 的分模块命名空间存储
 │   ├── styles.js        # 按模块动态挂载/卸载 CSS
 │   └── ui.js            # ST 扩展设置折叠面板渲染
-├── shared/              # 跨模块共享状态与公共能力（generation.js、keep-alive.js、swipe-branch.js、floating-capsule.js 等）
-├── modules/<id>/        # 自包含业务模块（按职责拆文件 + 独立 style.css）
-└── tests/               # 持久化的回归测试用例（npm test 运行）
+├── shared/              # 跨模块共享状态与公共能力
+│   ├── vue-host.js      # Shadow DOM + Vue 3 统一挂载器与 Portal/快捷键隔离
+│   ├── shadow-base.css  # Shadow DOM 基础复位与 ST 主题变量桥接
+│   ├── ui/              # 基于 Reka UI 的轻量无头交互原语（Dialog/Confirm/Switch/Select）
+│   ├── qr-button.js     # 通用快捷回复栏入口按钮控制器
+│   └── ...              # generation.js、keep-alive.js、swipe-branch.js、floating-capsule.js 等
+├── modules/<id>/        # 自包含业务模块（纯逻辑 .js + Vue .vue 组件或按需 style.css）
+└── tests/               # 回归测试（*.test.mjs 走 node:test，*.spec.mjs 走 vitest）
 ```
 
 ### 模块开发约定

@@ -41,7 +41,7 @@ export function loadTtsModule() {
   if (!ttsModulePromise) {
     ttsModulePromise = (async () => {
       const url = new URL('/scripts/extensions/tts/index.js', window.location.origin).href;
-      const mod = await import(url);
+      const mod = await import(/* @vite-ignore */ url);
       return {
         registerTtsProvider: mod.registerTtsProvider,
         saveTtsProviderSettings: mod.saveTtsProviderSettings,
@@ -76,17 +76,17 @@ export function loadNativeModules() {
         bookmarksMod,
         groupChatsMod,
       ] = await Promise.all([
-        import(resolveUrl('./script.js')),
-        import(resolveUrl('./scripts/openai.js')),
-        import(resolveUrl('./scripts/extensions/regex/engine.js')),
-        import(resolveUrl('./scripts/reasoning.js')),
-        import(resolveUrl('./scripts/world-info.js')),
-        import(resolveUrl('./scripts/authors-note.js')),
-        import(resolveUrl('./scripts/extensions.js')),
-        import(resolveUrl('./scripts/constants.js')),
-        import(resolveUrl('./scripts/power-user.js')),
-        import(resolveUrl('./scripts/bookmarks.js')),
-        import(resolveUrl('./scripts/group-chats.js')),
+        import(/* @vite-ignore */ resolveUrl('./script.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/openai.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/extensions/regex/engine.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/reasoning.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/world-info.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/authors-note.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/extensions.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/constants.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/power-user.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/bookmarks.js')),
+        import(/* @vite-ignore */ resolveUrl('./scripts/group-chats.js')),
       ]);
 
       return {

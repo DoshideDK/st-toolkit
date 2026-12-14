@@ -425,7 +425,7 @@ function bindSearchHandler(ctxInfo, sessionToken) {
 function ensureBackupsBrowser() {
   if (!backupsBrowserLoader) {
     const url = new URL('./scripts/chat-backups.js', window.location.href).href;
-    backupsBrowserLoader = import(url).catch(err => {
+    backupsBrowserLoader = import(/* @vite-ignore */ url).catch(err => {
       console.warn(LOG, '加载 chat-backups.js 失败，跳过备份按钮挂载', err);
       return null;
     });
