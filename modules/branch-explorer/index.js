@@ -7,10 +7,9 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { createQrButton } from '../../shared/qr-button.js';
 import { createBranchExplorerUI } from './ui.js';
-import { createBranchExplorerQrButton } from './qr-button.js';
 
-const STYLE_URL = new URL('./style.css', import.meta.url).href;
 const MENU_ITEM_ID = `${CSS_PREFIX}_be_menu_item`;
 
 let uiController = null;
@@ -114,13 +113,20 @@ export default {
   },
 
   enable(ctx) {
-    ctx.loadStyle(STYLE_URL);
     uiController = createBranchExplorerUI(ctx);
 
     mountExtensionsMenuEntry(() => uiController?.open());
     ctx.onCleanup(() => unmountExtensionsMenuEntry());
 
-    qrController = createBranchExplorerQrButton(ctx, () => uiController?.open());
+    qrController = createQrButton(ctx, {
+      id: `${CSS_PREFIX}_be_qr_button`,
+      label: '分支搜索',
+      title: '打开分支与全文搜索器',
+      fallbackBarClass: `${CSS_PREFIX}-be-qr-bar`,
+      wrapperClass: `${CSS_PREFIX}-be-qr-buttons`,
+      eventNs: `${CSS_PREFIX}_be_qr_combined`,
+      onClick: () => uiController?.open(),
+    });
     if (ctx.settings.showQrButton === true) {
       qrController.mount();
     }
