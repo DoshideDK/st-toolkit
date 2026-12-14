@@ -8,6 +8,7 @@
  *      （不切 UI、不碰 DOM、不抢输入框）；仅当进入群聊或原生生成占用时自动暂挂，空闲/切出后自动恢复。
  * 3. 原生生成（群聊/非 OpenAI/未启用后台生成）保留按钮与事件降级兜底，切聊天自动暂停。
  */
+import { getActiveChatContext, getCurrentChatId } from '../../core/st-bridge.js';
 import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import { computeBranchPath } from '../../shared/swipe-branch.js';
 import { mountQueueUI, renderQueueBar } from './ui.js';
@@ -96,7 +97,7 @@ function computeChatKey() {
   const singleKey = modCtx?.st?.computeCurrentChatKey?.();
   if (singleKey) return singleKey;
   const ctx = modCtx.st.getContext();
-  const chatId = ctx.getCurrentChatId?.() ?? ctx.chatId ?? '';
+  const chatId = getCurrentChatId(ctx) ?? '';
   if (ctx.groupId) {
     return `group:${ctx.groupId}:${chatId}`;
   }
@@ -140,15 +141,7 @@ function getStateBySlot(slotKey) {
 function isSendButtonReady() {
   if (!modCtx) return false;
   const bgService = modCtx.getService('background-generate');
-  if (
-    document.body.dataset.generating === 'true' ||
-    document.body.dataset.swiping === 'true' ||
-    bgService?.isChatBusy?.()
-  ) {
-    return false;
-  }
-  const mesStop = document.getElementById('mes_stop');
-  if (mesStop && window.getComputedStyle(mesStop).display !== 'none') {
+  if (modCtx.st.isNativeBusy() || bgService?.isChatBusy?.()) {
     return false;
   }
   const sendBut = document.getElementById('send_but');
@@ -258,20 +251,12 @@ function resolveSlotMeta(state) {
   }
   const ctx = modCtx?.st?.getContext?.();
   if (ctx && state.chatKey === computeChatKey()) {
-    const ch = !ctx.groupId && ctx.characterId !== undefined ? ctx.characters?.[ctx.characterId] : null;
-    if (ch) {
+    const info = getActiveChatContext(ctx);
+    if (info) {
       return {
-        chName: ch.name || '',
-        avatarUrl: ch.avatar || '',
-        fileName: modCtx.st.getCurrentChatFileName?.(ctx) || '',
-      };
-    }
-    if (ctx.groupId) {
-      const grp = ctx.groups?.find(g => String(g.id) === String(ctx.groupId));
-      return {
-        chName: grp?.name || '群聊',
-        avatarUrl: '',
-        fileName: ctx.getCurrentChatId?.() ?? ctx.chatId ?? '',
+        chName: info.charName || (info.isGroup ? '群聊' : ''),
+        avatarUrl: info.avatarUrl,
+        fileName: info.isGroup ? (getCurrentChatId(ctx) ?? '') : info.currentFile,
       };
     }
   }

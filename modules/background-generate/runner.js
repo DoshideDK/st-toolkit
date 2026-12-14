@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { fetchChatFile, mutateChatFileWithRetry, saveChatFile } from '../../shared/chat-api.js';
 import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
 import {
   PREFIX_GHOSTS_KEY,
@@ -690,21 +691,12 @@ export async function withCrossChatMemoryContext(
  * 跨聊天回滚刚刚追加到目标聊天文件中的 userMsg 与 aiMsg 占位（防止启动失败或暂挂留下脏占位）。
  */
 async function rollbackCrossChatMessages(ctx, { chatKey, chName, avatarUrl, fileName, generationId }) {
-  const cleanFileName = st.normalizeFileName(fileName);
+  const target = { chName, avatarUrl, fileName };
   await enqueueWrite(chatKey, async () => {
     try {
-      const getRes = await fetch('/api/chats/get', {
-        method: 'POST',
-        headers: ctx.getRequestHeaders(),
-        body: JSON.stringify({ ch_name: chName, file_name: cleanFileName, avatar_url: avatarUrl }),
-        cache: 'no-cache',
-      });
-      if (!getRes.ok) return;
-      const rawChat = await getRes.json();
-      if (!Array.isArray(rawChat) || rawChat.length < 2) return;
+      const { header, messages, raw } = await fetchChatFile(target, { stCtx: ctx, cache: 'no-cache' });
+      if (!Array.isArray(raw) || raw.length < 2) return;
 
-      const header = rawChat[0];
-      const messages = rawChat.slice(1);
       const endpoint = locateBranchEndpoint(messages, { taskId: generationId });
       if (!endpoint || !Array.isArray(endpoint.tailArray)) return;
 
@@ -716,18 +708,7 @@ async function rollbackCrossChatMessages(ctx, { chatKey, chName, avatarUrl, file
         arr.splice(aiIdx - 1, 1);
       }
 
-      await fetch('/api/chats/save', {
-        method: 'POST',
-        headers: ctx.getRequestHeaders(),
-        body: JSON.stringify({
-          ch_name: chName,
-          file_name: cleanFileName,
-          avatar_url: avatarUrl,
-          chat: [header, ...messages],
-          force: false,
-        }),
-        cache: 'no-cache',
-      });
+      await saveChatFile(target, { header, messages, force: false, cache: 'no-cache', stCtx: ctx, throwOnError: false });
     } catch (err) {
       console.warn(LOG, '跨聊天回滚占位失败:', err);
     }
@@ -782,92 +763,61 @@ async function launchCrossChatSendAfterTask(anchor, rawUserText, target) {
       return;
     }
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const getRes = await fetch('/api/chats/get', {
-        method: 'POST',
-        headers: ctx.getRequestHeaders(),
-        body: JSON.stringify({
-          ch_name: targetChar.name,
-          file_name: cleanFileName,
-          avatar_url: targetChar.avatar,
-        }),
-        cache: 'no-cache',
-      });
-      if (!getRes.ok) {
-        throw new Error(`/api/chats/get failed: ${getRes.status}`);
-      }
-      const rawChat = await getRes.json();
-      if (!Array.isArray(rawChat) || rawChat.length === 0) {
-        throw new Error('目标聊天文件为空或格式异常');
-      }
+    fetchResult = await mutateChatFileWithRetry(
+      {
+        chName: targetChar.name,
+        fileName: cleanFileName,
+        avatarUrl: targetChar.avatar,
+      },
+      ({ header, messages }) => {
+        const endpoint = locateBranchEndpoint(messages, anchor || {});
+        if (!endpoint) {
+          return { skipSave: true, result: { notFound: true } };
+        }
 
-      const header = rawChat[0];
-      const messages = rawChat.slice(1);
-      const endpoint = locateBranchEndpoint(messages, anchor || {});
-      if (!endpoint) {
-        fetchResult = { notFound: true };
-        return;
-      }
+        const userName = target.name1 || ctx.name1;
+        let formattedUserText = rawUserText;
+        try {
+          formattedUserText = native.getRegexedString(formattedUserText, native.regex_placement.USER_INPUT, {});
+        } catch (_) {
+          // 忽略
+        }
+        if (ctx.powerUserSettings?.trim_spaces) {
+          formattedUserText = formattedUserText.trim();
+        }
+        const { messageBias } = native.getBiasStrings(formattedUserText, 'normal');
+        const substitutedText =
+          typeof ctx.substituteParams === 'function'
+            ? ctx.substituteParams(formattedUserText, userName, targetChar.name)
+            : formattedUserText;
 
-      const userName = target.name1 || ctx.name1;
-      let formattedUserText = rawUserText;
-      try {
-        formattedUserText = native.getRegexedString(formattedUserText, native.regex_placement.USER_INPUT, {});
-      } catch (_) {
-        // 忽略
-      }
-      if (ctx.powerUserSettings?.trim_spaces) {
-        formattedUserText = formattedUserText.trim();
-      }
-      const { messageBias } = native.getBiasStrings(formattedUserText, 'normal');
-      const substitutedText =
-        typeof ctx.substituteParams === 'function'
-          ? ctx.substituteParams(formattedUserText, userName, targetChar.name)
-          : formattedUserText;
+        const userExtra = messageBias ? { bias: messageBias } : {};
+        userExtra.__bgQueueGenId = generationId;
 
-      const userExtra = messageBias ? { bias: messageBias } : {};
-      userExtra.__bgQueueGenId = generationId;
+        const userMsg = {
+          name: userName,
+          is_user: true,
+          is_system: false,
+          send_date: ctx.humanizedDateTime(),
+          mes: substitutedText,
+          extra: userExtra,
+        };
+        const aiMsg = buildAiPlaceholder(ctx, targetChar, startedIso, generationId);
 
-      const userMsg = {
-        name: userName,
-        is_user: true,
-        is_system: false,
-        send_date: ctx.humanizedDateTime(),
-        mes: substitutedText,
-        extra: userExtra,
-      };
-      const aiMsg = buildAiPlaceholder(ctx, targetChar, startedIso, generationId);
+        endpoint.tailArray.push(userMsg, aiMsg);
 
-      endpoint.tailArray.push(userMsg, aiMsg);
-
-      const saveRes = await fetch('/api/chats/save', {
-        method: 'POST',
-        headers: ctx.getRequestHeaders(),
-        body: JSON.stringify({
-          ch_name: targetChar.name,
-          file_name: cleanFileName,
-          avatar_url: targetChar.avatar,
-          chat: [header, ...messages],
-          force: false,
-        }),
-        cache: 'no-cache',
-      });
-
-      if (saveRes.ok) {
         // 保存成功后剥离内部回滚标记，避免污染后续 prompt
         const promptUserMsg = { ...userMsg, extra: messageBias ? { bias: messageBias } : {} };
-        fetchResult = {
-          targetMesId: endpoint.lineageMessages.length + 1,
-          targetMetadata: header?.chat_metadata ? structuredClone(header.chat_metadata) : {},
-          branchPromptChat: [...endpoint.lineageMessages.map(m => ({ ...m })), promptUserMsg],
+        return {
+          result: {
+            targetMesId: endpoint.lineageMessages.length + 1,
+            targetMetadata: header?.chat_metadata ? structuredClone(header.chat_metadata) : {},
+            branchPromptChat: [...endpoint.lineageMessages.map(m => ({ ...m })), promptUserMsg],
+          },
         };
-        return;
-      }
-      if (saveRes.status === 400 && attempt === 0) {
-        continue;
-      }
-      throw new Error(`/api/chats/save failed: ${saveRes.status}`);
-    }
+      },
+      { maxAttempts: 2, force: false, cache: 'no-cache', stCtx: ctx },
+    );
   });
 
   if (fetchResult?.switchedBackToLive) {

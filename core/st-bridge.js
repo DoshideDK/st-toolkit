@@ -52,26 +52,22 @@ export function onMany(eventKeys, handler) {
 }
 
 let nativeModulesPromise = null;
-let ttsModulePromise = null;
+let chatBackupsModulePromise = null;
 
 /**
- * 按需加载并缓存 SillyTavern 原生 TTS 扩展导出接口。
+ * 按需加载并缓存 SillyTavern 原生聊天备份浏览器模块。
  */
-export function loadTtsModule() {
-  if (!ttsModulePromise) {
-    ttsModulePromise = (async () => {
-      const url = new URL('/scripts/extensions/tts/index.js', window.location.origin).href;
-      const mod = await import(/* @vite-ignore */ url);
-      return {
-        registerTtsProvider: mod.registerTtsProvider,
-        saveTtsProviderSettings: mod.saveTtsProviderSettings,
-      };
+export function loadChatBackupsModule() {
+  if (!chatBackupsModulePromise) {
+    chatBackupsModulePromise = (async () => {
+      const url = new URL('./scripts/chat-backups.js', window.location.href).href;
+      return await import(/* @vite-ignore */ url);
     })().catch(err => {
-      ttsModulePromise = null;
+      chatBackupsModulePromise = null;
       throw err;
     });
   }
-  return ttsModulePromise;
+  return chatBackupsModulePromise;
 }
 
 /**
@@ -169,12 +165,68 @@ export function normalizeFileName(fileName) {
   return String(fileName ?? '').replace(/\.jsonl$/i, '');
 }
 
+export function getCurrentChatId(ctx = getContext()) {
+  try {
+    return typeof ctx?.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : ctx?.chatId ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function getCurrentChatFileName(ctx = getContext()) {
   if (ctx.groupId) return '';
   if (ctx.characterId === undefined || ctx.characterId === null) return '';
   const ch = ctx.characters?.[ctx.characterId];
   if (!ch) return '';
-  return normalizeFileName(ctx.getCurrentChatId?.() ?? ctx.chatId ?? ch.chat ?? '');
+  return normalizeFileName(getCurrentChatId(ctx) ?? ch.chat ?? '');
+}
+
+/**
+ * 解析当前所处的单角色卡或群组聊天上下文，未打开有效角色/群组时返回 null。
+ */
+export function getActiveChatContext(ctx = getContext()) {
+  if (!ctx) return null;
+  if (ctx.groupId) {
+    const group = Array.isArray(ctx.groups)
+      ? ctx.groups.find(g => String(g.id) === String(ctx.groupId))
+      : null;
+    if (!group) return null;
+    const currentChat = group.chat_id || '';
+    return {
+      key: `group:${group.id}`,
+      isGroup: true,
+      groupId: group.id,
+      group,
+      characterId: null,
+      character: null,
+      avatarUrl: '',
+      avatarImg: group.avatar_url || '',
+      charName: group.name || '',
+      displayName: group.name || '',
+      currentChat,
+      currentFile: normalizeFileName(currentChat),
+    };
+  }
+
+  const chid = ctx.characterId;
+  if (chid === undefined || chid === null) return null;
+  const ch = Array.isArray(ctx.characters) ? ctx.characters[chid] : null;
+  if (!ch) return null;
+  const avatarUrl = ch.avatar ? String(ch.avatar) : '';
+  return {
+    key: `char:${avatarUrl}`,
+    isGroup: false,
+    groupId: null,
+    group: null,
+    characterId: Number(chid),
+    character: ch,
+    avatarUrl,
+    avatarImg: avatarUrl && typeof ctx.getThumbnailUrl === 'function' ? ctx.getThumbnailUrl('avatar', avatarUrl) : '',
+    charName: ch.name || '',
+    displayName: ch.name || '',
+    currentChat: ch.chat || '',
+    currentFile: getCurrentChatFileName(ctx),
+  };
 }
 
 export function makeChatKey(avatarUrl, fileName) {
@@ -299,9 +351,11 @@ export const st = {
   on,
   onMany,
   loadNativeModules,
-  loadTtsModule,
+  loadChatBackupsModule,
   normalizeFileName,
+  getCurrentChatId,
   getCurrentChatFileName,
+  getActiveChatContext,
   makeChatKey,
   computeCurrentChatKey,
   isSingleCharChatReady,

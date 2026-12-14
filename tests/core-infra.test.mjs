@@ -6,7 +6,14 @@ import { INTERCEPTOR_NAME, SETTINGS_KEY } from '../core/meta.js';
 import { registerGenerateInterceptor } from '../core/interceptor.js';
 import { getModuleSettings, saveSettings } from '../core/settings.js';
 import { registry } from '../core/registry.js';
-import { onMany } from '../core/st-bridge.js';
+import { getActiveChatContext, getCurrentChatId, onMany } from '../core/st-bridge.js';
+import {
+  fetchCharacterChatList,
+  fetchChatFile,
+  mutateChatFileWithRetry,
+  saveChatFile,
+  splitChatHeader,
+} from '../shared/chat-api.js';
 import { computeFocusScrollTop, escapeHtml } from '../shared/utils.js';
 import {
   acquireKeepAlive,
@@ -330,4 +337,94 @@ test('shared/utils escapeHtml 与 computeFocusScrollTop 行为正确', () => {
   assert.equal(computeFocusScrollTop(chatEl, longMes, 500), 784);
   // 显式 offset 覆盖
   assert.equal(computeFocusScrollTop(chatEl, shortMes, 500, { offset: 16 }), 784);
+});
+
+test('st.getActiveChatContext 与 st.getCurrentChatId 覆盖单角色卡与群聊上下文', () => {
+  const charCtx = {
+    groupId: null,
+    characterId: 0,
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'c1.jsonl' }],
+    getCurrentChatId: () => 'c1.jsonl',
+    getThumbnailUrl: (type, av) => `/thumb/${type}/${av}`,
+  };
+  assert.equal(getCurrentChatId(charCtx), 'c1.jsonl');
+  const charInfo = getActiveChatContext(charCtx);
+  assert.equal(charInfo.isGroup, false);
+  assert.equal(charInfo.key, 'char:alice.png');
+  assert.equal(charInfo.charName, 'Alice');
+  assert.equal(charInfo.avatarUrl, 'alice.png');
+  assert.equal(charInfo.avatarImg, '/thumb/avatar/alice.png');
+  assert.equal(charInfo.currentFile, 'c1');
+
+  const grpCtx = {
+    groupId: 'g1',
+    groups: [{ id: 'g1', name: '旅团', avatar_url: 'g.png', chat_id: 'gc1.jsonl' }],
+  };
+  const grpInfo = getActiveChatContext(grpCtx);
+  assert.equal(grpInfo.isGroup, true);
+  assert.equal(grpInfo.key, 'group:g1');
+  assert.equal(grpInfo.charName, '旅团');
+  assert.equal(grpInfo.currentFile, 'gc1');
+  assert.equal(getActiveChatContext({}), null);
+});
+
+test('shared/chat-api：splitChatHeader、单角色/群聊读写与 400 冲突自动重试', async () => {
+  assert.deepEqual(splitChatHeader([{ user_name: 'U' }, { mes: 'hi' }]), {
+    header: { user_name: 'U' },
+    messages: [{ mes: 'hi' }],
+  });
+  assert.deepEqual(splitChatHeader([{ mes: 'no-header' }]), {
+    header: null,
+    messages: [{ mes: 'no-header' }],
+  });
+
+  const prevFetch = globalThis.fetch;
+  const calls = [];
+  let saveAttempts = 0;
+  const stCtx = { getRequestHeaders: () => ({ 'Content-Type': 'application/json' }) };
+
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, body, cache: init.cache });
+    if (url === '/api/characters/chats') {
+      return { ok: true, status: 200, json: async () => [{ file_name: 'c1.jsonl' }] };
+    }
+    if (url === '/api/chats/get') {
+      return { ok: true, status: 200, json: async () => [{ chat_metadata: { v: 1 } }, { mes: 'a' }] };
+    }
+    if (url === '/api/chats/group/get') {
+      return { ok: true, status: 200, json: async () => [{ user_name: 'U' }, { mes: 'g' }] };
+    }
+    if (url === '/api/chats/save') {
+      saveAttempts += 1;
+      return { ok: saveAttempts >= 2, status: saveAttempts === 1 ? 400 : 200 };
+    }
+    if (url === '/api/chats/group/save') {
+      return { ok: true, status: 200 };
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+
+  try {
+    const list = await fetchCharacterChatList('alice.png', { stCtx });
+    assert.equal(list.length, 1);
+
+    const grp = await fetchChatFile({ isGroup: true, fileName: 'g1.jsonl' }, { stCtx });
+    assert.equal(grp.messages.length, 1);
+    await saveChatFile({ isGroup: true, fileName: 'g1.jsonl' }, { header: grp.header, messages: grp.messages, stCtx });
+
+    const res = await mutateChatFileWithRetry(
+      { charName: 'Alice', avatarUrl: 'alice.png', fileName: 'c1.jsonl' },
+      ({ messages }) => {
+        messages.push({ mes: 'b' });
+        return { result: messages.length };
+      },
+      { stCtx },
+    );
+    assert.equal(res, 2);
+    assert.equal(saveAttempts, 2);
+    assert.equal(calls.some(c => c.url === '/api/chats/group/save' && c.body.id === 'g1'), true);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });

@@ -213,16 +213,12 @@ export async function switchConnectionProfile(name) {
 
 /** 获取当前选中的单人角色卡信息；未选中或处于群聊时返回 null。 */
 export function getCurrentCharacterInfo() {
-  const ctx = st.getContext();
-  if (ctx.groupId) return null;
-  const chid = ctx.characterId;
-  if (chid === undefined || chid === null) return null;
-  const ch = Array.isArray(ctx.characters) ? ctx.characters[chid] : null;
-  if (!ch || !ch.name) return null;
+  const info = st.getActiveChatContext();
+  if (!info || info.isGroup || !info.charName) return null;
   return {
-    index: Number(chid),
-    name: String(ch.name),
-    avatar: ch.avatar ? String(ch.avatar) : '',
+    index: info.characterId,
+    name: info.charName,
+    avatar: info.avatarUrl,
   };
 }
 

@@ -3,6 +3,8 @@
  * 拉取当前角色或群组的所有历史聊天文件，并统一复用 shared/swipe-branch.js 的 buildChatBranchTree() 解析为同一套树索引。
  */
 
+import { getActiveChatContext as resolveActiveChatContext, normalizeFileName } from '../../core/st-bridge.js';
+import { fetchCharacterChatList, fetchChatFile } from '../../shared/chat-api.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
 
 const FETCH_CONCURRENCY = 6;
@@ -11,49 +13,7 @@ const FETCH_CONCURRENCY = 6;
  * 解析当前所处的角色/群组上下文信息。
  */
 export function getActiveChatContext(ctx) {
-  const stCtx = ctx.st.getContext();
-  if (stCtx.groupId) {
-    const group = Array.isArray(stCtx.groups)
-      ? stCtx.groups.find(g => String(g.id) === String(stCtx.groupId))
-      : null;
-    if (!group) return null;
-    const currentFile = ctx.st.normalizeFileName(group.chat_id || '');
-    return {
-      key: `group:${group.id}`,
-      isGroup: true,
-      groupId: group.id,
-      group,
-      avatarUrl: '',
-      charName: group.name || '',
-      currentFile,
-    };
-  }
-
-  if (stCtx.characterId === undefined || stCtx.characterId === null) return null;
-  const ch = stCtx.characters?.[stCtx.characterId];
-  if (!ch) return null;
-  const currentFile = ctx.st.getCurrentChatFileName(stCtx);
-  return {
-    key: `char:${ch.avatar}`,
-    isGroup: false,
-    groupId: null,
-    group: null,
-    avatarUrl: ch.avatar,
-    charName: ch.name || '',
-    currentFile,
-  };
-}
-
-/**
- * 剥离 /api/chats/get 或 /api/chats/group/get 返回数组首部的 ChatHeader 元数据对象。
- */
-function stripChatHeader(rawArray) {
-  if (!Array.isArray(rawArray) || rawArray.length === 0) return [];
-  const first = rawArray[0];
-  if (first && typeof first === 'object' && first.mes === undefined && (first.chat_metadata !== undefined || first.user_name !== undefined)) {
-    return rawArray.slice(1);
-  }
-  return rawArray;
+  return resolveActiveChatContext(ctx.st.getContext());
 }
 
 /**
@@ -65,7 +25,7 @@ async function fetchChatFileList(ctx, info, signal) {
   const seen = new Set();
 
   const pushFile = (rawName, lastMes = '') => {
-    const normalized = ctx.st.normalizeFileName(rawName);
+    const normalized = normalizeFileName(rawName);
     if (!normalized || seen.has(normalized)) return;
     seen.add(normalized);
     list.push({ fileName: normalized, lastMes });
@@ -83,22 +43,16 @@ async function fetchChatFileList(ctx, info, signal) {
     return list;
   }
 
-  const res = await fetch('/api/characters/chats', {
-    method: 'POST',
-    headers: stCtx.getRequestHeaders(),
-    body: JSON.stringify({ avatar_url: info.avatarUrl }),
-    signal,
-  });
-  if (!res.ok) {
-    throw new Error(`获取聊天列表失败 (HTTP ${res.status})`);
+  let data;
+  try {
+    data = await fetchCharacterChatList(info.avatarUrl, { stCtx, signal });
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    throw new Error(`获取聊天列表失败 (${err?.message || err})`);
   }
-  const data = await res.json();
-  if (Array.isArray(data)) {
-    // ST 返回项通常包含 file_name 与 last_mes，按 last_mes / 文件顺序保留
-    for (const item of data) {
-      if (!item || typeof item !== 'object') continue;
-      pushFile(item.file_name, item.last_mes || '');
-    }
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue;
+    pushFile(item.file_name, item.last_mes || '');
   }
   return list;
 }
@@ -108,26 +62,21 @@ async function fetchChatFileList(ctx, info, signal) {
  */
 async function fetchSingleChatMessages(ctx, info, fileName, signal) {
   const stCtx = ctx.st.getContext();
-  const endpoint = info.isGroup ? '/api/chats/group/get' : '/api/chats/get';
-  const payload = info.isGroup
-    ? { id: fileName }
-    : {
-        ch_name: info.charName,
-        file_name: fileName,
-        avatar_url: info.avatarUrl,
-      };
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: stCtx.getRequestHeaders(),
-    body: JSON.stringify(payload),
-    signal,
-  });
-  if (!res.ok) {
-    throw new Error(`读取聊天 ${fileName} 失败 (HTTP ${res.status})`);
+  try {
+    const { messages } = await fetchChatFile(
+      {
+        isGroup: info.isGroup,
+        fileName,
+        charName: info.charName,
+        avatarUrl: info.avatarUrl,
+      },
+      { stCtx, signal },
+    );
+    return messages;
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    throw new Error(`读取聊天 ${fileName} 失败${err?.status ? ` (HTTP ${err.status})` : ''}`);
   }
-  const data = await res.json();
-  return stripChatHeader(data);
 }
 
 /**

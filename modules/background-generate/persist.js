@@ -1,5 +1,6 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
+import { mutateChatFileWithRetry } from '../../shared/chat-api.js';
 import { findMessageByTaskId, findTaskPath } from '../../shared/swipe-branch.js';
 import { scrollChatToMessage } from '../../shared/utils.js';
 import {
@@ -232,88 +233,50 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
 
     // 情况 2：已切走 -> 通过 /api/chats/get + /api/chats/save 静默合并落盘
     try {
-      const cleanFileName = st.normalizeFileName(task.fileName);
-      let saved = false;
+      await mutateChatFileWithRetry(
+        {
+          chName: task.chName,
+          fileName: task.fileName,
+          avatarUrl: task.avatarUrl,
+        },
+        ({ messages }) => {
+          const treeHit = findMessageByTaskId(messages, task.id);
 
-      for (let attempt = 0; attempt < 2 && !saved; attempt++) {
-        const getRes = await fetch('/api/chats/get', {
-          method: 'POST',
-          headers: ctx.getRequestHeaders(),
-          body: JSON.stringify({
-            ch_name: task.chName,
-            file_name: cleanFileName,
-            avatar_url: task.avatarUrl,
-          }),
-          cache: 'no-cache',
-        });
+          if (treeHit) {
+            writeTaskResultToMessage(treeHit.msg, treeHit.swipeIndex, task, { isFinal: true, finishedIso });
+          } else {
+            let msg = messages[task.targetMesId];
 
-        if (!getRes.ok) {
-          throw new Error(`/api/chats/get failed: ${getRes.status}`);
-        }
+            if (!msg) {
+              msg = {
+                name: task.chName,
+                is_user: false,
+                is_system: false,
+                send_date: ctx.humanizedDateTime(),
+                mes: finalText,
+                gen_started: new Date(task.startedAt).toISOString(),
+                gen_finished: finishedIso,
+                swipe_id: 0,
+                swipes: [finalText],
+                swipe_info: [
+                  {
+                    send_date: ctx.humanizedDateTime(),
+                    gen_started: new Date(task.startedAt).toISOString(),
+                    gen_finished: finishedIso,
+                    extra: {},
+                  },
+                ],
+                extra: {},
+              };
+              messages.push(msg);
+              task.swipeIndex = 0;
+            }
 
-        const rawChat = await getRes.json();
-        if (!Array.isArray(rawChat) || rawChat.length === 0) {
-          throw new Error('目标聊天文件为空或格式异常');
-        }
-
-        const header = rawChat[0];
-        const messages = rawChat.slice(1);
-        const treeHit = findMessageByTaskId(messages, task.id);
-
-        if (treeHit) {
-          writeTaskResultToMessage(treeHit.msg, treeHit.swipeIndex, task, { isFinal: true, finishedIso });
-        } else {
-          let msg = messages[task.targetMesId];
-
-          if (!msg) {
-            msg = {
-              name: task.chName,
-              is_user: false,
-              is_system: false,
-              send_date: ctx.humanizedDateTime(),
-              mes: finalText,
-              gen_started: new Date(task.startedAt).toISOString(),
-              gen_finished: finishedIso,
-              swipe_id: 0,
-              swipes: [finalText],
-              swipe_info: [
-                {
-                  send_date: ctx.humanizedDateTime(),
-                  gen_started: new Date(task.startedAt).toISOString(),
-                  gen_finished: finishedIso,
-                  extra: {},
-                },
-              ],
-              extra: {},
-            };
-            messages.push(msg);
-            task.swipeIndex = 0;
+            writeTaskResultToMessage(msg, task.swipeIndex, task, { isFinal: true, finishedIso });
           }
-
-          writeTaskResultToMessage(msg, task.swipeIndex, task, { isFinal: true, finishedIso });
-        }
-
-        const saveRes = await fetch('/api/chats/save', {
-          method: 'POST',
-          headers: ctx.getRequestHeaders(),
-          body: JSON.stringify({
-            ch_name: task.chName,
-            file_name: cleanFileName,
-            avatar_url: task.avatarUrl,
-            chat: [header, ...messages],
-            force: false,
-          }),
-          cache: 'no-cache',
-        });
-
-        if (saveRes.ok) {
-          saved = true;
-        } else if (saveRes.status === 400 && attempt === 0) {
-          continue;
-        } else {
-          throw new Error(`/api/chats/save failed: ${saveRes.status}`);
-        }
-      }
+        },
+        { maxAttempts: 2, force: false, cache: 'no-cache', stCtx: ctx },
+      );
 
       if (st.computeCurrentChatKey() === task.chatKey) {
         const applied = applyTaskProgressToLiveChat(task, { isFinal: true });

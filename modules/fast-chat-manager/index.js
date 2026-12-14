@@ -42,7 +42,6 @@ let preloadController = null;
 let preloadTimerId = null;
 let searchDebounceId = null;
 let pendingChunkHandle = null;
-let backupsBrowserLoader = null;
 let destroyed = false;
 
 function scheduleIdle(cb) {
@@ -64,40 +63,9 @@ function cancelIdle(handle) {
 }
 
 function getChatContextInfo() {
-  const ctx = st.getContext();
-  const isGroup = Boolean(ctx.groupId);
-  if (isGroup) {
-    const group = Array.isArray(ctx.groups)
-      ? ctx.groups.find(g => String(g.id) === String(ctx.groupId))
-      : null;
-    if (!group) return null;
-    return {
-      key: `group:${group.id}`,
-      isGroup: true,
-      groupId: group.id,
-      group,
-      avatarUrl: null,
-      avatarImg: group.avatar_url || '',
-      currentChat: group.chat_id || '',
-      displayName: group.name || '',
-    };
-  }
-
-  const chid = ctx.characterId;
-  if (chid === undefined || chid === null) return null;
-  const char = Array.isArray(ctx.characters) ? ctx.characters[chid] : null;
-  if (!char || !char.avatar) return null;
-
-  return {
-    key: `char:${char.avatar}`,
-    isGroup: false,
-    groupId: null,
-    group: null,
-    avatarUrl: char.avatar,
-    avatarImg: ctx.getThumbnailUrl('avatar', char.avatar),
-    currentChat: char.chat || '',
-    displayName: char.name || '',
-  };
+  const info = st.getActiveChatContext();
+  if (!info || (!info.isGroup && !info.avatarUrl)) return null;
+  return info;
 }
 
 function isPopupVisible() {
@@ -423,18 +391,15 @@ function bindSearchHandler(ctxInfo, sessionToken) {
 }
 
 function ensureBackupsBrowser() {
-  if (!backupsBrowserLoader) {
-    const url = new URL('./scripts/chat-backups.js', window.location.href).href;
-    backupsBrowserLoader = import(/* @vite-ignore */ url).catch(err => {
+  st.loadChatBackupsModule()
+    .then(mod => {
+      if (!destroyed && mod && typeof mod.addChatBackupsBrowser === 'function') {
+        mod.addChatBackupsBrowser();
+      }
+    })
+    .catch(err => {
       console.warn(LOG, '加载 chat-backups.js 失败，跳过备份按钮挂载', err);
-      return null;
     });
-  }
-  backupsBrowserLoader.then(mod => {
-    if (!destroyed && mod && typeof mod.addChatBackupsBrowser === 'function') {
-      mod.addChatBackupsBrowser();
-    }
-  });
 }
 
 function hideOptionsMenu() {
@@ -579,9 +544,7 @@ function schedulePreload(delayMs = PRELOAD_DELAY_MS) {
 
 function isGeneratingNow() {
   const ctx = st.getContext();
-  if (ctx.streamingProcessor) return true;
-  const stopBtn = document.getElementById('mes_stop');
-  return Boolean(stopBtn && window.getComputedStyle(stopBtn).display !== 'none');
+  return Boolean(ctx.streamingProcessor) || st.isNativeBusy();
 }
 
 function installClickInterceptor() {

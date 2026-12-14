@@ -1,4 +1,5 @@
 import { st } from '../../core/st-bridge.js';
+import { fetchCharacterChatList } from '../../shared/chat-api.js';
 import { normalizeChatItem, sortChatsDesc } from './cache.js';
 
 export const FIRST_BATCH_SIZE = 15;
@@ -6,17 +7,7 @@ const GROUP_CONCURRENCY = 8;
 
 export async function fetchCharacterChats(avatarUrl, signal) {
   const ctx = st.getContext();
-  const res = await fetch('/api/characters/chats', {
-    method: 'POST',
-    headers: ctx.getRequestHeaders(),
-    body: JSON.stringify({ avatar_url: avatarUrl }),
-    signal,
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const data = await res.json();
-  if (!Array.isArray(data)) return [];
+  const data = await fetchCharacterChatList(avatarUrl, { stCtx: ctx, signal });
   const items = [];
   for (const raw of data) {
     const normalized = normalizeChatItem(raw, ctx.timestampToMoment);

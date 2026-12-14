@@ -7,6 +7,7 @@
  * 同时兼容当前聊天（直接操作内存 stCtx.chat + 同步 DOM）与历史聊天文件（拉取 -> 变更 -> 写回服务端）。
  */
 
+import { ensureChatFolder, fetchChatFile, saveChatFile } from '../../shared/chat-api.js';
 import {
   BRANCH_TAIL_KEY,
   PREFIX_GHOSTS_KEY,
@@ -557,28 +558,20 @@ async function syncLiveChatAfterMutation(ctx, result) {
  */
 async function fetchRawHistoryChat(ctx, info, fileName) {
   const stCtx = ctx.st.getContext();
-  const endpoint = info.isGroup ? '/api/chats/group/get' : '/api/chats/get';
-  const payload = info.isGroup
-    ? { id: fileName }
-    : { ch_name: info.charName, file_name: fileName, avatar_url: info.avatarUrl };
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: stCtx.getRequestHeaders(),
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    throw new Error(`读取历史聊天「${fileName}」失败 (HTTP ${res.status})`);
+  try {
+    const { header, messages } = await fetchChatFile(
+      {
+        isGroup: info.isGroup,
+        fileName,
+        charName: info.charName,
+        avatarUrl: info.avatarUrl,
+      },
+      { stCtx },
+    );
+    return { header, messages };
+  } catch (err) {
+    throw new Error(`读取历史聊天「${fileName}」失败${err?.status ? ` (HTTP ${err.status})` : ''}`);
   }
-  const raw = await res.json();
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return { header: null, messages: [] };
-  }
-  const first = raw[0];
-  if (first && typeof first === 'object' && first.mes === undefined && (first.chat_metadata !== undefined || first.user_name !== undefined)) {
-    return { header: first, messages: raw.slice(1) };
-  }
-  return { header: null, messages: raw };
 }
 
 /**
@@ -586,25 +579,18 @@ async function fetchRawHistoryChat(ctx, info, fileName) {
  */
 async function saveRawHistoryChat(ctx, info, fileName, header, messages) {
   const stCtx = ctx.st.getContext();
-  const payloadChat = header ? [header, ...messages] : messages;
-  const endpoint = info.isGroup ? '/api/chats/group/save' : '/api/chats/save';
-  const body = info.isGroup
-    ? { id: fileName, chat: payloadChat, force: true }
-    : {
-        ch_name: info.charName,
-        file_name: fileName,
-        avatar_url: info.avatarUrl,
-        chat: payloadChat,
-        force: true,
-      };
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: stCtx.getRequestHeaders(),
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    throw new Error(`保存历史聊天「${fileName}」失败 (HTTP ${res.status})`);
+  try {
+    await saveChatFile(
+      {
+        isGroup: info.isGroup,
+        fileName,
+        charName: info.charName,
+        avatarUrl: info.avatarUrl,
+      },
+      { header, messages, force: true, stCtx },
+    );
+  } catch (err) {
+    throw new Error(`保存历史聊天「${fileName}」失败${err?.status ? ` (HTTP ${err.status})` : ''}`);
   }
 }
 
@@ -736,17 +722,10 @@ async function saveNewDetachedChat(ctx, info, target, messages, sourceEntry) {
 
   // 跨文件夹保存前，借助 /api/chats/get 空 file_name 确保目标文件夹存在（不存在时由 ST 自动 mkdirSync）
   if (target.isCrossFolder) {
-    const ensureRes = await fetch('/api/chats/get', {
-      method: 'POST',
-      headers: stCtx.getRequestHeaders(),
-      body: JSON.stringify({
-        ch_name: charName,
-        file_name: '',
-        avatar_url: avatarUrl,
-      }),
-    });
-    if (!ensureRes.ok) {
-      throw new Error(`无法访问目标文件夹「${target.targetFolder}/」 (HTTP ${ensureRes.status})`);
+    try {
+      await ensureChatFolder({ charName, avatarUrl }, { stCtx });
+    } catch (err) {
+      throw new Error(`无法访问目标文件夹「${target.targetFolder}/」${err?.status ? ` (HTTP ${err.status})` : ''}`);
     }
   }
 
@@ -757,20 +736,19 @@ async function saveNewDetachedChat(ctx, info, target, messages, sourceEntry) {
     chat_metadata: newMetadata,
   };
 
-  const res = await fetch('/api/chats/save', {
-    method: 'POST',
-    headers: stCtx.getRequestHeaders(),
-    body: JSON.stringify({
-      ch_name: charName,
-      file_name: target.fileName,
-      avatar_url: avatarUrl,
-      chat: [header, ...messages],
-      force: true,
-    }),
-  });
-  if (!res.ok) {
+  try {
+    await saveChatFile(
+      {
+        isGroup: false,
+        fileName: target.fileName,
+        charName,
+        avatarUrl,
+      },
+      { header, messages, force: true, stCtx },
+    );
+  } catch (err) {
     const label = target.isCrossFolder ? `${target.targetFolder}/${target.fileName}` : target.fileName;
-    throw new Error(`创建新聊天「${label}」失败 (HTTP ${res.status})`);
+    throw new Error(`创建新聊天「${label}」失败${err?.status ? ` (HTTP ${err.status})` : ''}`);
   }
 }
 
