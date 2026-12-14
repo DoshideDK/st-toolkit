@@ -21,18 +21,24 @@ function resolveBuildId() {
 }
 
 const buildId = resolveBuildId();
+const SHADOW_CSS_PLACEHOLDER = '__STK_INLINE_SHADOW_CSS_PLACEHOLDER__';
 
-function copyExtensionDistributionFiles() {
+function extensionDistributionPlugin() {
   return {
-    name: 'stk-copy-extension-files',
+    name: 'stk-extension-distribution',
     closeBundle() {
       const distDir = path.join(__dirname, 'dist');
       if (!fs.existsSync(distDir)) return;
 
       const shadowCssPath = path.join(distDir, 'shadow.css');
+      const indexJsPath = path.join(distDir, 'index.js');
       if (!fs.existsSync(shadowCssPath)) {
         throw new Error('Build verification failed: dist/shadow.css was not emitted');
       }
+      if (!fs.existsSync(indexJsPath)) {
+        throw new Error('Build verification failed: dist/index.js was not emitted');
+      }
+
       const shadowCssText = fs.readFileSync(shadowCssPath, 'utf8');
       if (!shadowCssText.includes('--stk-surface')) {
         throw new Error('Build verification failed: dist/shadow.css is missing --stk-surface tokens');
@@ -40,6 +46,28 @@ function copyExtensionDistributionFiles() {
       if (/background-color:var\(--stk-(?:accent|danger)\)[;}]/.test(shadowCssText)) {
         throw new Error('Build verification failed: opaque --stk-accent/--stk-danger background detected in shadow.css');
       }
+
+      let indexCode = fs.readFileSync(indexJsPath, 'utf8');
+      const replacement = JSON.stringify(shadowCssText);
+      let injected = false;
+      for (const needle of [
+        JSON.stringify(SHADOW_CSS_PLACEHOLDER),
+        `'${SHADOW_CSS_PLACEHOLDER}'`,
+        `\`${SHADOW_CSS_PLACEHOLDER}\``,
+      ]) {
+        if (indexCode.includes(needle)) {
+          indexCode = indexCode.replace(needle, replacement);
+          injected = true;
+          break;
+        }
+      }
+      if (!injected) {
+        throw new Error('Build verification failed: shadow CSS placeholder not found in dist/index.js');
+      }
+
+      // 将完整 Shadow CSS 内联进 index.js 供 adoptedStyleSheets 同步挂载，零网络往返与零 FOUC
+      fs.writeFileSync(indexJsPath, indexCode, 'utf8');
+      fs.unlinkSync(shadowCssPath);
 
       const panelSrc = path.join(__dirname, 'styles', 'panel.css');
       const panelDestDir = path.join(distDir, 'styles');
@@ -74,7 +102,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     UnoCSS(),
     vue(),
-    copyExtensionDistributionFiles(),
+    extensionDistributionPlugin(),
   ],
   build: {
     outDir: 'dist',

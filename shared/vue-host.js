@@ -1,6 +1,6 @@
 /**
  * 统一的 Shadow DOM + Vue 3 挂载宿主。
- * - 自动注入 UnoCSS 与 SillyTavern 主题变量桥接样式（零全局样式污染）
+ * - 将编译后的 UnoCSS 与组件样式通过 adoptedStyleSheets 同步注入，零网络往返、零无样式闪烁（FOUC）
  * - 为 Reka UI Portal 提供位于 ShadowRoot 内部的挂载目标
  * - 拦截冒泡出 ShadowRoot 的键盘事件，防止 SillyTavern 全局快捷键误触发
  */
@@ -12,17 +12,61 @@ import { CSS_PREFIX } from '../core/meta.js';
 
 export const PORTAL_TARGET_KEY = Symbol('stk-portal-target');
 
-const BUILD_TAG = typeof __STK_BUILD__ === 'string' && __STK_BUILD__ ? `?v=${__STK_BUILD__}` : '';
+// 生产构建时由 vite.config.mjs 在 generateBundle 阶段替换为压缩后的完整 Shadow CSS 字符串
+const SHADOW_CSS_BOX = { text: '__STK_INLINE_SHADOW_CSS_PLACEHOLDER__' };
 
-function resolveShadowCssUrl() {
-  try {
-    // 通过变量间接构造 URL，避免 Vite 静态资源分析把运行期生成的 shadow.css 误判为动态 glob
-    const rel = `./shadow.css${BUILD_TAG}`;
-    const base = import.meta.url;
-    return new URL(rel, base).href;
-  } catch {
-    return '';
+function readInlinedCss() {
+  const css = SHADOW_CSS_BOX.text;
+  if (!css || css.startsWith('__STK_INLINE_')) return '';
+  return css;
+}
+
+let sharedStyleSheet = null;
+
+function getSharedStyleSheet() {
+  const css = readInlinedCss();
+  if (!css) return null;
+  if (sharedStyleSheet) return sharedStyleSheet;
+  if (typeof CSSStyleSheet === 'function' && typeof CSSStyleSheet.prototype.replaceSync === 'function') {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      sharedStyleSheet = sheet;
+      return sheet;
+    } catch {
+      return null;
+    }
   }
+  return null;
+}
+
+// 扩展加载后利用空闲帧预先解析 CSSStyleSheet，首次点击打开弹窗时 0ms 样式开销
+if (typeof window !== 'undefined') {
+  const prewarm = () => {
+    try {
+      getSharedStyleSheet();
+    } catch {
+      // ignore
+    }
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(prewarm, { timeout: 1500 });
+  } else {
+    window.setTimeout(prewarm, 0);
+  }
+}
+
+function attachShadowStyles(shadowRoot) {
+  const css = readInlinedCss();
+  if (!css) return;
+  const sheet = getSharedStyleSheet();
+  if (sheet && 'adoptedStyleSheets' in shadowRoot) {
+    shadowRoot.adoptedStyleSheets = [sheet];
+    return;
+  }
+  const style = document.createElement('style');
+  style.textContent = css;
+  shadowRoot.appendChild(style);
 }
 
 function isEditableElement(node) {
@@ -34,14 +78,6 @@ function isEditableElement(node) {
 
 /**
  * 在独立 Shadow DOM 中挂载 Vue 3 组件，返回可热更新 props 与彻底卸载的句柄。
- * @param {object} Component Vue 组件
- * @param {object} [initialProps] 初始 props
- * @param {{
- *   id?: string,
- *   target?: HTMLElement,
- *   injectCss?: boolean,
- *   isolateKeyboard?: 'always' | 'editable' | 'none',
- * }} [options]
  */
 export function mountShadowApp(Component, initialProps = {}, options = {}) {
   const {
@@ -61,18 +97,12 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
       host.style.setProperty(key, val);
     }
   }
-  target.appendChild(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });
 
+  // 在挂入文档与挂载 Vue 之前同步应用样式表，彻底杜绝首帧 FOUC
   if (injectCss) {
-    const cssUrl = resolveShadowCssUrl();
-    if (cssUrl) {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = cssUrl;
-      shadowRoot.appendChild(link);
-    }
+    attachShadowStyles(shadowRoot);
   }
 
   const appRoot = document.createElement('div');
@@ -83,7 +113,6 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
   portalRoot.className = `${CSS_PREFIX}-portal-root`;
   shadowRoot.appendChild(portalRoot);
 
-  // 防止 Shadow DOM 内输入法/方向键冒泡后被 retarget 为 host 触发 ST 全局快捷键
   const onKeyEvent = e => {
     if (isolateKeyboard === 'none') return;
     if (isolateKeyboard === 'always') {
@@ -111,6 +140,7 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
   });
 
   app.provide(PORTAL_TARGET_KEY, portalRoot);
+  target.appendChild(host);
   app.mount(appRoot);
 
   let unmounted = false;

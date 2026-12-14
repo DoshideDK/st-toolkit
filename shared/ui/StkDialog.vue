@@ -37,17 +37,15 @@ function handleBackdropClick() {
 }
 
 function handleInteractOutside(e) {
-  // 统一由自定义遮罩处理外部点击，避免 Reka UI 跨 Shadow DOM 误判外部点击
   e.preventDefault();
 }
 </script>
 
 <template>
-  <!-- modal=false 禁用 aria-hidden 全页遍历与 body-scroll-lock 重排，彻底避免大聊天首开卡死 -->
-  <DialogRoot :open="open" :modal="false" @update:open="handleOpenChange">
+  <!-- v-if 配合 :open="true" 让 Reka UI Presence 初始即处于 mounted，跳过异步两拍与 getComputedStyle -->
+  <DialogRoot v-if="open" :open="true" :modal="false" @update:open="handleOpenChange">
     <DialogPortal :to="portalTarget">
       <div
-        v-if="open"
         class="fixed inset-0 bg-black/65 backdrop-blur-sm"
         :class="overlayClass"
         :style="{ zIndex }"

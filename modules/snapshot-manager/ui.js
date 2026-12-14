@@ -13,52 +13,49 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
   let syncWorldbookNonce = 0;
   let syncMetaNonce = 0;
 
-  function ensureMounted() {
-    if (hostHandle) return;
-    hostHandle = mountShadowApp(
-      SnapshotManagerWindow,
-      {
-        ctx,
-        open: false,
-        openNonce: 0,
-        syncWorldbookNonce: 0,
-        syncMetaNonce: 0,
-        onDataChanged,
-        onClose: () => close(),
-      },
-      {
-        id: `${CSS_PREFIX}_wbm_shadow_host`,
-        isolateKeyboard: 'editable',
-        // 典雅书卷暗金主题：同步覆盖宿主与所有子弹窗变量
-        hostVars: {
-          '--stk-surface': '#1c1916',
-          '--stk-surface-elevated': '#211d19',
-          '--stk-surface-subtle': 'rgba(255, 248, 235, 0.035)',
-          '--stk-surface-hover': 'rgba(255, 248, 235, 0.075)',
-          '--stk-fg': '#ebe4d8',
-          '--stk-fg-muted': '#a69b8a',
-          '--stk-fg-dim': '#6e6559',
-          '--stk-border': 'rgba(214, 188, 148, 0.20)',
-          '--stk-border-soft': 'rgba(214, 188, 148, 0.11)',
-          '--stk-border-strong': 'rgba(214, 188, 148, 0.34)',
-          '--stk-accent': '#c9a25e',
-          '--stk-accent-subtle': 'rgba(201, 162, 94, 0.10)',
-          '--stk-accent-soft': 'rgba(201, 162, 94, 0.16)',
-          '--stk-accent-strong': 'rgba(201, 162, 94, 0.28)',
-          '--stk-accent-border': 'rgba(201, 162, 94, 0.42)',
-          '--stk-danger': '#d46a6a',
-          '--stk-danger-soft': 'rgba(212, 106, 106, 0.10)',
-          '--stk-danger-hover': 'rgba(212, 106, 106, 0.18)',
-          '--stk-danger-border': 'rgba(212, 106, 106, 0.42)',
-        },
-      },
-    );
-  }
-
   function open() {
-    ensureMounted();
     opened = true;
     openNonce += 1;
+    if (!hostHandle) {
+      hostHandle = mountShadowApp(
+        SnapshotManagerWindow,
+        {
+          ctx,
+          open: true,
+          openNonce,
+          syncWorldbookNonce,
+          syncMetaNonce,
+          onDataChanged,
+          onClose: () => close(),
+        },
+        {
+          id: `${CSS_PREFIX}_wbm_shadow_host`,
+          isolateKeyboard: 'editable',
+          hostVars: {
+            '--stk-surface': '#1c1916',
+            '--stk-surface-elevated': '#211d19',
+            '--stk-surface-subtle': 'rgba(255, 248, 235, 0.035)',
+            '--stk-surface-hover': 'rgba(255, 248, 235, 0.075)',
+            '--stk-fg': '#ebe4d8',
+            '--stk-fg-muted': '#a69b8a',
+            '--stk-fg-dim': '#6e6559',
+            '--stk-border': 'rgba(214, 188, 148, 0.20)',
+            '--stk-border-soft': 'rgba(214, 188, 148, 0.11)',
+            '--stk-border-strong': 'rgba(214, 188, 148, 0.34)',
+            '--stk-accent': '#c9a25e',
+            '--stk-accent-subtle': 'rgba(201, 162, 94, 0.10)',
+            '--stk-accent-soft': 'rgba(201, 162, 94, 0.16)',
+            '--stk-accent-strong': 'rgba(201, 162, 94, 0.28)',
+            '--stk-accent-border': 'rgba(201, 162, 94, 0.42)',
+            '--stk-danger': '#d46a6a',
+            '--stk-danger-soft': 'rgba(212, 106, 106, 0.10)',
+            '--stk-danger-hover': 'rgba(212, 106, 106, 0.18)',
+            '--stk-danger-border': 'rgba(212, 106, 106, 0.42)',
+          },
+        },
+      );
+      return;
+    }
     hostHandle.updateProps({ open: true, openNonce });
   }
 

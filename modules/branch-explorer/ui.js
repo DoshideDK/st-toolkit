@@ -11,34 +11,31 @@ export function createBranchExplorerUI(ctx) {
   let openNonce = 0;
   let refreshNonce = 0;
 
-  function ensureMounted() {
-    if (hostHandle) return;
-    hostHandle = mountShadowApp(
-      BranchExplorerModal,
-      {
-        ctx,
-        open: false,
-        openNonce: 0,
-        focusSearchOnOpen: true,
-        refreshNonce: 0,
-        onClose: () => close(),
-      },
-      {
-        id: `${CSS_PREFIX}_be_shadow_host`,
-        isolateKeyboard: 'always',
-      },
-    );
-  }
-
   function open({ focusSearch = true } = {}) {
-    ensureMounted();
     isOpen = true;
     openNonce += 1;
-    hostHandle.updateProps({
+    const nextProps = {
       open: true,
       openNonce,
       focusSearchOnOpen: Boolean(focusSearch),
-    });
+    };
+    if (!hostHandle) {
+      hostHandle = mountShadowApp(
+        BranchExplorerModal,
+        {
+          ctx,
+          ...nextProps,
+          refreshNonce,
+          onClose: () => close(),
+        },
+        {
+          id: `${CSS_PREFIX}_be_shadow_host`,
+          isolateKeyboard: 'always',
+        },
+      );
+      return;
+    }
+    hostHandle.updateProps(nextProps);
   }
 
   function close() {
