@@ -15,11 +15,12 @@ function createClassList(classes = []) {
   };
 }
 
-function createMockButton({ visible = true, onClick } = {}) {
+function createMockButton({ visible = true, classes = [], onClick } = {}) {
   let clicked = 0;
   return {
     nodeType: 1,
     hidden: !visible,
+    classList: createClassList(classes),
     closest: () => null,
     parentElement: null,
     click() {
@@ -32,8 +33,11 @@ function createMockButton({ visible = true, onClick } = {}) {
   };
 }
 
-function createMockContainer(selectorMap) {
+function createMockContainer(selectorMap, attrs = {}) {
   return {
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+    },
     querySelectorAll(selector) {
       return selectorMap[selector] || [];
     },
@@ -88,9 +92,19 @@ test('自定义优化模块元信息：保留原 id 兼容历史设置，展示�
   assert.match(customOptimizations.description, /Shift\+Enter/);
 });
 
-test('原生消息编辑框（.edit_textarea）：纯 Enter 触发 .mes_edit_done 并阻止换行', () => {
+test('原生消息编辑框（.edit_textarea）：AI 消息纯 Enter 触发 .mes_edit_done 并阻止换行', () => {
   const doneBtn = createMockButton({ visible: true });
-  const mes = createMockContainer({ '.mes_edit_done': [doneBtn] });
+  const saveSwipeBtn = createMockButton({
+    visible: true,
+    classes: [`${CSS_PREFIX}-gs-edit-save-swipe`],
+  });
+  const mes = createMockContainer(
+    {
+      '.mes_edit_done': [doneBtn],
+      [`.${CSS_PREFIX}-gs-edit-save-swipe`]: [saveSwipeBtn],
+    },
+    { is_user: 'false' },
+  );
   const ta = createMockTextarea(['edit_textarea', 'mdHotkeys'], { '.mes': mes });
 
   const { event, state } = createKeyEvent(ta);
@@ -98,9 +112,54 @@ test('原生消息编辑框（.edit_textarea）：纯 Enter 触发 .mes_edit_don
 
   assert.equal(handled, true);
   assert.equal(doneBtn.clicked, 1);
+  assert.equal(saveSwipeBtn.clicked, 0);
   assert.equal(state.prevented, true);
   assert.equal(state.stopped, true);
   assert.equal(state.stoppedImmediate, true);
+});
+
+test('用户消息编辑框（is_user="true"）：纯 Enter 优先触发「保存为新 Swipe 并自动发送」按钮，不可用时回退 .mes_edit_done', () => {
+  const saveSwipeClass = `${CSS_PREFIX}-gs-edit-save-swipe`;
+  const saveSwipeSelector = `.${saveSwipeClass}`;
+
+  // 场景 1：存在可见的「保存为新 Swipe」按钮 -> 触发第二个按钮
+  const doneBtn = createMockButton({ visible: true });
+  const saveSwipeBtn = createMockButton({ visible: true, classes: [saveSwipeClass] });
+  const userMes = createMockContainer(
+    {
+      '.mes_edit_done': [doneBtn],
+      [saveSwipeSelector]: [saveSwipeBtn],
+    },
+    { is_user: 'true' },
+  );
+  const userTa = createMockTextarea(['edit_textarea', 'mdHotkeys'], { '.mes': userMes });
+
+  assert.equal(findEditorConfirmButton(userTa), saveSwipeBtn);
+  const res1 = createKeyEvent(userTa);
+  assert.equal(handleEditorEnterKeydown(res1.event), true);
+  assert.equal(saveSwipeBtn.clicked, 1);
+  assert.equal(doneBtn.clicked, 0);
+  assert.equal(res1.state.prevented, true);
+  assert.equal(res1.state.stopped, true);
+  assert.equal(res1.state.stoppedImmediate, true);
+
+  // 场景 2：未注入或隐藏（如 global-swipe 关闭 / 隐藏楼层）-> 回退原生保存按钮
+  const doneBtnFallback = createMockButton({ visible: true });
+  const hiddenSaveSwipeBtn = createMockButton({ visible: false, classes: [saveSwipeClass] });
+  const userMesFallback = createMockContainer(
+    {
+      '.mes_edit_done': [doneBtnFallback],
+      [saveSwipeSelector]: [hiddenSaveSwipeBtn],
+    },
+    { is_user: 'true' },
+  );
+  const userTaFallback = createMockTextarea(['edit_textarea'], { '.mes': userMesFallback });
+
+  assert.equal(findEditorConfirmButton(userTaFallback), doneBtnFallback);
+  const res2 = createKeyEvent(userTaFallback);
+  assert.equal(handleEditorEnterKeydown(res2.event), true);
+  assert.equal(doneBtnFallback.clicked, 1);
+  assert.equal(hiddenSaveSwipeBtn.clicked, 0);
 });
 
 test('思考链编辑框（.reasoning_edit_textarea）：单独编辑触发 .mes_reasoning_edit_done，联合编辑回退 .mes_edit_done', () => {
@@ -271,7 +330,12 @@ function createScrollableChatEnv(initialHeights, viewportHeight = 800) {
       },
       querySelectorAll(sel) {
         if (sel === '.mes_edit_done' && this._doneBtn) return [this._doneBtn];
+        if (sel === `.${CSS_PREFIX}-gs-edit-save-swipe` && this._saveSwipeBtn) return [this._saveSwipeBtn];
         return [];
+      },
+      getAttribute(name) {
+        if (name === 'is_user') return this._isUser ? 'true' : 'false';
+        return null;
       },
       closest(sel) {
         return sel === '.mes' ? mesEl : null;
@@ -533,6 +597,76 @@ test('点编辑后滑到很上面或把编辑 UI 划出视口，再按 Enter：�
     // #3 在视口中的相对位置必须纹丝不动（scrollTop 精准补偿 +700 => 2500）
     assert.equal(env.children[3].getBoundingClientRect().top, mes3TopBefore);
     assert.equal(env.getScrollTop(), 2500);
+  } finally {
+    for (const fn of cleanups) fn();
+    resetEditScrollState();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.$ = prevJQuery;
+  }
+});
+
+test('用户消息按 Enter 触发「保存为新 Swipe」时不抢占滚动锁，交由按钮自身处理滚动', async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevJQuery = globalThis.$;
+
+  const env = createScrollableChatEnv([600, 600, 600], 800);
+  const rafQueue = [];
+
+  globalThis.document = env.doc;
+  globalThis.window = {
+    requestAnimationFrame(fn) {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+  };
+  globalThis.$ = () => ({ length: 0, map: () => ({ get: () => [] }) });
+
+  const cleanups = [];
+  try {
+    customOptimizations.enable({
+      st: {
+        getContext: () => ({ messageFormatter: null, eventTypes: {} }),
+        on: () => () => {},
+        refreshMessage: () => {},
+      },
+      onCleanup: fn => cleanups.push(fn),
+    });
+
+    env.setScrollTop(400);
+    const userMes = env.children[1];
+    userMes._isUser = true;
+    const editBtn = {
+      nodeType: 1,
+      closest: sel => (sel.includes('.mes_edit') ? editBtn : sel === '.mes' ? userMes : null),
+    };
+    env.doc.dispatch('click', { target: editBtn });
+    userMes._hasEditor = true;
+
+    let anchorDuringClick = 'unset';
+    const saveSwipeBtn = createMockButton({
+      visible: true,
+      classes: [`${CSS_PREFIX}-gs-edit-save-swipe`],
+      onClick() {
+        anchorDuringClick = env.chatEl.style.overflowAnchor;
+        // 模拟按钮内部切分支/自动发送将滚动位置更新到新位置 900
+        env.setScrollTop(900);
+      },
+    });
+    userMes._saveSwipeBtn = saveSwipeBtn;
+    userMes._doneBtn = createMockButton({ visible: true });
+
+    const ta = createMockTextarea(['edit_textarea'], { '.mes': userMes });
+    env.doc.dispatch('keydown', createKeyEvent(ta).event);
+    await Promise.resolve();
+    while (rafQueue.length > 0) rafQueue.shift()();
+
+    assert.equal(saveSwipeBtn.clicked, 1);
+    assert.equal(userMes._doneBtn.clicked, 0);
+    assert.equal(anchorDuringClick, '');
+    assert.equal(env.getScrollTop(), 900);
   } finally {
     for (const fn of cleanups) fn();
     resetEditScrollState();

@@ -3,7 +3,7 @@
  *
  * 1. 不再把 « » 与 『 』 包裹的内容渲染为 <q> 引号高亮。
  * 2. 把魔棒菜单中的「重新生成」固定在菜单最后。
- * 3. 编辑框（消息编辑框、思考链编辑框、幽灵摘要编辑框）按 Enter 确认、Shift+Enter 换行。
+ * 3. 编辑框按 Enter 确认、Shift+Enter 换行；编辑用户消息按 Enter 保存为新 Swipe 并发送。
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
@@ -13,8 +13,10 @@ const GHOST_TEXTAREA_CLASS = `${CSS_PREFIX}-ghost-textarea`;
 const GHOST_CARD_SELECTOR = `.${CSS_PREFIX}-ghost-card`;
 const GHOST_EDITOR_SELECTOR = `.${CSS_PREFIX}-ghost-editor`;
 const GHOST_SAVE_SELECTOR = `.${CSS_PREFIX}-ghost-save`;
+const EDIT_SAVE_SWIPE_CLASS = `${CSS_PREFIX}-gs-edit-save-swipe`;
+const EDIT_SAVE_SWIPE_SELECTOR = `.${EDIT_SAVE_SWIPE_CLASS}`;
 const EDIT_TRIGGER_SELECTOR = `.mes_edit, .${CSS_PREFIX}-gs-mes-action-btn[data-action="edit"], .mes_reasoning_edit, .${CSS_PREFIX}-ghost-edit`;
-const EDIT_CLOSE_SELECTOR = `.mes_edit_done, .mes_edit_cancel, .mes_reasoning_edit_done, .mes_reasoning_edit_cancel, ${GHOST_SAVE_SELECTOR}, .${CSS_PREFIX}-ghost-cancel`;
+const EDIT_CLOSE_SELECTOR = `.mes_edit_done, ${EDIT_SAVE_SWIPE_SELECTOR}, .mes_edit_cancel, .mes_reasoning_edit_done, .mes_reasoning_edit_cancel, ${GHOST_SAVE_SELECTOR}, .${CSS_PREFIX}-ghost-cancel`;
 const RESTORE_CHECKPOINTS_MS = [50, 140];
 const RESTORE_WINDOW_MS = 220;
 
@@ -134,14 +136,30 @@ function findFirstVisible(root, selector) {
   return null;
 }
 
+function isUserMessageElement(mes) {
+  return typeof mes?.getAttribute === 'function' && mes.getAttribute('is_user') === 'true';
+}
+
+function isSaveAsSwipeButton(el) {
+  if (!el) return false;
+  return Boolean(
+    el.classList?.contains?.(EDIT_SAVE_SWIPE_CLASS) || el.matches?.(EDIT_SAVE_SWIPE_SELECTOR),
+  );
+}
+
 /**
  * 根据触发事件的编辑框节点，查找对应的可见确认按钮。
+ * 编辑用户消息时优先匹配「保存为新 Swipe 并自动发送」按钮，不可用时回退原生保存按钮。
  */
 export function findEditorConfirmButton(target) {
   if (!target || target.tagName !== 'TEXTAREA' || !target.classList) return null;
 
   if (target.classList.contains('edit_textarea')) {
     const mes = target.closest?.('.mes');
+    if (isUserMessageElement(mes)) {
+      const saveAsSwipeBtn = findFirstVisible(mes, EDIT_SAVE_SWIPE_SELECTOR);
+      if (saveAsSwipeBtn) return saveAsSwipeBtn;
+    }
     return findFirstVisible(mes, '.mes_edit_done');
   }
 
@@ -513,22 +531,25 @@ export function handleEditorEnterKeydown(e) {
   e.stopPropagation?.();
   e.stopImmediatePropagation?.();
 
+  const isSaveAsSwipe = isSaveAsSwipeButton(confirmBtn);
   const chatEl = getChatElement();
   const editingRoot = resolveEditingRoot(e.target);
-  const restoreTarget = resolveEnterRestoreTarget(chatEl, editingRoot, preEditState);
+  const restoreTarget = isSaveAsSwipe
+    ? null
+    : resolveEnterRestoreTarget(chatEl, editingRoot, preEditState);
   preEditState = null;
 
   // 先失焦，避免编辑框在视口外被移除时触发浏览器焦点回滚
   e.target?.blur?.();
 
-  const armRestore = beginEnterScrollRestore(chatEl, restoreTarget);
+  const armRestore = restoreTarget ? beginEnterScrollRestore(chatEl, restoreTarget) : null;
   isEnterConfirming = true;
   try {
     confirmBtn.click?.();
   } finally {
     isEnterConfirming = false;
   }
-  armRestore();
+  armRestore?.();
   return true;
 }
 
@@ -536,7 +557,7 @@ export default {
   id: 'quote-format',
   name: '自定义优化',
   description:
-    '不再将 « » 与 『 』 高亮为引号；将魔棒菜单中的「重新生成」固定在末尾；编辑框按 Enter 确认、Shift+Enter 换行。',
+    '不再将 « » 与 『 』 高亮为引号；将魔棒菜单中的「重新生成」固定在末尾；编辑框按 Enter 确认、Shift+Enter 换行，编辑用户消息按 Enter 保存为新 Swipe 并发送。',
   defaultSettings: {
     enabled: true,
   },
