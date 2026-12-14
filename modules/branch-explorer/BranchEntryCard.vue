@@ -21,12 +21,24 @@ const emit = defineEmits(['select', 'toggle-swipe']);
 
 const loc = computed(() => {
   if (props.entry.isOnCurrentMainline) {
-    return { label: '当前主线', dotClass: 'bg-emerald-400', badgeClass: 'border-emerald-400/35 bg-emerald-400/12 text-emerald-300' };
+    return {
+      label: '当前主线',
+      dotClass: 'bg-[#4ade80] shadow-[0_0_6px_rgba(74,222,128,0.55)]',
+      badgeClass: 'bg-[rgba(74,222,128,0.16)] text-[#86efac]',
+    };
   }
   if (props.entry.isSameFloorAltSwipe) {
-    return { label: '同层 Swipe', dotClass: 'bg-sky-400', badgeClass: 'border-sky-400/35 bg-sky-400/12 text-sky-300' };
+    return {
+      label: '同层 Swipe',
+      dotClass: 'bg-[#60a5fa]',
+      badgeClass: 'bg-[rgba(96,165,250,0.18)] text-[#93c5fd]',
+    };
   }
-  return { label: '隐藏分支', dotClass: 'bg-amber-400', badgeClass: 'border-amber-400/35 bg-amber-400/12 text-amber-300' };
+  return {
+    label: '隐藏分支',
+    dotClass: 'bg-[#c084fc]',
+    badgeClass: 'bg-[rgba(192,132,252,0.18)] text-[#d8b4fe]',
+  };
 });
 
 const queryActive = computed(() => Boolean(props.searchResult?.compiled?.active));
@@ -54,13 +66,13 @@ const trailText = computed(() => {
 <template>
   <div
     :data-entry-id="entry.id"
-    class="group flex flex-col gap-1 rounded-xl border px-3 py-2 cursor-pointer transition-colors"
+    class="be-card flex flex-col gap-1 rounded-lg border px-2.5 py-2 cursor-pointer transition-colors"
     :class="[
       selected
-        ? 'border-accent-border bg-accent-subtle shadow-sm'
+        ? 'be-card-selected'
         : matchInfo
-          ? 'border-amber-400/40 bg-amber-400/8 hover:bg-amber-400/14'
-          : 'border-border-soft bg-surface-elevated hover:border-border-strong hover:bg-surface-hover',
+          ? 'border-[rgba(250,204,21,0.52)] bg-white/[0.035] hover:bg-white/[0.075]'
+          : 'border-border-soft bg-white/[0.03] hover:bg-white/[0.07]',
       isDimmed ? 'opacity-45' : '',
     ]"
     @click="emit('select', entry.id)"
@@ -69,48 +81,48 @@ const trailText = computed(() => {
       <button
         v-if="isBranchSwipe && hasChildren"
         type="button"
-        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-hover hover:text-fg"
+        class="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-white/[0.06] text-fg-muted hover:bg-white/[0.16] hover:text-fg cursor-pointer"
         :title="isExpanded ? '收起子分支' : '展开子分支'"
         @click.stop="emit('toggle-swipe', entry.id, isExpanded)"
       >
-        <ChevronDown v-if="isExpanded" class="h-3.5 w-3.5" />
-        <ChevronRight v-else class="h-3.5 w-3.5" />
+        <ChevronDown v-if="isExpanded" class="h-3 w-3" />
+        <ChevronRight v-else class="h-3 w-3" />
       </button>
 
-      <span class="h-2 w-2 shrink-0 rounded-full" :class="loc.dotClass" :title="loc.label" />
-      <span class="font-mono text-[11px] font-semibold text-fg-muted">#{{ entry.mesId }}</span>
-      <span class="truncate text-xs font-medium text-fg max-w-[150px]">{{ entry.name }}</span>
-      <EyeOff v-if="entry.isSystem" class="h-3 w-3 shrink-0 text-fg-dim" title="该楼层已被隐藏" />
+      <span class="h-[7px] w-[7px] shrink-0 rounded-full" :class="loc.dotClass" :title="loc.label" />
+      <span class="font-mono text-[11px] font-semibold opacity-85 shrink-0">#{{ entry.mesId }}</span>
+      <span class="truncate text-xs font-semibold text-fg max-w-[150px]">{{ entry.name }}</span>
+      <EyeOff v-if="entry.isSystem" class="h-3 w-3 shrink-0 opacity-55" title="该楼层已被隐藏" />
 
-      <span v-if="entry.swipeCount > 1" class="stk-badge text-[10px]" :class="loc.badgeClass">
+      <span v-if="entry.swipeCount > 1" class="be-pill" :class="loc.badgeClass">
         Swipe {{ entry.swipeIndex + 1 }}/{{ entry.swipeCount }}
       </span>
-      <span v-else-if="showTrail" class="stk-badge text-[10px]" :class="loc.badgeClass">
+      <span v-else-if="showTrail" class="be-pill" :class="loc.badgeClass">
         {{ loc.label }}
       </span>
 
       <span
         v-if="isBranchSwipe && entry.childEntryCount > 0"
-        class="stk-badge text-[10px]"
+        class="be-pill bg-white/[0.08] text-fg-muted"
         :title="`该分支下共有 ${entry.childEntryCount} 条后续条目`"
       >
         +{{ entry.childEntryCount }}
       </span>
 
-      <span v-if="matchInfo" class="stk-badge text-[10px] border-amber-400/45 bg-amber-400/16 text-amber-200">
+      <span v-if="matchInfo" class="be-pill bg-[rgba(250,204,21,0.22)] text-[#fde047]">
         命中 {{ matchInfo.matchCount }}
       </span>
       <span
         v-else-if="subtreeHits && subtreeHits.childHits > 0 && !isExpanded"
-        class="stk-badge text-[10px] border-amber-400/35 bg-amber-400/10 text-amber-300"
+        class="be-pill bg-[rgba(250,204,21,0.12)] text-[#fef08a]"
       >
         子树命中 {{ subtreeHits.childHits }}
       </span>
 
       <span
         v-if="showChatBadge && entry.chatFile"
-        class="stk-badge text-[10px] max-w-[140px] truncate"
-        :class="entry.isCurrentChat ? 'border-emerald-400/40 text-emerald-300' : ''"
+        class="be-pill max-w-[150px] truncate"
+        :class="entry.isCurrentChat ? 'bg-[rgba(74,222,128,0.14)] text-[#86efac]' : 'bg-white/[0.1] text-fg-muted'"
         :title="entry.chatFile"
       >
         {{ entry.isCurrentChat ? '当前聊天' : entry.chatFile }}
@@ -119,13 +131,32 @@ const trailText = computed(() => {
 
     <div
       v-if="snippetHtml"
-      class="line-clamp-2 break-words text-xs leading-relaxed text-fg-muted"
+      class="line-clamp-2 break-words text-xs leading-[1.45] opacity-82"
       v-html="snippetHtml"
     />
-    <div v-else class="text-xs text-fg-dim">空消息</div>
+    <div v-else class="text-xs opacity-50">空消息</div>
 
-    <div v-if="trailText" class="truncate font-mono text-[10px] text-fg-dim" :title="trailText">
+    <div v-if="trailText" class="truncate font-mono text-[10.5px] opacity-58" :title="trailText">
       路径: {{ trailText }}
     </div>
   </div>
 </template>
+
+<style scoped>
+.be-card-selected {
+  border-color: var(--stk-accent);
+  background: color-mix(in srgb, var(--stk-accent) 16%, rgba(255, 255, 255, 0.04));
+}
+
+.be-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+</style>

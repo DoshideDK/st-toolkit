@@ -90,18 +90,18 @@ function isSwipeExpanded(sw) {
         <button
           v-if="block.folded"
           type="button"
-          class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border-soft bg-surface-subtle px-2.5 py-1.5 text-[11px] text-fg-muted cursor-pointer transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-fg"
+          class="flex w-full items-center gap-2 rounded-[7px] border border-dashed border-border-soft bg-white/[0.025] px-2.5 py-1.5 text-left text-[11.5px] opacity-78 cursor-pointer transition-all hover:opacity-100 hover:bg-white/[0.06]"
           @click="emit('toggle-fold', block.foldKey)"
         >
-          <MoreHorizontal class="h-3.5 w-3.5 opacity-75" />
+          <MoreHorizontal class="h-3.5 w-3.5 opacity-75 shrink-0" />
           <span>展开 {{ block.rangeLabel }}</span>
         </button>
 
-        <div v-else class="flex flex-col gap-1.5">
+        <div v-else class="flex flex-col gap-1">
           <button
             v-if="block.canCollapse && block.hitCount === 0"
             type="button"
-            class="flex w-full items-center justify-center gap-1 rounded-md border border-border-soft bg-surface-subtle px-2 py-1 text-[11px] text-fg-dim cursor-pointer hover:bg-surface-hover hover:text-fg-muted"
+            class="inline-flex self-start items-center gap-1.5 px-1.5 py-0.5 text-[11px] opacity-65 cursor-pointer hover:opacity-100"
             @click="emit('toggle-fold', block.foldKey)"
           >
             <ChevronUp class="h-3 w-3" />
@@ -121,18 +121,18 @@ function isSwipeExpanded(sw) {
         </div>
       </template>
 
-      <div
-        v-else
-        class="flex flex-col gap-1.5 rounded-xl border border-border-soft bg-black/15 p-2"
-      >
-        <div class="flex items-center gap-1.5 px-1 text-[11px] font-medium text-fg-muted">
-          <GitBranch class="h-3.5 w-3.5 text-accent opacity-80 shrink-0" />
+      <!-- 轻盈导引线结构，不套厚重外框 -->
+      <div v-else class="flex flex-col gap-1.5 mt-0.5">
+        <div class="flex items-center gap-1.5 px-1.5 py-0.5 text-[11.5px] font-semibold opacity-82">
+          <GitBranch class="h-3.5 w-3.5 opacity-65 shrink-0" />
           <span class="truncate">#{{ block.item.mesId }} · {{ block.item.name }}</span>
-          <EyeOff v-if="block.item.isSystem" class="h-3 w-3 text-fg-dim shrink-0" title="该楼层已被隐藏" />
-          <span class="stk-badge ml-auto text-[10px]">{{ block.item.swipes.length }} Swipes</span>
+          <EyeOff v-if="block.item.isSystem" class="h-3 w-3 opacity-55 shrink-0" title="该楼层已被隐藏" />
+          <span class="rounded-full bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10.5px] font-medium">
+            {{ block.item.swipes.length }} Swipes
+          </span>
         </div>
 
-        <div class="flex flex-col gap-1.5">
+        <div class="ml-1.5 flex flex-col gap-1.5 border-l-2 border-border-soft pl-2.5">
           <template v-for="sw in block.item.swipes" :key="sw.entry.id">
             <BranchEntryCard
               :entry="sw.entry"
@@ -150,7 +150,7 @@ function isSwipeExpanded(sw) {
 
             <div
               v-if="sw.children.length > 0 && isSwipeExpanded(sw)"
-              class="ml-3 border-l-2 border-border-soft pl-2.5"
+              class="ml-2 mt-1 flex flex-col gap-1.5 border-l-[1.5px] border-dashed border-border-soft pl-3.5"
             >
               <BranchTreeSegment
                 :items="sw.children"
