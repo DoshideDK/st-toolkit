@@ -12,6 +12,7 @@
 3. **验证与交付**：
    - 修改后用 `node --check <file>` 校验所有改动到的纯 `.js` 语法，并执行 `pnpm test` 与 `pnpm run build` + `node --check dist/index.js` 确认构建产物无误。
    - **双测试运行时边界**：纯逻辑回归用例持久化到 `tests/*.test.mjs` 并直接由原生 `node:test` 运行，不经 Vite 编译，因此任何被单测导入的纯逻辑模块不得静态依赖 `.vue` 或 `virtual:uno.css`；Vue UI 与集成回归用例持久化到 `tests/*.spec.mjs`，走 Vitest + jsdom，统一通过 `pnpm test` 全部跑通。
+   - **禁止冗余动作**：常规逻辑与样式改动直接基于源码判断并验证，禁止翻查或解析 `dist/` 编译产物，仅在怀疑 Vite / UnoCSS 构建链本身产出异常时按需核对；纯视觉样式微调不强制补写新单测，现有测试与构建通过即可，仅在逻辑修复、状态契约变更或结构性缺陷根治时沉淀回归用例与门禁。
    - **自动提交与推送**：完成一个明确的功能需求或修复并准备交付用户验收时，在语法校验、`pnpm test` 与 `pnpm run build` 全部通过后，可直接执行 `git commit` 并 `git push` 到 `main` 分支触发 Actions 更新 `dist` 分支；纯文档类修改例外，不自动推送。
 
 ---
