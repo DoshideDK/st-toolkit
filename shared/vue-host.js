@@ -4,8 +4,8 @@
  * - 为 Reka UI Portal 提供位于 ShadowRoot 内部的挂载目标
  * - 拦截冒泡出 ShadowRoot 的键盘事件，防止 SillyTavern 全局快捷键误触发
  */
-import 'virtual:uno.css';
 import './shadow-base.css';
+import 'virtual:uno.css';
 
 import { createApp, h, shallowReactive } from 'vue';
 import { CSS_PREFIX } from '../core/meta.js';

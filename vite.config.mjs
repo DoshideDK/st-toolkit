@@ -46,6 +46,15 @@ function extensionDistributionPlugin() {
       if (/background-color:var\(--stk-(?:accent|danger)\)[;}]/.test(shadowCssText)) {
         throw new Error('Build verification failed: opaque --stk-accent/--stk-danger background detected in shadow.css');
       }
+      const hasBorderPreflight =
+        /border:0 solid\b/.test(shadowCssText) ||
+        (/border-width:0\b/.test(shadowCssText) && /border-style:solid\b/.test(shadowCssText));
+      if (!hasBorderPreflight) {
+        throw new Error('Build verification failed: dist/shadow.css is missing universal border-style: solid preflight');
+      }
+      if (/button\{[^}]*border(?:-style)?:none\b/.test(shadowCssText)) {
+        throw new Error('Build verification failed: button reset in dist/shadow.css must not set border: none');
+      }
 
       let indexCode = fs.readFileSync(indexJsPath, 'utf8');
       const replacement = JSON.stringify(shadowCssText);

@@ -626,6 +626,24 @@ describe('Vue + Shadow DOM 静态回归门禁', () => {
     if (/\ball\s*:\s*initial\b/.test(shadowBase)) {
       violations.push('shared/shadow-base.css: 禁止使用 all: initial 切断 --SmartTheme* 继承');
     }
+    const universalResetMatch = shadowBase.match(/\*,\s*\*::before,\s*\*::after\s*\{([^}]*)\}/);
+    const universalResetBody = universalResetMatch?.[1] || '';
+    const hasBorderReset =
+      /\bborder\s*:\s*0\s+solid\b/.test(universalResetBody) ||
+      (/\bborder-width\s*:\s*0\b/.test(universalResetBody) && /\bborder-style\s*:\s*solid\b/.test(universalResetBody));
+    if (!hasBorderReset) {
+      violations.push('shared/shadow-base.css: 通用复位须声明 border-width: 0 与 border-style: solid，避免 UnoCSS 边框工具类隐形');
+    }
+    const buttonResetMatch = shadowBase.match(/(?:^|\n)button\s*\{([^}]*)\}/);
+    if (buttonResetMatch && /\bborder(?:-style)?\s*:\s*none\b/.test(buttonResetMatch[1])) {
+      violations.push('shared/shadow-base.css: button 复位禁止写 border: none，以免覆盖 border-style: solid');
+    }
+    const vueHost = fs.readFileSync(path.join(repoRoot, 'shared/vue-host.js'), 'utf8');
+    const baseImportIdx = vueHost.indexOf("import './shadow-base.css'");
+    const unoImportIdx = vueHost.indexOf("import 'virtual:uno.css'");
+    if (baseImportIdx === -1 || unoImportIdx === -1 || baseImportIdx > unoImportIdx) {
+      violations.push('shared/vue-host.js: 须在 virtual:uno.css 之前导入 ./shadow-base.css');
+    }
     expect(violations).toEqual([]);
   });
 });
@@ -941,7 +959,10 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
           { slotKey: 's1', itemId: 1, title: 'Bob #1', sub: '排队中 · 下一条', paused: false, showPause: true },
         ],
         queuePausedCount: 0,
-        recentItems: [{ id: 'r1', chName: 'Alice', fileName: 'c1', sub: '完成 · 20s前', status: 'done', unread: true }],
+        recentItems: [
+          { id: 'r1', chName: 'Alice', fileName: 'c1', sub: '完成 · 20s前', status: 'done', unread: true },
+          { id: 'r2', chName: 'Bob', fileName: 'c2', sub: '完成 · 1m前', status: 'done', unread: false },
+        ],
         unreadCount: 1,
         activeLimit: 5,
         recentLimit: 5,
@@ -962,7 +983,16 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(text).toContain('后台生成 · 1进行中 · 1队列');
     expect(text).toContain('待发队列 1');
     expect(text).toContain('进行中 1');
-    expect(text).toContain('历史记录 1 · 1未读');
+    expect(text).toContain('历史记录 2 · 1未读');
+
+    const unreadRow = handle.shadowRoot.querySelector('[title="c1"]:not(:has(button[title="中止该任务"]))');
+    const readRow = handle.shadowRoot.querySelector('[title="c2"]');
+    expect(unreadRow).toBeTruthy();
+    expect(readRow).toBeTruthy();
+    expect(unreadRow.classList.contains('border-l-2')).toBe(true);
+    expect(unreadRow.classList.contains('border-l-[#4a90e2]')).toBe(true);
+    expect(readRow.classList.contains('border-l-2')).toBe(false);
+    expect(readRow.classList.contains('border-l-[#4a90e2]')).toBe(false);
 
     Array.from(handle.shadowRoot.querySelectorAll('button'))
       .find(b => b.textContent?.includes('全部中止'))
