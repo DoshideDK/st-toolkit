@@ -117,7 +117,7 @@ function handleClearRecent() {
         </button>
         <button
           type="button"
-          class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-fg-muted transition-colors cursor-pointer hover:bg-white/10 hover:text-fg"
+          class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-fg-muted outline-none transition-colors cursor-pointer hover:bg-white/10 hover:text-fg"
           title="收起"
           @click="onClose?.()"
         >
@@ -151,11 +151,14 @@ function handleClearRecent() {
                     v-for="q in visibleList(sec)"
                     :key="`${q.slotKey}_${q.itemId}`"
                     class="flex items-center gap-1.5 rounded-[6px] border-l-2 bg-white/[0.06] px-[7px] py-[5px] transition-colors cursor-pointer hover:bg-white/[0.11]"
-                    :class="q.paused ? 'border-l-[#f0ad4ea6] opacity-85' : 'border-l-[#6eb4ff8c]'"
+                    :class="q.paused ? 'border-l-[#f0ad4e8c]' : 'border-l-[#6eb4ff8c]'"
                     :title="q.fullTitle"
                     @click="onJumpQueue?.(q.slotKey)"
                   >
-                    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div
+                      class="flex min-w-0 flex-1 flex-col gap-0.5"
+                      :class="q.paused ? 'opacity-85' : ''"
+                    >
                       <div class="truncate font-semibold">{{ q.title }}</div>
                       <div class="truncate text-[11px] text-fg-muted">{{ q.sub }}</div>
                     </div>
@@ -163,7 +166,7 @@ function handleClearRecent() {
                       <button
                         v-if="q.showPause"
                         type="button"
-                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-fg-muted transition-colors cursor-pointer hover:bg-white/12 hover:text-fg"
+                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-fg-muted opacity-80 outline-none transition-colors cursor-pointer hover:bg-white/[0.06] hover:text-fg hover:opacity-100"
                         :title="q.paused ? '继续该队列' : '暂停该队列'"
                         @click.stop="onTogglePauseQueue?.(q.slotKey)"
                       >
@@ -172,7 +175,7 @@ function handleClearRecent() {
                       </button>
                       <button
                         type="button"
-                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-[#ff7b7b] opacity-80 transition-colors cursor-pointer hover:bg-danger-soft hover:opacity-100"
+                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-[#ff7b7b] opacity-80 outline-none transition-colors cursor-pointer hover:bg-danger-soft hover:opacity-100"
                         title="移出队列"
                         @click.stop="onRemoveQueueItem?.(q.slotKey, q.itemId)"
                       >
@@ -196,7 +199,7 @@ function handleClearRecent() {
                     </div>
                     <button
                       type="button"
-                      class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded text-[#ff7b7b] opacity-80 transition-colors cursor-pointer hover:bg-danger-soft hover:opacity-100"
+                      class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded text-[#ff7b7b] opacity-80 outline-none transition-colors cursor-pointer hover:bg-danger-soft hover:opacity-100"
                       title="中止该任务"
                       @click.stop="onStopTask?.(t.id)"
                     >

@@ -40,7 +40,7 @@ function previewText(text) {
       <div class="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          class="inline-flex h-[20px] items-center justify-center gap-1 rounded border border-border bg-transparent px-1.5 text-[11px] leading-none text-fg-muted transition-colors cursor-pointer select-none hover:bg-white/10 hover:text-fg"
+          class="inline-flex h-[20px] items-center justify-center gap-1 rounded border border-border bg-transparent px-1.5 text-[11px] leading-none text-fg-muted outline-none transition-colors cursor-pointer select-none hover:bg-white/10 hover:text-fg"
           @click="onAction?.('toggle-pause')"
         >
           <Play v-if="paused" class="h-2.5 w-2.5" />
@@ -49,7 +49,7 @@ function previewText(text) {
         </button>
         <button
           type="button"
-          class="inline-flex h-[20px] items-center justify-center gap-1 rounded border border-border bg-transparent px-1.5 text-[11px] leading-none text-fg-muted transition-colors cursor-pointer select-none hover:bg-white/10 hover:text-fg"
+          class="inline-flex h-[20px] items-center justify-center gap-1 rounded border border-border bg-transparent px-1.5 text-[11px] leading-none text-fg-muted outline-none transition-colors cursor-pointer select-none hover:bg-white/10 hover:text-fg"
           title="清空当前聊天的队列"
           @click="onAction?.('clear')"
         >
@@ -77,7 +77,7 @@ function previewText(text) {
           <button
             type="button"
             :disabled="idx === 0"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors cursor-pointer hover:bg-white/12 hover:text-fg disabled:opacity-25 disabled:pointer-events-none"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted outline-none transition-colors cursor-pointer hover:bg-white/12 hover:text-fg disabled:opacity-25 disabled:pointer-events-none"
             title="上移"
             @click="onAction?.('up', item.id)"
           >
@@ -86,7 +86,7 @@ function previewText(text) {
           <button
             type="button"
             :disabled="idx === items.length - 1"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors cursor-pointer hover:bg-white/12 hover:text-fg disabled:opacity-25 disabled:pointer-events-none"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted outline-none transition-colors cursor-pointer hover:bg-white/12 hover:text-fg disabled:opacity-25 disabled:pointer-events-none"
             title="下移"
             @click="onAction?.('down', item.id)"
           >
@@ -94,7 +94,7 @@ function previewText(text) {
           </button>
           <button
             type="button"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors cursor-pointer hover:bg-white/12 hover:text-fg"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted outline-none transition-colors cursor-pointer hover:bg-white/12 hover:text-fg"
             title="撤回输入框编辑"
             @click="onAction?.('edit', item.id)"
           >
@@ -102,7 +102,7 @@ function previewText(text) {
           </button>
           <button
             type="button"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted transition-colors cursor-pointer hover:bg-white/12 hover:text-fg"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted outline-none transition-colors cursor-pointer hover:bg-white/12 hover:text-fg"
             title="删除"
             @click="onAction?.('remove', item.id)"
           >
