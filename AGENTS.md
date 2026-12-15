@@ -10,9 +10,9 @@
 2. **命名去耦合**：
    - 扩展标识、展示名、设置存储键与 CSS 前缀**仅**定义在 `manifest.json` 和 `core/meta.js`，其余代码禁止硬编码仓库名或扩展名。
 3. **验证与交付**：
-   - **Git 钩子自动门禁与发布**：仓库已配置 `core.hooksPath=.githooks`。执行 `git commit` 时，`.githooks/pre-commit` 自动对暂存的 `.js`/`.mjs` 跑 `node --check` 并并行执行 `pnpm test`，不通过直接拦截提交，纯文档改动自动跳过；执行 `git push origin main` 时，`.githooks/pre-push` 检测到构建输入变化后自动执行 `scripts/publish-dist.sh`，以最新提交短 SHA 编译并校验 `dist/index.js`，随后 fast-forward 推送到 `dist` 分支。常规交付无需在提交前手动重复跑语法检查、测试与构建，直接提交并推送即可；单独重发产物可执行 `pnpm run publish:dist`。
+   - **Git 钩子自动门禁与发布**：仓库已配置 `core.hooksPath=.githooks`。执行 `git commit` 时，`.githooks/pre-commit` 自动对暂存的 `.js`/`.mjs` 跑 `node --check` 并并行执行 `pnpm test`，不通过直接拦截提交，纯文档改动自动跳过；执行 `git push origin main` 时，`.githooks/pre-push` 检测到构建输入变化后自动执行 `scripts/publish-dist.sh`，以最新提交短 SHA 编译并校验 `dist/index.js`，随后 fast-forward 推送到 `dist` 分支。单独重发产物可执行 `pnpm run publish:dist`。
    - **双测试运行时边界**：纯逻辑回归用例持久化到 `tests/*.test.mjs` 并直接由原生 `node:test` 运行，不经 Vite 编译，因此任何被单测导入的纯逻辑模块不得静态依赖 `.vue` 或 `virtual:uno.css`；Vue UI 与集成回归用例持久化到 `tests/*.spec.mjs`，走 Vitest + jsdom，统一由 `scripts/test.sh` 并行跑通。
-   - **禁止冗余动作**：常规逻辑与样式改动直接基于源码判断并验证，禁止翻查或解析 `dist/` 编译产物，仅在怀疑 Vite / UnoCSS 构建链本身产出异常时按需核对；纯视觉样式微调不强制补写新单测，现有测试与构建通过即可，仅在逻辑修复、状态契约变更或结构性缺陷根治时沉淀回归用例与门禁。
+   - **禁止冗余动作**：默认信任本地钩子已生效，禁止在交付前主动跑 `node --check`、`pnpm test`、`pnpm run build`，也禁止先读取或探测 `.githooks/`、`scripts/` 与 `core.hooksPath`，直接提交并推送，仅在钩子报错拦截或专门修改钩子时再定向排查；常规逻辑与样式改动直接基于源码判断，禁止翻查或解析 `dist/` 编译产物，仅在怀疑 Vite / UnoCSS 构建链本身产出异常时按需核对；纯视觉样式微调不强制补写新单测，仅在逻辑修复、状态契约变更或结构性缺陷根治时沉淀回归用例与门禁。
    - **自动提交与推送**：完成明确的功能需求或修复并准备交付用户验收时，直接 `git add`、`git commit` 并 `git push origin main`，由钩子自动完成检验、编译与双分支发布；纯文档类修改例外，仅本地提交，不自动推送。
 
 ---
