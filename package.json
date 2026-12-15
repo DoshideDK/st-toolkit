@@ -2,12 +2,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "dev": "vite build --watch --mode development",
     "build": "vite build --mode production",
     "test:unit": "node --test --test-reporter=./tests/_reporter.mjs tests/*.test.mjs",
-    "test:ui": "vitest run",
-    "test": "pnpm run test:unit && pnpm run test:ui",
-    "test:verbose": "node --test --test-reporter=spec tests/*.test.mjs"
+    "test:ui": "vitest run --reporter=dot --silent=passed-only",
+    "test": "bash scripts/test.sh",
+    "test:verbose": "node --test --test-reporter=spec tests/*.test.mjs",
+    "publish:dist": "bash scripts/publish-dist.sh"
   },
   "dependencies": {
     "@lucide/vue": "^1.91.0",

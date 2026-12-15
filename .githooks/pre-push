@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[ "${STK_PUBLISHING_DIST:-}" = "1" ] && exit 0
+
+REMOTE_NAME="${1:-origin}"
+ZERO_SHA="0000000000000000000000000000000000000000"
+HEAD_SHA="$(git rev-parse HEAD)"
+
+SHOULD_PUBLISH=0
+
+while read -r _local_ref local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/main" ] || continue
+  [ "$local_sha" = "$ZERO_SHA" ] && continue
+  [ "$local_sha" = "$remote_sha" ] && continue
+
+  if [ "$local_sha" != "$HEAD_SHA" ]; then
+    echo "[pre-push] 推送的 main 提交与当前 HEAD 不一致，无法自动构建 dist。" >&2
+    exit 1
+  fi
+
+  if [ "$remote_sha" = "$ZERO_SHA" ]; then
+    SHOULD_PUBLISH=1
+    break
+  fi
+
+  CHANGED="$(git diff --name-only "$remote_sha" "$local_sha")"
+  while IFS= read -r file; do
+    [ -z "$file" ] && continue
+    case "$file" in
+      index.js|manifest.json|package.json|pnpm-lock.yaml|vite.config.mjs|uno.config.mjs|styles/*|core/*|shared/*|modules/*)
+        SHOULD_PUBLISH=1
+        break
+        ;;
+    esac
+  done <<< "$CHANGED"
+done
+
+if [ "$SHOULD_PUBLISH" -eq 1 ]; then
+  bash scripts/publish-dist.sh "$REMOTE_NAME"
+fi

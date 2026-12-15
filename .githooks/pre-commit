@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
+[ -z "$STAGED" ] && exit 0
+
+NEEDS_TEST=0
+JS_FILES=()
+
+while IFS= read -r file; do
+  [ -z "$file" ] && continue
+  case "$file" in
+    *.md|docs/*|.gitignore) ;;
+    *) NEEDS_TEST=1 ;;
+  esac
+  case "$file" in
+    *.js|*.mjs) JS_FILES+=("$file") ;;
+  esac
+done <<< "$STAGED"
+
+[ "$NEEDS_TEST" -eq 0 ] && exit 0
+
+for js in "${JS_FILES[@]}"; do
+  node --check "$js"
+done
+
+bash scripts/test.sh

@@ -3,17 +3,17 @@
 ## 一、工作流与约束
 
 1. **开发与分发双分支**：
-   - `main` 分支存放业务源码、测试、文档与构建配置，`dist/` 与 `node_modules/` 不入库；每次推送到 `main` 由 `.github/workflows/publish-dist.yml` 自动测试、构建，并将 `dist/` 内容作为根目录以仓库作者身份 fast-forward 发布到 `dist` 分支。
+   - `main` 分支存放业务源码、测试、文档与构建配置，`dist/` 与 `node_modules/` 不入库；推送 `main` 时由本地 Git 钩子 `.githooks/pre-push` 调用 `scripts/publish-dist.sh` 自动构建，并将 `dist/` 内容作为根目录以当前仓库作者身份 fast-forward 发布到 `dist` 分支，不再使用 GitHub Actions。
    - 用户在 SillyTavern「扩展 -> 安装扩展」中填写本仓库 Git URL 与 `dist` 分支即可零构建直装与一键 `git pull` 更新，因此 `dist` 分支必须保持 fast-forward 历史。
    - **分层技术栈**：全仓保持**纯 JS**，不引入 TypeScript。平台级设置与宿主入口统一走声明式契约 `settingsSchema`、`entries` 与 `shortcuts`；独立工作台、总设置面板与浮层采用 **Vue 3 + Reka UI + VueUse + TanStack Virtual + @lucide/vue + UnoCSS + Shadow DOM**，统一经 `shared/vue-host.js` 挂载隔离，不引入带全局皮肤的重型 UI 组件库；深度寄生酒馆原生节点与纯状态机保持轻量原生 ESM。
    - **单文件打包约定**：`vite.config.mjs` 启用了 `codeSplitting: false` 输出单文件 `dist/index.js`，仓库内部模块一律使用静态 `import`，不为本地组件手写无拆包收益的动态 `import()`；运行期动态 `import(/* @vite-ignore */ url)` 仅用于 `core/st-bridge.js` 加载 SillyTavern 宿主脚本。
 2. **命名去耦合**：
    - 扩展标识、展示名、设置存储键与 CSS 前缀**仅**定义在 `manifest.json` 和 `core/meta.js`，其余代码禁止硬编码仓库名或扩展名。
 3. **验证与交付**：
-   - 修改后用 `node --check <file>` 校验所有改动到的纯 `.js` 语法，并执行 `pnpm test` 与 `pnpm run build` + `node --check dist/index.js` 确认构建产物无误。
-   - **双测试运行时边界**：纯逻辑回归用例持久化到 `tests/*.test.mjs` 并直接由原生 `node:test` 运行，不经 Vite 编译，因此任何被单测导入的纯逻辑模块不得静态依赖 `.vue` 或 `virtual:uno.css`；Vue UI 与集成回归用例持久化到 `tests/*.spec.mjs`，走 Vitest + jsdom，统一通过 `pnpm test` 全部跑通。
+   - **Git 钩子自动门禁与发布**：仓库已配置 `core.hooksPath=.githooks`。执行 `git commit` 时，`.githooks/pre-commit` 自动对暂存的 `.js`/`.mjs` 跑 `node --check` 并并行执行 `pnpm test`，不通过直接拦截提交，纯文档改动自动跳过；执行 `git push origin main` 时，`.githooks/pre-push` 检测到构建输入变化后自动执行 `scripts/publish-dist.sh`，以最新提交短 SHA 编译并校验 `dist/index.js`，随后 fast-forward 推送到 `dist` 分支。常规交付无需在提交前手动重复跑语法检查、测试与构建，直接提交并推送即可；单独重发产物可执行 `pnpm run publish:dist`。
+   - **双测试运行时边界**：纯逻辑回归用例持久化到 `tests/*.test.mjs` 并直接由原生 `node:test` 运行，不经 Vite 编译，因此任何被单测导入的纯逻辑模块不得静态依赖 `.vue` 或 `virtual:uno.css`；Vue UI 与集成回归用例持久化到 `tests/*.spec.mjs`，走 Vitest + jsdom，统一由 `scripts/test.sh` 并行跑通。
    - **禁止冗余动作**：常规逻辑与样式改动直接基于源码判断并验证，禁止翻查或解析 `dist/` 编译产物，仅在怀疑 Vite / UnoCSS 构建链本身产出异常时按需核对；纯视觉样式微调不强制补写新单测，现有测试与构建通过即可，仅在逻辑修复、状态契约变更或结构性缺陷根治时沉淀回归用例与门禁。
-   - **自动提交与推送**：完成一个明确的功能需求或修复并准备交付用户验收时，在语法校验、`pnpm test` 与 `pnpm run build` 全部通过后，可直接执行 `git commit` 并 `git push` 到 `main` 分支触发 Actions 更新 `dist` 分支；纯文档类修改例外，不自动推送。
+   - **自动提交与推送**：完成明确的功能需求或修复并准备交付用户验收时，直接 `git add`、`git commit` 并 `git push origin main`，由钩子自动完成检验、编译与双分支发布；纯文档类修改例外，仅本地提交，不自动推送。
 
 ---
 
@@ -24,7 +24,8 @@
 ├── package.json         # pnpm 依赖与开发/测试/构建脚本
 ├── vite.config.mjs      # Vite + Vue 3 + UnoCSS 单文件打包与 Vitest 配置
 ├── uno.config.mjs       # UnoCSS 主题变量与快捷类配置，presetWind3 兼容 Shadow DOM
-├── .github/workflows/   # 推送 main 后自动测试、构建并 fast-forward 发布至 dist 分支
+├── .githooks/           # Git 钩子：pre-commit 自动验语法与并行测试，pre-push 自动编译发 dist
+├── scripts/             # 本地测试与 dist 分支 fast-forward 发布脚本
 ├── docs/                # 架构与重构记录，含 docs/refactor-plan.md
 ├── index.js             # 极薄入口：初始化 shared、注册模块、挂载设置面板
 ├── styles/panel.css     # 总设置面板极薄 Light DOM 外壳微调，内部运行于 Shadow DOM
