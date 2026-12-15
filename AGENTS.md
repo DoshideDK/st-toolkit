@@ -7,8 +7,14 @@
    - 用户在 SillyTavern「扩展 -> 安装扩展」中填写本仓库 Git URL 与 `dist` 分支即可零构建直装与一键 `git pull` 更新，因此 `dist` 分支必须保持 fast-forward 历史。
    - **分层技术栈**：全仓保持**纯 JS**，不引入 TypeScript。平台级设置与宿主入口统一走声明式契约 `settingsSchema`、`entries` 与 `shortcuts`；独立工作台、总设置面板与浮层采用 **Vue 3 + Reka UI + VueUse + TanStack Virtual + @lucide/vue + UnoCSS + Shadow DOM**，统一经 `shared/vue-host.js` 挂载隔离，不引入带全局皮肤的重型 UI 组件库；深度寄生酒馆原生节点与纯状态机保持轻量原生 ESM。
    - **单文件打包约定**：`vite.config.mjs` 启用了 `codeSplitting: false` 输出单文件 `dist/index.js`，仓库内部模块一律使用静态 `import`，不为本地组件手写无拆包收益的动态 `import()`；运行期动态 `import(/* @vite-ignore */ url)` 仅用于 `core/st-bridge.js` 加载 SillyTavern 宿主脚本。
-2. **命名去耦合**：
+2. **命名去耦合与术语口径**：
    - 扩展标识、展示名、设置存储键与 CSS 前缀**仅**定义在 `manifest.json` 和 `core/meta.js`，其余代码禁止硬编码仓库名或扩展名。
+   - **全仓统一概念界定**（不迁就 ST 原生将 Branch / Checkpoint 混为独立文件的命名）：
+     - **聊天文件**：单个 `.jsonl` 文件，统一指代 ST 原生的普通聊天、Branch 文件与 Checkpoint 文件。
+     - **对话树**：单个聊天文件内部由 Swipe 与内嵌 `BRANCH_TAIL_KEY` 组成的整棵分叉树。
+     - **分支 / 时间线**：对话树中从 `#0` 到某条末端、每层选定唯一一个 Swipe 构成的完整有序对话序列。
+     - **楼层**：同一上游分支路径下的同位 Swipe 集合，对应 `floorKey` 与左右方向键可切换的范围，不跨越父分支。
+     - **Swipe**：楼层内的单个具体消息节点，也是树和检索的最小原子单位。
 3. **验证与交付**：
    - **Git 钩子自动门禁与发布**：仓库已配置 `core.hooksPath=.githooks`。执行 `git commit` 时，`.githooks/pre-commit` 自动对暂存的 `.js`/`.mjs` 跑 `node --check` 并并行执行 `pnpm test`，不通过直接拦截提交，纯文档改动自动跳过；执行 `git push origin main` 时，`.githooks/pre-push` 检测到构建输入变化后自动执行 `scripts/publish-dist.sh`，以最新提交短 SHA 编译并校验 `dist/index.js`，随后 fast-forward 推送到 `dist` 分支。单独重发产物可执行 `pnpm run publish:dist`。
    - **双测试运行时边界**：纯逻辑回归用例持久化到 `tests/*.test.mjs` 并直接由原生 `node:test` 运行，不经 Vite 编译，因此任何被单测导入的纯逻辑模块不得静态依赖 `.vue` 或 `virtual:uno.css`；Vue UI 与集成回归用例持久化到 `tests/*.spec.mjs`，走 Vitest + jsdom，统一由 `scripts/test.sh` 并行跑通。

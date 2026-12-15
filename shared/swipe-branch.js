@@ -551,7 +551,39 @@ function isSwipeableMsgObject(msg) {
 }
 
 /**
- * 提取某条消息在指定 swipeIndex 下的正文、思考过程与时间戳。
+ * 将 SillyTavern 消息时间戳（ISO 字符串、毫秒/秒数或旧版英文日期）解析为毫秒数。
+ */
+export function parseMessageTimestamp(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 1e12 ? raw : raw * 1000;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? (num > 1e12 ? num : num * 1000) : null;
+  }
+  const direct = Date.parse(trimmed);
+  if (Number.isFinite(direct)) return direct;
+
+  // 兼容旧版 ST 人类可读日期如 "March 15, 2024 10:30pm"
+  const spacedAmPm = trimmed.replace(/(\d)(am|pm)\b/i, '$1 $2');
+  const parsedAmPm = Date.parse(spacedAmPm);
+  if (Number.isFinite(parsedAmPm)) return parsedAmPm;
+
+  // 兼容旧版 ST 文件时间格式 "YYYY-MM-DD @HHh MMm SSs"
+  const legacyMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})\s*@(\d{1,2})h\s*(\d{1,2})m\s*(\d{1,2})s/i);
+  if (legacyMatch) {
+    const [, y, mo, d, h, mi, s] = legacyMatch;
+    const ms = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)).getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+/**
+ * 提取某条消息在指定 swipeIndex 下的正文、思考过程、时间戳与模型信息。
  */
 function readSwipeContent(msg, swipeIndex, isActiveInFloor) {
   const hasSwipes = Array.isArray(msg?.swipes) && msg.swipes.length > 0;
@@ -566,7 +598,18 @@ function readSwipeContent(msg, swipeIndex, isActiveInFloor) {
     info?.send_date ||
     (isActiveInFloor ? msg?.send_date : '') ||
     '';
-  return { text, reasoning, sendDate, info };
+  const genFinished =
+    info?.gen_finished ||
+    (isActiveInFloor ? msg?.gen_finished : '') ||
+    '';
+  const model =
+    (typeof info?.extra?.model === 'string' && info.extra.model.trim()) ||
+    (isActiveInFloor && typeof msg?.extra?.model === 'string' ? msg.extra.model.trim() : '');
+  const api =
+    (typeof info?.extra?.api === 'string' && info.extra.api.trim()) ||
+    (isActiveInFloor && typeof msg?.extra?.api === 'string' ? msg.extra.api.trim() : '');
+  const timestamp = parseMessageTimestamp(sendDate) ?? parseMessageTimestamp(genFinished);
+  return { text, reasoning, sendDate, timestamp, model, api, info };
 }
 
 /**
@@ -624,7 +667,7 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
     return `${keyPrefix}${prefix}#${mesId}`;
   }
 
-  function walkSegment(messages, baseMesId, ancestorSteps, ancestorTrail, isLiveBranch) {
+  function walkSegment(messages, baseMesId, ancestorSteps, ancestorTrail, isLiveBranch, initialParentId = null) {
     const items = [];
     if (!Array.isArray(messages) || messages.length === 0) {
       return { items, entryCount: 0, branchCount: 0 };
@@ -632,6 +675,7 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
 
     let entryCount = 0;
     let branchCount = 0;
+    let prevEntryId = initialParentId;
 
     for (let idx = 0; idx < messages.length; idx++) {
       const msg = messages[idx];
@@ -663,16 +707,18 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
       const floorKey = makeFloorKey(ancestorSteps, mesId);
 
       if (!isBranchPoint) {
-        const { text, reasoning, sendDate } = readSwipeContent(msg, activeSwipeId, true);
+        const { text, reasoning, sendDate, timestamp, model, api } = readSwipeContent(msg, activeSwipeId, true);
         const id = makeNodeId(ancestorSteps, mesId, activeSwipeId);
         const entry = {
           id,
+          parentId: prevEntryId,
           floorKey,
           chatFile,
           isCurrentChat,
           mesId,
           swipeIndex: activeSwipeId,
           swipeCount: 1,
+          isBranchPoint: false,
           name: msg.name || (isUser ? 'User' : 'Assistant'),
           isUser,
           isSystem,
@@ -686,6 +732,9 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
           text,
           reasoning,
           sendDate,
+          timestamp,
+          model,
+          api,
           ancestorSteps,
           steps: swipeable ? [...ancestorSteps, { mesId, swipeIndex: activeSwipeId }] : ancestorSteps,
           trail: ancestorTrail,
@@ -700,6 +749,7 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
 
         items.push({ kind: 'linear', entry });
         entryCount += 1;
+        prevEntryId = id;
         continue;
       }
 
@@ -716,7 +766,7 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
         const isOnCurrentMainline = isLiveBranch && isActiveInFloor;
         const isSameFloorAltSwipe = isLiveBranch && !isActiveInFloor;
         const isHiddenBranch = !isLiveBranch;
-        const { text, reasoning, sendDate, info } = readSwipeContent(msg, s, isActiveInFloor);
+        const { text, reasoning, sendDate, timestamp, model, api, info } = readSwipeContent(msg, s, isActiveInFloor);
         const id = makeNodeId(ancestorSteps, mesId, s);
         const nextSteps = [...ancestorSteps, { mesId, swipeIndex: s }];
         const selfTrailItem = {
@@ -732,12 +782,14 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
 
         const entry = {
           id,
+          parentId: prevEntryId,
           floorKey,
           chatFile,
           isCurrentChat,
           mesId,
           swipeIndex: s,
           swipeCount,
+          isBranchPoint: true,
           name: msg.name || (isUser ? 'User' : 'Assistant'),
           isUser,
           isSystem,
@@ -751,6 +803,9 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
           text,
           reasoning,
           sendDate,
+          timestamp,
+          model,
+          api,
           ancestorSteps,
           steps: swipeable ? nextSteps : ancestorSteps,
           trail: ancestorTrail,
@@ -770,12 +825,12 @@ export function buildChatBranchTree(chatArray, { chatFile = '', isCurrentChat = 
         let childResult = { items: [], entryCount: 0, branchCount: 0 };
         if (isActiveInFloor) {
           if (remainingAfter.length > 0) {
-            childResult = walkSegment(remainingAfter, mesId + 1, nextSteps, nextTrail, isLiveBranch);
+            childResult = walkSegment(remainingAfter, mesId + 1, nextSteps, nextTrail, isLiveBranch, id);
           }
         } else {
           const tail = info?.[BRANCH_TAIL_KEY];
           if (Array.isArray(tail) && tail.length > 0) {
-            childResult = walkSegment(tail, mesId + 1, nextSteps, nextTrail, false);
+            childResult = walkSegment(tail, mesId + 1, nextSteps, nextTrail, false, id);
           }
         }
 

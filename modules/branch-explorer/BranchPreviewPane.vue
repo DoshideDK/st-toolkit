@@ -107,6 +107,13 @@ watch(
           <span v-if="previewData.entry.isSystem" class="be-pill bg-white/[0.08] text-fg-muted" title="该楼层已被 /hide 隐藏">
             <EyeOff class="h-3 w-3 mr-1" />已隐藏
           </span>
+          <span
+            v-if="previewData.entry.model"
+            class="be-pill bg-white/[0.08] text-fg-muted max-w-[180px] truncate"
+            :title="previewData.entry.model"
+          >
+            {{ previewData.entry.model }}
+          </span>
           <span class="ml-auto font-mono text-[11.5px] opacity-65">
             {{ previewData.entry.text.length }} 字{{ previewData.entry.sendDate ? ` · ${previewData.entry.sendDate}` : '' }}
           </span>
@@ -150,6 +157,36 @@ watch(
       </div>
 
       <div ref="previewBodyRef" class="flex-1 overflow-y-auto px-[18px] py-3.5 pb-5 flex flex-col gap-3">
+        <div
+          v-if="previewData.contextMatches && previewData.contextMatches.length > 0"
+          class="rounded-lg border border-[rgba(56,189,248,0.34)] bg-[rgba(56,189,248,0.06)] p-2.5 flex flex-col gap-1.5"
+        >
+          <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#7dd3fc]">
+            <span>同时间线关联上文 · 跨 {{ previewData.span }} 层</span>
+            <span class="font-normal opacity-75">点击跳看对应 Swipe</span>
+          </div>
+          <button
+            v-for="cm in previewData.contextMatches"
+            :key="cm.entry.id"
+            type="button"
+            class="flex flex-col gap-0.5 rounded-md border border-border-soft bg-black/20 px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.08] cursor-pointer"
+            @click="emit('select-entry', cm.entry.id)"
+          >
+            <div class="flex items-center gap-1.5 text-[11px]">
+              <span class="font-mono font-semibold text-[#7dd3fc]">#{{ cm.entry.mesId }}</span>
+              <span class="font-semibold text-fg truncate">{{ cm.entry.name }}</span>
+              <span v-if="cm.entry.swipeCount > 1" class="font-mono text-[10px] opacity-70">
+                Swipe {{ cm.entry.swipeIndex + 1 }}/{{ cm.entry.swipeCount }}
+              </span>
+              <span class="ml-auto font-mono text-[10px] opacity-60">上 {{ cm.floorDelta }} 层</span>
+            </div>
+            <div class="line-clamp-2 break-words text-xs leading-[1.45] opacity-85">
+              <em v-if="cm.snippetFromReasoning" class="not-italic font-medium text-fg-muted mr-1">[思考]</em>
+              <span v-html="cm.snippetHtml" />
+            </div>
+          </button>
+        </div>
+
         <details
           v-if="previewData.entry.reasoning"
           :open="previewData.reasoningHit"

@@ -3,11 +3,20 @@ import assert from 'node:assert/strict';
 
 import {
   buildChatBranchTree,
+  parseMessageTimestamp,
   BRANCH_TAIL_KEY,
   PREFIX_HIDDEN_KEY,
   PREFIX_GHOSTS_KEY,
 } from '../shared/swipe-branch.js';
-import { searchEntries } from '../modules/branch-explorer/search.js';
+import { compileQuery, searchEntries } from '../modules/branch-explorer/search.js';
+import {
+  QUICK_FILTER_PRESETS,
+  applyCompletion,
+  buildCompletionCandidates,
+  detectActiveCompletion,
+  isPresetActiveInQuery,
+  toggleQueryToken,
+} from '../modules/branch-explorer/query-syntax.js';
 import { mergeChatTrees } from '../modules/branch-explorer/chat-loader.js';
 import {
   analyzeMutationImpact,
@@ -251,4 +260,300 @@ test('parseDetachedTargetInput：本目录、角色目录 xxx/新名、xxx/ 自�
   for (const invalid of ['', '   ', 'a/b/c', '/新聊天', './新聊天', '../新聊天', 'Alice:1/新聊天', '.jsonl']) {
     assert.throws(() => parseDetachedTargetInput(invalid, { fallbackChatName: '默认名', characters: chars }));
   }
+});
+
+test('buildChatBranchTree：补齐 parentId、model、timestamp 与 isBranchPoint', () => {
+  const nowIso = '2026-12-10T10:00:00.000Z';
+  const oldStr = 'March 15, 2024 10:30pm';
+  const chat = [
+    {
+      name: 'Alice',
+      is_user: false,
+      mes: '开场白',
+      send_date: oldStr,
+      extra: { model: 'claude-3.5-sonnet' },
+      swipes: ['开场白'],
+      swipe_id: 0,
+      swipe_info: [{ send_date: oldStr, extra: { model: 'claude-3.5-sonnet' } }],
+    },
+    {
+      name: 'User',
+      is_user: true,
+      mes: '提问 aaa',
+      send_date: nowIso,
+      swipes: ['提问 aaa'],
+      swipe_id: 0,
+      swipe_info: [{ send_date: nowIso }],
+    },
+    {
+      name: 'Alice',
+      is_user: false,
+      mes: '回答 bbb',
+      swipe_id: 0,
+      swipes: ['回答 bbb', '备选回答 ccc'],
+      swipe_info: [
+        { send_date: nowIso, extra: { model: 'gemini-2.5-pro' } },
+        {
+          send_date: nowIso,
+          extra: { model: 'deepseek-r1' },
+          [BRANCH_TAIL_KEY]: [
+            { name: 'User', is_user: true, mes: '追问 ddd', swipes: ['追问 ddd'], swipe_id: 0, swipe_info: [{}] },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const tree = buildChatBranchTree(chat, { chatFile: 'demo' });
+  const e0 = tree.entryById.get('0:0');
+  const e1 = tree.entryById.get('1:0');
+  const e2s0 = tree.entryById.get('2:0');
+  const e2s1 = tree.entryById.get('2:1');
+  const e3Hidden = tree.entryById.get('2:1/3:0');
+
+  assert.equal(e0.parentId, null);
+  assert.equal(e1.parentId, '0:0');
+  assert.equal(e2s0.parentId, '1:0');
+  assert.equal(e2s1.parentId, '1:0');
+  assert.equal(e3Hidden.parentId, '2:1');
+
+  assert.equal(e0.model, 'claude-3.5-sonnet');
+  assert.equal(e2s0.model, 'gemini-2.5-pro');
+  assert.equal(e2s1.model, 'deepseek-r1');
+  assert.equal(e1.isBranchPoint, false);
+  assert.equal(e2s0.isBranchPoint, true);
+  assert.equal(e2s1.isBranchPoint, true);
+  assert.equal(e1.timestamp, Date.parse(nowIso));
+  assert.equal(typeof e0.timestamp, 'number');
+  assert.equal(parseMessageTimestamp('2024-03-15 @10h 30m 00s') > 0, true);
+});
+
+test('searchEntries 时间线检索：支持跨层倒序拼词、防结果爆炸、严禁跨同层平行 Swipe 或跨聊天文件', () => {
+  const tree1 = buildChatBranchTree(makeNestedChat(), { chatFile: 'chat-a', idPrefix: 'chat-a' });
+  const tree2 = buildChatBranchTree(
+    [{ name: 'Bob', is_user: false, mes: '龙与远方', swipes: ['龙与远方'], swipe_id: 0, swipe_info: [{}] }],
+    { chatFile: 'chat-b', isCurrentChat: false, idPrefix: 'chat-b' },
+  );
+  const merged = mergeChatTrees([tree1, tree2]);
+
+  // 1. #2(Swipe 1) 有「密室线索」，#4(Swipe 1) 有「龙出现了」；反序搜「龙 密室线索」应命中 #4(Swipe 1) 并附带 #2(Swipe 1) 上文
+  const cross = searchEntries(merged.flatEntries, '龙 密室线索');
+  assert.deepEqual(
+    cross.matches.map(m => m.entry.id),
+    ['chat-a::2:1/4:1'],
+  );
+  assert.equal(cross.matches[0].isCrossFloor, true);
+  assert.equal(cross.matches[0].span, 2);
+  assert.deepEqual(
+    cross.matches[0].contextMatches.map(c => c.entry.id),
+    ['chat-a::2:1'],
+  );
+  assert.equal(cross.contextHitById.has('chat-a::2:1'), true);
+
+  // 2. 防爆炸：#1 有「你好」，#2(Swipe 0) 有「主线回复 A」，#3「继续主线」不含任一词，绝不能被连带命中
+  const antiExplosion = searchEntries(tree1.flatEntries, '主线回复 你好');
+  assert.deepEqual(
+    antiExplosion.matches.map(m => m.entry.id),
+    ['chat-a::2:0'],
+  );
+
+  // 3. 严格隔离同楼层平行 Swipe：#2(Swipe 0)「主线回复 A」与 #2(Swipe 1)「分支回复 B」互不拼词
+  const siblingIsolated = searchEntries(tree1.flatEntries, '主线回复 分支回复');
+  assert.equal(siblingIsolated.matches.length, 0);
+
+  // 4. 严格隔离平行子分支：#4(Swipe 0)「宝箱」与 #4(Swipe 1)「龙出现了」互不拼词
+  const parallelLeafIsolated = searchEntries(tree1.flatEntries, '宝箱 龙出现了');
+  assert.equal(parallelLeafIsolated.matches.length, 0);
+
+  // 5. 严格隔离不同聊天文件：chat-a 的「你好」不能和 chat-b 的「远方」拼词
+  const crossChatIsolated = searchEntries(merged.flatEntries, '你好 远方');
+  assert.equal(crossChatIsolated.matches.length, 0);
+
+  // 6. in:swipe 收窄回单条 Swipe 内全词匹配
+  const swipeOnly = searchEntries(merged.flatEntries, 'in:swipe 龙 密室线索');
+  assert.equal(swipeOnly.matches.length, 0);
+});
+
+test('searchEntries 分层排序：同 Swipe 精准命中置顶，跨层命中按楼层跨度升序', () => {
+  const chat = [
+    { name: 'User', is_user: true, mes: '魔法 起点', swipes: ['魔法 起点'], swipe_id: 0, swipe_info: [{}] },
+    { name: 'Alice', is_user: false, mes: '普通对白', swipes: ['普通对白'], swipe_id: 0, swipe_info: [{}] },
+    { name: 'Alice', is_user: false, mes: '这里有 龙', swipes: ['这里有 龙'], swipe_id: 0, swipe_info: [{}] },
+    { name: 'User', is_user: true, mes: '再次提起 魔法', swipes: ['再次提起 魔法'], swipe_id: 0, swipe_info: [{}] },
+    { name: 'Alice', is_user: false, mes: '紧邻出现 龙', swipes: ['紧邻出现 龙'], swipe_id: 0, swipe_info: [{}] },
+    { name: 'Alice', is_user: false, mes: '同条包含 魔法 与 龙', swipes: ['同条包含 魔法 与 龙'], swipe_id: 0, swipe_info: [{}] },
+  ];
+  const tree = buildChatBranchTree(chat);
+  const res = searchEntries(tree.flatEntries, '魔法 龙');
+
+  // #5 同条精准命中 (span=0) 置顶 -> #3 (span=1, 上文 #2 龙) -> #4 (span=1, 上文 #3 魔法) -> #2 (span=2, 上文 #0 魔法)
+  assert.deepEqual(
+    res.matches.map(m => [m.entry.mesId, m.isCrossFloor, m.span]),
+    [
+      [5, false, 0],
+      [3, true, 1],
+      [4, true, 1],
+      [2, true, 2],
+    ],
+  );
+  assert.equal(res.exactCount, 1);
+  assert.equal(res.crossFloorCount, 3);
+});
+
+test('searchEntries 谷歌语法：OR、括号分组、引号短语、排除词、操作符与纯筛选查询', () => {
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  const recentIso = '2026-12-13T12:00:00.000Z';
+  const oldIso = '2026-10-01T12:00:00.000Z';
+
+  const chat = [
+    {
+      name: 'User',
+      is_user: true,
+      mes: '主角 拿起了 武器 12:30 出发',
+      send_date: oldIso,
+      swipes: ['主角 拿起了 武器 12:30 出发'],
+      swipe_id: 0,
+      swipe_info: [{ send_date: oldIso }],
+    },
+    {
+      name: 'Alice',
+      is_user: false,
+      mes: '她挥出 剑 光，没有 剧透',
+      send_date: recentIso,
+      is_system: false,
+      extra: { model: 'claude-sonnet-4', reasoning: '内心盘算着秘密钥匙' },
+      swipes: ['她挥出 剑 光，没有 剧透', '备选 魔法 释放'],
+      swipe_id: 0,
+      swipe_info: [
+        { send_date: recentIso, extra: { model: 'claude-sonnet-4', reasoning: '内心盘算着秘密钥匙' } },
+        { send_date: oldIso, extra: { model: 'gemini-2.5-pro' } },
+      ],
+    },
+    {
+      name: 'Bob',
+      is_user: false,
+      is_system: true,
+      mes: 'hello world 隐藏台词',
+      send_date: recentIso,
+      extra: { model: 'gemini-2.5-pro' },
+      swipes: ['hello world 隐藏台词'],
+      swipe_id: 0,
+      swipe_info: [{ send_date: recentIso, extra: { model: 'gemini-2.5-pro' } }],
+    },
+  ];
+  const tree = buildChatBranchTree(chat, { chatFile: 'story-alpha' });
+
+  // 谷歌 OR 优先级：主角 剑 OR 魔法 === 主角 AND (剑 OR 魔法)
+  const orRes = searchEntries(tree.flatEntries, '主角 剑 OR 魔法', { now });
+  assert.deepEqual(
+    orRes.matches.map(m => m.entry.id).sort(),
+    ['1:0', '1:1'],
+  );
+
+  // 括号分组 + |
+  const groupRes = searchEntries(tree.flatEntries, '(from:Bob "hello world") | model:claude', { now });
+  assert.deepEqual(
+    groupRes.matches.map(m => m.entry.id),
+    ['1:0', '1:0/2:0'],
+  );
+
+  // from:assistant 锚定在助手楼层，仍允许用户上文提供「武器」
+  const roleCross = searchEntries(tree.flatEntries, 'from:assistant 剑 武器', { now });
+  assert.deepEqual(
+    roleCross.matches.map(m => m.entry.id),
+    ['1:0'],
+  );
+
+  // 排除词 -剧透
+  const negated = searchEntries(tree.flatEntries, '主角 剑 OR 魔法 -剧透', { now });
+  assert.deepEqual(
+    negated.matches.map(m => m.entry.id),
+    ['1:1'],
+  );
+
+  // 未知冒号字面量 12:30 保留为普通词，未完操作符 model: 不报错不清空结果
+  const literalColon = searchEntries(tree.flatEntries, '12:30 model:', { now });
+  assert.deepEqual(
+    literalColon.matches.map(m => m.entry.id),
+    ['0:0'],
+  );
+
+  // reasoning: 跨层组合 + in:reasoning 独立筛选
+  const reasoningCross = searchEntries(tree.flatEntries, 'reasoning:秘密钥匙 隐藏台词', { now });
+  assert.deepEqual(
+    reasoningCross.matches.map(m => m.entry.id),
+    ['1:0/2:0'],
+  );
+  assert.equal(reasoningCross.matches[0].contextMatches[0].snippetFromReasoning, true);
+
+  const onlyReasoning = searchEntries(tree.flatEntries, 'in:reasoning', { now });
+  assert.deepEqual(
+    onlyReasoning.matches.map(m => m.entry.id),
+    ['1:0'],
+  );
+
+  // 纯元数据筛选：时间、楼层、隐藏、分叉点、模型、聊天文件
+  assert.deepEqual(
+    searchEntries(tree.flatEntries, 'newer_than:7d', { now }).matches.map(m => m.entry.id),
+    ['1:0', '1:0/2:0'],
+  );
+  assert.deepEqual(
+    searchEntries(tree.flatEntries, 'older_than:30d from:user', { now }).matches.map(m => m.entry.id),
+    ['0:0'],
+  );
+  assert.deepEqual(
+    searchEntries(tree.flatEntries, 'is:hidden', { now }).matches.map(m => m.entry.id),
+    ['1:0/2:0'],
+  );
+  assert.deepEqual(
+    searchEntries(tree.flatEntries, 'is:alt model:gemini', { now }).matches.map(m => m.entry.id),
+    ['1:1'],
+  );
+  assert.deepEqual(
+    searchEntries(tree.flatEntries, 'floor:1-2 is:branch chat:alpha', { now }).matches.map(m => m.entry.id),
+    ['1:0', '1:1'],
+  );
+  assert.equal(compileQuery('in:all-chats 武器').directives.allChats, true);
+});
+
+test('query-syntax：谷歌风格快捷标签自动键入、互斥替换与候选值补全', () => {
+  const fromUserPreset = QUICK_FILTER_PRESETS.find(p => p.id === 'from-user');
+  const fromAiPreset = QUICK_FILTER_PRESETS.find(p => p.id === 'from-assistant');
+  const modelPreset = QUICK_FILTER_PRESETS.find(p => p.id === 'model-prefix');
+
+  // 1. 点击插入
+  const step1 = toggleQueryToken('魔法', fromUserPreset);
+  assert.equal(step1.query, '魔法 from:user ');
+  assert.equal(isPresetActiveInQuery(step1.query, fromUserPreset), true);
+
+  // 2. 互斥替换 from:user -> from:assistant
+  const step2 = toggleQueryToken(step1.query, fromAiPreset);
+  assert.equal(step2.query, '魔法 from:assistant ');
+  assert.equal(isPresetActiveInQuery(step2.query, fromUserPreset), false);
+  assert.equal(isPresetActiveInQuery(step2.query, fromAiPreset), true);
+
+  // 3. 再点已激活标签移除
+  const step3 = toggleQueryToken(step2.query, fromAiPreset);
+  assert.equal(step3.query.trim(), '魔法');
+
+  // 4. 点击前缀标签 model: 触发候选补全并支持含空格值自动加引号
+  const step4 = toggleQueryToken('魔法', modelPreset);
+  assert.equal(step4.query, '魔法 model:');
+  assert.equal(step4.openCompletion, true);
+
+  const comp = detectActiveCompletion(step4.query, step4.cursor);
+  assert.equal(comp?.key, 'model');
+  const fakeTree = {
+    flatEntries: [
+      { model: 'claude-sonnet-4', name: 'Alice', chatFile: 'demo' },
+      { model: 'claude-sonnet-4', name: 'Alice', chatFile: 'demo' },
+      { model: 'My Local Model', name: 'User', chatFile: 'demo' },
+    ],
+  };
+  const cands = buildCompletionCandidates(comp, fakeTree);
+  assert.equal(cands[0].value, 'claude-sonnet-4');
+  assert.equal(cands[1].value, 'My Local Model');
+
+  const applied = applyCompletion(step4.query, comp, 'My Local Model');
+  assert.equal(applied.query, '魔法 model:"My Local Model" ');
 });

@@ -15,6 +15,7 @@ import {
   Network,
   RotateCw,
   Search,
+  SlidersHorizontal,
   X,
 } from '@lucide/vue';
 import { bus } from '../../core/bus.js';
@@ -29,6 +30,15 @@ import {
   executeDetachAsNewChat,
   suggestDetachedChatName,
 } from './mutations.js';
+import {
+  QUICK_FILTER_PRESETS,
+  SYNTAX_MENU_GROUPS,
+  applyCompletion,
+  buildCompletionCandidates,
+  detectActiveCompletion,
+  isPresetActiveInQuery,
+  toggleQueryToken,
+} from './query-syntax.js';
 import { highlightFullText, passesFilters, searchEntries } from './search.js';
 import BranchEntryCard from './BranchEntryCard.vue';
 import BranchMutationDialog from './BranchMutationDialog.vue';
@@ -58,7 +68,10 @@ const state = reactive({
   viewMode: 'list',
   query: '',
   debouncedQuery: '',
-  role: 'all',
+  cursorPos: 0,
+  syntaxMenuOpen: false,
+  completionDismissed: false,
+  completionHighlightIdx: 0,
   scope: 'all',
   caseSensitive: false,
   useRegex: false,
@@ -78,23 +91,15 @@ const state = reactive({
   confirmModal: null,
 });
 
-const SCOPE_OPTIONS = [
-  { id: 'all', label: '全树', title: '' },
-  { id: 'mainline', label: '当前主线', title: '' },
-  { id: 'non-mainline', label: '仅非主线', title: '' },
-  { id: 'all-chats', label: '全聊天记录', title: '检索当前角色/群组的所有历史聊天及其 Swipe 与隐藏分支' },
-];
-
-const ROLE_OPTIONS = [
-  { id: 'all', label: '全部' },
-  { id: 'assistant', label: 'AI' },
-  { id: 'user', label: '用户' },
+const SOURCE_OPTIONS = [
+  { id: 'all', label: '当前聊天', title: '检索当前聊天文件的整棵对话树' },
+  { id: 'all-chats', label: '全部聊天文件', title: '检索当前角色或群组的全部聊天文件及其对话树' },
 ];
 
 const OPT_OPTIONS = [
   { key: 'caseSensitive', label: 'Aa', title: '区分大小写' },
   { key: 'useRegex', label: '.*', title: '使用正则表达式' },
-  { key: 'includeReasoning', label: '含思考', title: '同时搜索思考过程' },
+  { key: 'includeReasoning', label: '含思考', title: '默认同时搜索思考过程' },
   { key: 'onlyBranchPoints', label: '仅分叉点', title: '树视图中折叠所有无分叉普通楼层' },
 ];
 
@@ -113,7 +118,7 @@ watch(
 const searchResult = computed(() => {
   if (!treeData.value) return null;
   return searchEntries(treeData.value.flatEntries, state.debouncedQuery, {
-    role: state.role,
+    role: 'all',
     scope: state.scope,
     caseSensitive: state.caseSensitive,
     useRegex: state.useRegex,
@@ -122,11 +127,122 @@ const searchResult = computed(() => {
   });
 });
 
+watch(
+  () => searchResult.value?.compiled?.directives?.allChats,
+  wantAll => {
+    if (wantAll && state.scope !== 'all-chats') {
+      setScope('all-chats');
+    }
+  },
+);
+
 watch(searchResult, res => {
   if (res?.compiled?.active && res.matches.length > 0 && !res.matchById.has(state.selectedId)) {
     state.selectedId = res.matches[0].entry.id;
   }
 });
+
+const activeCompletion = computed(() => {
+  if (state.useRegex || state.completionDismissed) return null;
+  return detectActiveCompletion(state.query, state.cursorPos);
+});
+
+const completionCandidates = computed(() => buildCompletionCandidates(activeCompletion.value, treeData.value));
+
+const showCompletionPopover = computed(() => Boolean(activeCompletion.value && completionCandidates.value.length > 0));
+const showSyntaxPopover = computed(() => state.syntaxMenuOpen && !state.useRegex && !showCompletionPopover.value);
+
+watch(completionCandidates, () => {
+  state.completionHighlightIdx = 0;
+});
+
+function syncCursorPos() {
+  const el = searchInputRef.value;
+  if (!el) return;
+  state.cursorPos = typeof el.selectionStart === 'number' ? el.selectionStart : state.query.length;
+}
+
+function onSearchInput() {
+  state.completionDismissed = false;
+  syncCursorPos();
+  if (detectActiveCompletion(state.query, state.cursorPos)) {
+    state.syntaxMenuOpen = false;
+  }
+}
+
+function onSearchBlur() {
+  state.syntaxMenuOpen = false;
+  state.completionDismissed = true;
+}
+
+async function applyQueryEdit(nextQuery, nextCursor, { openCompletion = false, keepSyntaxOpen = false } = {}) {
+  state.query = nextQuery;
+  state.debouncedQuery = nextQuery;
+  state.cursorPos = nextCursor;
+  state.syntaxMenuOpen = keepSyntaxOpen;
+  state.completionDismissed = !openCompletion && !detectActiveCompletion(nextQuery, nextCursor);
+  await nextTick();
+  const el = searchInputRef.value;
+  if (el) {
+    el.focus();
+    el.setSelectionRange?.(nextCursor, nextCursor);
+  }
+}
+
+function onPresetClick(preset) {
+  if (state.useRegex) state.useRegex = false;
+  const next = toggleQueryToken(state.query, preset);
+  applyQueryEdit(next.query, next.cursor, { openCompletion: next.openCompletion });
+}
+
+function onSelectCandidate(cand) {
+  if (!activeCompletion.value || !cand) return;
+  const next = applyCompletion(state.query, activeCompletion.value, cand.value);
+  applyQueryEdit(next.query, next.cursor, { openCompletion: false });
+}
+
+function toggleSyntaxMenu() {
+  if (state.useRegex) state.useRegex = false;
+  state.completionDismissed = true;
+  state.syntaxMenuOpen = !state.syntaxMenuOpen;
+  if (state.syntaxMenuOpen) {
+    nextTick(() => searchInputRef.value?.focus());
+  }
+}
+
+function onSearchKeydown(e) {
+  if (showCompletionPopover.value) {
+    const list = completionCandidates.value;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      state.completionHighlightIdx = (state.completionHighlightIdx + 1) % list.length;
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      state.completionHighlightIdx = (state.completionHighlightIdx - 1 + list.length) % list.length;
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      onSelectCandidate(list[state.completionHighlightIdx] || list[0]);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      state.completionDismissed = true;
+      return;
+    }
+  } else if (showSyntaxPopover.value && e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    state.syntaxMenuOpen = false;
+  }
+}
 
 const statsText = computed(() => {
   const td = treeData.value;
@@ -136,13 +252,13 @@ const statsText = computed(() => {
   if (td.isMultiChat) {
     const progressPart = state.allChatsLoading ? ` · 加载中 ${state.allChatsLoaded}/${state.allChatsTotal}` : '';
     return (
-      `共 ${stats.chatCount} 个聊天 · 总条目 ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
+      `共 ${stats.chatCount} 个聊天文件 · 总 Swipe ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
       (altTotal > 0 ? ` · 非主线 ${altTotal}` : '') +
       progressPart
     );
   }
   return (
-    `主线 ${stats.mainlineFloors} 层 · 总条目 ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
+    `主线 ${stats.mainlineFloors} 层 · 总 Swipe ${stats.totalEntries} · 分叉点 ${stats.branchPoints}` +
     (altTotal > 0 ? ` · 非主线 ${altTotal}` : '')
   );
 });
@@ -153,10 +269,17 @@ const hitSummary = computed(() => {
   if (state.allChatsError) return { text: state.allChatsError, isError: true };
   if (res?.compiled?.active) {
     const suffix = state.allChatsLoading ? ` · 扫描中 ${state.allChatsLoaded}/${state.allChatsTotal}…` : '';
-    return { text: `命中 ${res.matches.length} 条消息，共 ${res.totalOccurrences} 处${suffix}`, isError: false };
+    if (res.totalOccurrences > 0) {
+      const crossPart = res.crossFloorCount > 0 ? ` · 跨层 ${res.crossFloorCount}` : '';
+      return {
+        text: `命中 ${res.matches.length} 条 Swipe，共 ${res.totalOccurrences} 处${crossPart}${suffix}`,
+        isError: false,
+      };
+    }
+    return { text: `筛选出 ${res.matches.length} 条 Swipe${suffix}`, isError: false };
   }
   if (state.allChatsLoading) {
-    return { text: `正在加载全聊天记录 ${state.allChatsLoaded}/${state.allChatsTotal}…`, isError: false };
+    return { text: `正在加载全部聊天文件 ${state.allChatsLoaded}/${state.allChatsTotal}…`, isError: false };
   }
   return { text: '', isError: false };
 });
@@ -167,7 +290,7 @@ const listViewEntries = computed(() => {
   if (searchResult.value?.compiled?.active) return searchResult.value.matches;
   const list = [];
   for (const entry of td.flatEntries) {
-    if (!passesFilters(entry, { role: state.role, scope: state.scope })) continue;
+    if (!passesFilters(entry, { role: 'all', scope: state.scope })) continue;
     list.push({ entry });
   }
   return list;
@@ -179,7 +302,7 @@ const rowVirtualizer = useVirtualizer(
     return {
       count: listViewEntries.value.length,
       getScrollElement: () => scrollEl,
-      estimateSize: () => 84,
+      estimateSize: () => 88,
       overscan: 8,
     };
   }),
@@ -259,16 +382,16 @@ const previewData = computed(() => {
   const entry = selectedEntry.value;
   if (!entry || !treeData.value) return null;
   const siblings = treeData.value.floorSwipesMap.get(entry.floorKey) || [entry];
-  const highlightRe =
-    searchResult.value?.compiled?.active && !searchResult.value?.error
-      ? searchResult.value.compiled.highlightRegex
-      : null;
+  const res = searchResult.value;
+  const matchInfo = res?.matchById?.get(entry.id) || null;
+  const highlightRe = res?.compiled?.active && !res?.error ? res.compiled.highlightRegex : null;
+  const highlightReasoning = Boolean(res?.effectiveIncludeReasoning);
 
   let totalMatches = 0;
   let reasoningHtml = '';
   let reasoningHit = false;
   if (entry.reasoning) {
-    const rRes = highlightFullText(entry.reasoning, state.includeReasoning ? highlightRe : null, {
+    const rRes = highlightFullText(entry.reasoning, highlightReasoning ? highlightRe : null, {
       markClass: 'stk-mark',
       startIdx: 0,
     });
@@ -299,6 +422,9 @@ const previewData = computed(() => {
     reasoningHit,
     textHtml: textRes.html,
     totalMatches,
+    contextMatches: matchInfo?.contextMatches || [],
+    isCrossFloor: Boolean(matchInfo?.isCrossFloor),
+    span: matchInfo?.span || 0,
     canJump,
     jumpLabel,
     jumpTitle: canJump ? jumpLabel : '需启用「全局 Swipe」模块以切换到其他 Swipe / 隐藏分支',
@@ -358,9 +484,9 @@ function rebuildIndex({ preserveSelection = true, forceRefresh = false } = {}) {
     })
     .catch(err => {
       if (!props.open || state.scope !== 'all-chats') return;
-      console.warn('[分支搜索器] 加载全聊天记录失败:', err);
+      console.warn('[分支搜索器] 加载全部聊天文件失败:', err);
       state.allChatsLoading = false;
-      state.allChatsError = err?.message || '加载全聊天记录失败';
+      state.allChatsError = err?.message || '加载全部聊天文件失败';
     });
 }
 
@@ -374,6 +500,10 @@ function setScope(nextScope) {
 
 function toggleOption(key) {
   state[key] = !state[key];
+  if (key === 'useRegex' && state.useRegex) {
+    state.syntaxMenuOpen = false;
+    state.completionDismissed = true;
+  }
   if (key === 'includeReasoning') {
     props.ctx.settings.includeReasoning = state.includeReasoning;
     props.ctx.saveSettings();
@@ -539,7 +669,7 @@ function buildFallbackImpactForHistoryEntry(entry) {
     canNonRecursive,
     nonRecursiveBlockedReason: !canNonRecursive
       ? entry.isActiveInFloor
-        ? '历史聊天多 Swipe 分支节点默认采用递归删除以确保分支一致性。'
+        ? '历史聊天文件多 Swipe 分支节点默认采用递归删除以确保分支一致性。'
         : '该非激活 Swipe 下挂有独立子分支，删去父 Swipe 后子树无法孤立挂载，仅支持递归删除。'
       : '',
     nonRecursiveDescription:
@@ -549,7 +679,7 @@ function buildFallbackImpactForHistoryEntry(entry) {
           : `仅删除 #${entry.mesId} 本身。`
         : `删除 #${entry.mesId} 的 Swipe ${entry.swipeIndex + 1}/${entry.swipeCount}，无后续分支。`,
     canDetach: !isRootSingle,
-    detachBlockedReason: isRootSingle ? '该节点已是该聊天唯一的 #0 根节点且无其他 Swipe，无需独立为新聊天。' : '',
+    detachBlockedReason: isRootSingle ? '该节点已是该聊天文件唯一的 #0 根节点且无其他 Swipe，无需独立为新聊天。' : '',
     affectsLiveMainline: false,
   };
 }
@@ -631,6 +761,7 @@ useEventListener(
   'keydown',
   e => {
     if (!props.open || state.confirmModal) return;
+    if (showCompletionPopover.value || showSyntaxPopover.value) return;
     if (state.viewMode !== 'list') return;
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
     const list = listViewEntries.value;
@@ -658,14 +789,18 @@ watch(
   async ([isOpen]) => {
     if (isOpen) {
       state.mobilePreviewOpen = false;
+      state.syntaxMenuOpen = false;
+      state.completionDismissed = true;
       rebuildIndex({ preserveSelection: true });
       if (props.focusSearchOnOpen) {
         await nextTick();
         searchInputRef.value?.focus();
         searchInputRef.value?.select();
+        syncCursorPos();
       }
     } else {
       state.confirmModal = null;
+      state.syntaxMenuOpen = false;
       allChatsLoader.abort();
       state.allChatsLoading = false;
     }
@@ -697,7 +832,7 @@ onBeforeUnmount(() => {
     content-class="w-[min(1240px,96vw)] h-[min(860px,90dvh)]"
     @update:open="val => { if (!val) emit('close'); }"
   >
-    <div class="flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0">
+    <div class="relative z-20 flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0">
       <div class="flex items-center gap-2 min-w-0">
         <GitBranch class="h-4 w-4 text-accent shrink-0" />
         <span class="text-sm font-bold text-fg whitespace-nowrap">分支搜索器</span>
@@ -706,27 +841,111 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="relative flex-1 min-w-[200px]">
+      <div class="relative flex-1 min-w-[220px]">
         <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-dim" />
         <input
           ref="searchInputRef"
           v-model="state.query"
           type="text"
-          class="stk-input h-[34px] pl-8 pr-7"
+          class="stk-input h-[34px] pl-8 pr-14"
           :class="searchResult?.error ? 'border-danger-border' : ''"
-          placeholder="搜索所有楼层、Swipe 与隐藏分支，支持空格分词…"
+          placeholder="搜时间线或 Swipe，支持空格、OR、引号、-排除、from: / model: …"
           autocomplete="off"
           spellcheck="false"
+          @input="onSearchInput"
+          @click="syncCursorPos"
+          @keyup="syncCursorPos"
+          @keydown="onSearchKeydown"
+          @blur="onSearchBlur"
         />
-        <button
-          v-if="state.query"
-          type="button"
-          class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/10 text-fg-muted hover:bg-white/20 hover:text-fg cursor-pointer"
-          title="清空搜索"
-          @click="state.query = ''; searchInputRef?.focus()"
+        <div class="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+          <button
+            v-if="state.query"
+            type="button"
+            class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/10 text-fg-muted hover:bg-white/20 hover:text-fg cursor-pointer"
+            title="清空搜索"
+            @mousedown.prevent
+            @click="applyQueryEdit('', 0)"
+          >
+            <X class="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-fg-muted hover:bg-white/[0.12] hover:text-fg cursor-pointer transition-colors"
+            :class="showSyntaxPopover ? 'bg-accent-soft text-fg border-border' : ''"
+            title="全部搜索语法与快捷筛选"
+            @mousedown.prevent
+            @click="toggleSyntaxMenu"
+          >
+            <SlidersHorizontal class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <!-- 实时候选值补全浮层 -->
+        <div
+          v-if="showCompletionPopover"
+          class="absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-xl border border-border bg-surface shadow-2xl overflow-hidden"
+          @mousedown.prevent
         >
-          <X class="h-3 w-3" />
-        </button>
+          <div class="flex items-center justify-between border-b border-border-soft bg-white/[0.025] px-3 py-1.5 text-[11px] text-fg-muted">
+            <span class="font-mono font-semibold text-fg">{{ activeCompletion.rawKey }}:</span>
+            <span class="opacity-70">↑↓ 选择 · Enter / Tab 填入</span>
+          </div>
+          <div class="max-h-[240px] overflow-y-auto p-1.5 flex flex-col gap-0.5">
+            <button
+              v-for="(cand, idx) in completionCandidates"
+              :key="cand.value"
+              type="button"
+              class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer"
+              :class="
+                idx === state.completionHighlightIdx
+                  ? 'bg-accent-soft text-fg font-medium'
+                  : 'text-fg-muted hover:bg-white/[0.07] hover:text-fg'
+              "
+              @mouseenter="state.completionHighlightIdx = idx"
+              @click="onSelectCandidate(cand)"
+            >
+              <span class="truncate">{{ cand.label }}</span>
+              <span v-if="cand.meta" class="font-mono text-[10.5px] opacity-65 shrink-0">{{ cand.meta }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 谷歌风格全部语法与快捷筛选浮层 -->
+        <div
+          v-else-if="showSyntaxPopover"
+          class="absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-xl border border-border bg-surface shadow-2xl overflow-hidden"
+          @mousedown.prevent
+        >
+          <div class="flex items-center justify-between border-b border-border-soft bg-white/[0.025] px-3 py-1.5 text-[11px] text-fg-muted">
+            <span>点击标签自动键入搜索框，默认按时间线跨层检索</span>
+            <span class="font-mono text-[10.5px] opacity-70">支持 OR / () / "" / -</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5 max-h-[340px] overflow-y-auto p-2.5">
+            <div v-for="group in SYNTAX_MENU_GROUPS" :key="group.title" class="flex flex-col gap-1">
+              <div class="px-2 py-0.5 text-[10.5px] font-semibold tracking-[0.02em] text-fg-dim">
+                {{ group.title }}
+              </div>
+              <button
+                v-for="item in group.items"
+                :key="item.id"
+                type="button"
+                class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer"
+                :class="
+                  isPresetActiveInQuery(state.query, item)
+                    ? 'bg-accent-soft text-fg font-medium'
+                    : 'text-fg-muted hover:bg-white/[0.07] hover:text-fg'
+                "
+                @click="onPresetClick(item)"
+              >
+                <span class="truncate">{{ item.label }}</span>
+                <code class="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10.5px] text-fg shrink-0">
+                  {{ item.token }}
+                </code>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
@@ -769,7 +988,7 @@ onBeforeUnmount(() => {
       <div class="flex items-center gap-1">
         <span class="text-[11px] text-fg-dim mr-0.5">范围</span>
         <button
-          v-for="opt in SCOPE_OPTIONS"
+          v-for="opt in SOURCE_OPTIONS"
           :key="opt.id"
           type="button"
           class="stk-chip"
@@ -781,17 +1000,29 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="flex items-center gap-1">
-        <span class="text-[11px] text-fg-dim mr-0.5">角色</span>
+      <div class="flex flex-wrap items-center gap-1">
+        <span class="text-[11px] text-fg-dim mr-0.5">快捷</span>
         <button
-          v-for="opt in ROLE_OPTIONS"
-          :key="opt.id"
+          v-for="preset in QUICK_FILTER_PRESETS"
+          :key="preset.id"
           type="button"
           class="stk-chip"
-          :class="state.role === opt.id ? 'stk-chip-active' : ''"
-          @click="state.role = opt.id"
+          :class="!state.useRegex && isPresetActiveInQuery(state.query, preset) ? 'stk-chip-active' : ''"
+          :title="`点击自动键入 ${preset.token}`"
+          @mousedown.prevent
+          @click="onPresetClick(preset)"
         >
-          {{ opt.label }}
+          {{ preset.label }}
+        </button>
+        <button
+          type="button"
+          class="stk-chip"
+          :class="showSyntaxPopover ? 'stk-chip-active' : ''"
+          title="展开全部谷歌风格搜索语法"
+          @mousedown.prevent
+          @click="toggleSyntaxMenu"
+        >
+          全部语法
         </button>
       </div>
 
@@ -868,7 +1099,7 @@ onBeforeUnmount(() => {
           >
             <Search class="h-7 w-7 opacity-40" />
             <div class="text-xs">
-              {{ searchResult?.compiled?.active ? '没有找到匹配的消息或 Swipe' : '当前筛选条件下暂无消息' }}
+              {{ searchResult?.compiled?.active ? '没有找到匹配的 Swipe 或时间线' : '当前筛选条件下暂无 Swipe' }}
             </div>
           </div>
 
@@ -880,7 +1111,7 @@ onBeforeUnmount(() => {
             <div
               v-for="vRow in rowVirtualizer.getVirtualItems()"
               :key="listViewEntries[vRow.index].entry.id"
-              v-measure-row="`${listViewEntries[vRow.index].entry.id}:${state.debouncedQuery}`"
+              v-measure-row="`${listViewEntries[vRow.index].entry.id}:${state.debouncedQuery}:${listViewEntries[vRow.index].contextMatches?.length || 0}`"
               :data-index="vRow.index"
               class="absolute left-0 top-0 w-full pb-1.5"
               :style="{ transform: `translateY(${vRow.start}px)` }"
@@ -889,7 +1120,7 @@ onBeforeUnmount(() => {
                 :entry="listViewEntries[vRow.index].entry"
                 :selected="state.selectedId === listViewEntries[vRow.index].entry.id"
                 :search-result="searchResult"
-                :role-filter="state.role"
+                role-filter="all"
                 :scope-filter="state.scope"
                 :show-trail="true"
                 :show-chat-badge="Boolean(treeData?.isMultiChat)"
@@ -938,7 +1169,7 @@ onBeforeUnmount(() => {
                   :subtree-hit-map="sec.subtreeHitMap"
                   :selected-id="state.selectedId"
                   :search-result="searchResult"
-                  :role-filter="state.role"
+                  role-filter="all"
                   :scope-filter="state.scope"
                   :only-branch-points="state.onlyBranchPoints"
                   :expanded-swipes="state.expandedSwipes"
@@ -948,7 +1179,7 @@ onBeforeUnmount(() => {
                   @toggle-swipe="toggleSwipeExpand"
                   @toggle-fold="toggleLinearFold"
                 />
-                <div v-else class="py-3 text-center text-xs text-fg-dim">空聊天记录</div>
+                <div v-else class="py-3 text-center text-xs text-fg-dim">空聊天文件</div>
               </div>
             </div>
           </div>
@@ -960,7 +1191,7 @@ onBeforeUnmount(() => {
             :subtree-hit-map="singleSubtreeHitMap"
             :selected-id="state.selectedId"
             :search-result="searchResult"
-            :role-filter="state.role"
+            role-filter="all"
             :scope-filter="state.scope"
             :only-branch-points="state.onlyBranchPoints"
             :expanded-swipes="state.expandedSwipes"

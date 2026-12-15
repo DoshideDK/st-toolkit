@@ -1,23 +1,50 @@
 /**
  * 分支搜索器检索与高亮引擎（纯内存、无副作用）。
- * 支持关键词分词 AND 匹配、正则匹配、大小写敏感、角色/分支范围过滤、思考过程检索与安全 HTML 高亮。
+ * 支持谷歌风格布尔与操作符语法、同时间线跨层匹配、分层跨度排序、正则匹配与安全 HTML 高亮。
  */
 
 import { escapeHtml } from '../../shared/utils.js';
+import { parseGoogleQuery } from './query-syntax.js';
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildHighlightRegexFromTerms(terms, flags) {
+  const unique = Array.from(new Set(terms.filter(Boolean)));
+  if (!unique.length) return null;
+  const sorted = [...unique].sort((a, b) => b.length - a.length);
+  return new RegExp(sorted.map(escapeRegExp).join('|'), flags);
+}
+
 /**
- * 编译查询条件为统一匹配器。
+ * 编译查询条件为统一匹配器（普通模式走谷歌风格语法树，正则模式保持原始正则直通）。
  * @param {string} rawQuery
  * @param {{ caseSensitive?: boolean, useRegex?: boolean }} options
  */
 export function compileQuery(rawQuery, { caseSensitive = false, useRegex = false } = {}) {
   const trimmed = String(rawQuery ?? '').trim();
+  const emptyDirectives = {
+    matchMode: 'timeline',
+    includeReasoning: null,
+    allChats: false,
+    usedReasoningScope: false,
+  };
+
   if (!trimmed) {
-    return { active: false, error: null, terms: [], highlightRegex: null, testRegexes: [] };
+    return {
+      active: false,
+      error: null,
+      terms: [],
+      highlightRegex: null,
+      testRegexes: [],
+      mode: 'timeline',
+      useRegex: Boolean(useRegex),
+      ast: null,
+      directives: emptyDirectives,
+      positiveLeaves: [],
+      hasPositiveText: false,
+    };
   }
 
   const flags = caseSensitive ? 'g' : 'gi';
@@ -33,6 +60,12 @@ export function compileQuery(rawQuery, { caseSensitive = false, useRegex = false
         terms: [trimmed],
         highlightRegex,
         testRegexes: [testRegex],
+        mode: 'swipe',
+        useRegex: true,
+        ast: null,
+        directives: { ...emptyDirectives, matchMode: 'swipe' },
+        positiveLeaves: [],
+        hasPositiveText: true,
       };
     } catch (err) {
       return {
@@ -41,22 +74,61 @@ export function compileQuery(rawQuery, { caseSensitive = false, useRegex = false
         terms: [],
         highlightRegex: null,
         testRegexes: [],
+        mode: 'swipe',
+        useRegex: true,
+        ast: null,
+        directives: { ...emptyDirectives, matchMode: 'swipe' },
+        positiveLeaves: [],
+        hasPositiveText: false,
       };
     }
   }
 
-  // 普通模式：按空白拆词（AND 逻辑），高亮正则按词长降序防止短词截断长词
-  const terms = Array.from(new Set(trimmed.split(/\s+/).filter(Boolean)));
-  const sortedForHighlight = [...terms].sort((a, b) => b.length - a.length);
-  const highlightRegex = new RegExp(sortedForHighlight.map(escapeRegExp).join('|'), flags);
+  const { ast, directives } = parseGoogleQuery(trimmed);
+  const positiveLeaves = [];
+  const positiveTermList = [];
+
+  function annotateAst(node, inNegation) {
+    if (!node) return;
+    if (node.kind === 'text') {
+      node.regex = new RegExp(escapeRegExp(node.text), testFlags);
+      if (!inNegation) {
+        node.leafIdx = positiveLeaves.length;
+        positiveLeaves.push(node);
+        positiveTermList.push(node.text);
+      } else {
+        node.leafIdx = -1;
+      }
+      return;
+    }
+    if (node.kind === 'not') {
+      annotateAst(node.child, !inNegation);
+      return;
+    }
+    if (node.kind === 'and' || node.kind === 'or') {
+      for (const ch of node.children) annotateAst(ch, inNegation);
+    }
+  }
+
+  annotateAst(ast, false);
+
+  const terms = Array.from(new Set(positiveTermList));
+  const highlightRegex = buildHighlightRegexFromTerms(terms, flags);
   const testRegexes = terms.map(t => new RegExp(escapeRegExp(t), testFlags));
 
   return {
-    active: true,
+    active: Boolean(ast),
     error: null,
     terms,
     highlightRegex,
     testRegexes,
+    mode: directives.matchMode,
+    useRegex: false,
+    ast,
+    directives,
+    positiveLeaves,
+    hasPositiveText: positiveLeaves.length > 0,
+    highlightFlags: flags,
   };
 }
 
@@ -157,22 +229,223 @@ export function passesFilters(entry, { role = 'all', scope = 'all' } = {}) {
 
   if (scope === 'mainline' && !entry.isOnCurrentMainline) return false;
   if (scope === 'non-mainline' && entry.isOnCurrentMainline) return false;
-  // 'all' 与 'all-chats' 均包含各自范围内的全部主线与非主线分支
   return true;
+}
+
+function testTextLeafOnEntry(leaf, entry, includeReasoning) {
+  if (!entry) return false;
+  if (leaf.reasoningOnly) {
+    return Boolean(entry.reasoning && leaf.regex.test(entry.reasoning));
+  }
+  if (entry.text && leaf.regex.test(entry.text)) return true;
+  if (includeReasoning && entry.reasoning && leaf.regex.test(entry.reasoning)) return true;
+  return false;
+}
+
+function testMetaLeafOnEntry(leaf, entry, now) {
+  if (!entry) return false;
+  const valLower = leaf.valueLower || '';
+
+  switch (leaf.op) {
+    case 'from':
+      if (valLower === 'user') return Boolean(entry.isUser);
+      if (valLower === 'assistant' || valLower === 'ai') return !entry.isUser;
+      return String(entry.name || '').toLowerCase().includes(valLower);
+
+    case 'is':
+      if (valLower === 'mainline') return Boolean(entry.isOnCurrentMainline);
+      if (valLower === 'alt' || valLower === 'non-mainline') return !entry.isOnCurrentMainline;
+      if (valLower === 'hidden') return Boolean(entry.isSystem);
+      if (valLower === 'branch') {
+        return Boolean(entry.isBranchPoint || entry.swipeCount > 1 || entry.childEntryCount > 0);
+      }
+      if (valLower === 'user') return Boolean(entry.isUser);
+      if (valLower === 'assistant' || valLower === 'ai') return !entry.isUser;
+      if (valLower === 'current-chat') return Boolean(entry.isCurrentChat);
+      return false;
+
+    case 'has':
+      if (valLower === 'reasoning') return Boolean(entry.reasoning && entry.reasoning.trim().length > 0);
+      if (valLower === 'branch' || valLower === 'swipes') {
+        return Boolean(entry.isBranchPoint || entry.swipeCount > 1 || entry.childEntryCount > 0);
+      }
+      return false;
+
+    case 'model':
+      return String(entry.model || '').toLowerCase().includes(valLower);
+
+    case 'chat':
+      return String(entry.chatFile || '').toLowerCase().includes(valLower);
+
+    case 'floor':
+      return entry.mesId >= leaf.parsed.min && entry.mesId <= leaf.parsed.max;
+
+    case 'newer_than':
+      return typeof entry.timestamp === 'number' && entry.timestamp >= now - leaf.parsed.durationMs;
+
+    case 'older_than':
+      return typeof entry.timestamp === 'number' && entry.timestamp <= now - leaf.parsed.durationMs;
+
+    case 'after':
+      return typeof entry.timestamp === 'number' && entry.timestamp >= leaf.parsed.boundaryMs;
+
+    case 'before':
+      return typeof entry.timestamp === 'number' && entry.timestamp <= leaf.parsed.boundaryMs;
+
+    default:
+      return false;
+  }
+}
+
+const EMPTY_SOURCES = new Map();
+
+function singleSourceMap(entry, leafIdx) {
+  const m = new Map();
+  m.set(entry.id, { entry, leafIndices: new Set([leafIdx]) });
+  return m;
+}
+
+function mergeSourceMaps(results) {
+  const merged = new Map();
+  for (const r of results) {
+    if (!r.sources || r.sources.size === 0) continue;
+    for (const [id, item] of r.sources.entries()) {
+      const prev = merged.get(id);
+      if (!prev) {
+        merged.set(id, { entry: item.entry, leafIndices: new Set(item.leafIndices) });
+      } else {
+        for (const idx of item.leafIndices) prev.leafIndices.add(idx);
+      }
+    }
+  }
+  return merged;
+}
+
+function measureBranchSpan(res, anchorEntry) {
+  let minMesId = anchorEntry.mesId;
+  let externalCount = 0;
+  if (res.sources) {
+    for (const [id, item] of res.sources.entries()) {
+      if (id !== anchorEntry.id) {
+        externalCount += 1;
+        if (item.entry.mesId < minMesId) minMesId = item.entry.mesId;
+      }
+    }
+  }
+  return {
+    span: Math.max(0, anchorEntry.mesId - minMesId),
+    externalCount,
+  };
+}
+
+function isBetterOrCandidate(cand, best, anchorEntry) {
+  if (!best) return true;
+  if (cand.selfContributed !== best.selfContributed) return cand.selfContributed;
+  const cMetric = measureBranchSpan(cand, anchorEntry);
+  const bMetric = measureBranchSpan(best, anchorEntry);
+  if (cMetric.span !== bMetric.span) return cMetric.span < bMetric.span;
+  if (cMetric.externalCount !== bMetric.externalCount) return cMetric.externalCount < bMetric.externalCount;
+  return false;
+}
+
+function evalAstNode(node, entry, selfLeafSet, timelineArr, matchMode, includeReasoning, now) {
+  if (!node) {
+    return { matched: false, selfContributed: false, needsText: false, sources: EMPTY_SOURCES };
+  }
+
+  if (node.kind === 'meta') {
+    return {
+      matched: testMetaLeafOnEntry(node, entry, now),
+      selfContributed: false,
+      needsText: false,
+      sources: EMPTY_SOURCES,
+    };
+  }
+
+  if (node.kind === 'text') {
+    if (node.leafIdx >= 0) {
+      if (selfLeafSet.has(node.leafIdx)) {
+        return {
+          matched: true,
+          selfContributed: true,
+          needsText: true,
+          sources: singleSourceMap(entry, node.leafIdx),
+        };
+      }
+      if (matchMode === 'timeline' && timelineArr?.[node.leafIdx]) {
+        return {
+          matched: true,
+          selfContributed: false,
+          needsText: true,
+          sources: singleSourceMap(timelineArr[node.leafIdx], node.leafIdx),
+        };
+      }
+      return { matched: false, selfContributed: false, needsText: true, sources: EMPTY_SOURCES };
+    }
+    // 处于否定子树内：直接针对当前 Swipe 判定
+    const ok = testTextLeafOnEntry(node, entry, includeReasoning);
+    return { matched: ok, selfContributed: false, needsText: false, sources: EMPTY_SOURCES };
+  }
+
+  if (node.kind === 'not') {
+    const childOnSelf = evalAstNode(node.child, entry, selfLeafSet, null, 'swipe', includeReasoning, now);
+    return {
+      matched: !childOnSelf.matched,
+      selfContributed: false,
+      needsText: false,
+      sources: EMPTY_SOURCES,
+    };
+  }
+
+  if (node.kind === 'and') {
+    const subResults = [];
+    let selfContributed = false;
+    let needsText = false;
+    for (const ch of node.children) {
+      const r = evalAstNode(ch, entry, selfLeafSet, timelineArr, matchMode, includeReasoning, now);
+      if (!r.matched) {
+        return { matched: false, selfContributed: false, needsText: false, sources: EMPTY_SOURCES };
+      }
+      if (r.selfContributed) selfContributed = true;
+      if (r.needsText) needsText = true;
+      subResults.push(r);
+    }
+    return {
+      matched: true,
+      selfContributed,
+      needsText,
+      sources: mergeSourceMaps(subResults),
+    };
+  }
+
+  if (node.kind === 'or') {
+    let best = null;
+    for (const ch of node.children) {
+      const r = evalAstNode(ch, entry, selfLeafSet, timelineArr, matchMode, includeReasoning, now);
+      if (!r.matched) continue;
+      if (isBetterOrCandidate(r, best, entry)) {
+        best = r;
+      }
+    }
+    return best || { matched: false, selfContributed: false, needsText: false, sources: EMPTY_SOURCES };
+  }
+
+  return { matched: false, selfContributed: false, needsText: false, sources: EMPTY_SOURCES };
 }
 
 /**
  * 在全树扁平节点列表上执行检索。
  *
- * @param {Array<object>} flatEntries buildChatBranchTree 返回的 flatEntries
+ * @param {Array<object>} flatEntries buildChatBranchTree 返回的 flatEntries（前序 DFS 顺序）
  * @param {string} rawQuery
  * @param {{
  *   role?: 'all' | 'assistant' | 'user',
- *   scope?: 'all' | 'mainline' | 'non-mainline',
+ *   scope?: 'all' | 'mainline' | 'non-mainline' | 'all-chats',
  *   caseSensitive?: boolean,
  *   useRegex?: boolean,
  *   includeReasoning?: boolean,
  *   markClass?: string,
+ *   now?: number,
  * }} options
  */
 export function searchEntries(flatEntries, rawQuery, options = {}) {
@@ -183,11 +456,19 @@ export function searchEntries(flatEntries, rawQuery, options = {}) {
     useRegex = false,
     includeReasoning = false,
     markClass = 'stk-be-mark',
+    now = Date.now(),
   } = options;
 
   const compiled = compileQuery(rawQuery, { caseSensitive, useRegex });
   const matchById = new Map();
+  const contextHitById = new Map();
   const matches = [];
+
+  const effectiveIncludeReasoning =
+    compiled.directives.includeReasoning !== null
+      ? compiled.directives.includeReasoning
+      : Boolean(includeReasoning);
+  const highlightReasoning = effectiveIncludeReasoning || compiled.directives.usedReasoningScope;
 
   if (compiled.error) {
     return {
@@ -195,43 +476,197 @@ export function searchEntries(flatEntries, rawQuery, options = {}) {
       error: compiled.error,
       matches,
       matchById,
+      contextHitById,
       totalOccurrences: 0,
+      exactCount: 0,
+      crossFloorCount: 0,
+      effectiveIncludeReasoning: highlightReasoning,
+    };
+  }
+
+  if (!compiled.active) {
+    return {
+      compiled,
+      error: null,
+      matches,
+      matchById,
+      contextHitById,
+      totalOccurrences: 0,
+      exactCount: 0,
+      crossFloorCount: 0,
+      effectiveIncludeReasoning: highlightReasoning,
     };
   }
 
   let totalOccurrences = 0;
 
-  for (const entry of flatEntries) {
-    if (!passesFilters(entry, { role, scope })) continue;
+  // 正则模式：保持原始单条 Swipe 直通检索
+  if (compiled.useRegex) {
+    const testRe = compiled.testRegexes[0];
+    for (const entry of flatEntries) {
+      if (!passesFilters(entry, { role, scope })) continue;
+      const combined = effectiveIncludeReasoning && entry.reasoning ? `${entry.text}\n${entry.reasoning}` : entry.text;
+      if (!testRe.test(combined)) continue;
 
-    if (!compiled.active) {
-      continue;
+      const textRanges = findMatchesInText(entry.text, compiled.highlightRegex, 500);
+      const reasoningRanges =
+        effectiveIncludeReasoning && entry.reasoning
+          ? findMatchesInText(entry.reasoning, compiled.highlightRegex, 500)
+          : [];
+      const matchCount = textRanges.length + reasoningRanges.length;
+      if (matchCount === 0) continue;
+
+      const hitReasoning = reasoningRanges.length > 0;
+      const snippetSource = textRanges.length > 0 ? entry.text : entry.reasoning;
+      const snippetHtml = buildSnippetHtml(snippetSource, compiled.highlightRegex, { markClass });
+
+      const info = {
+        entry,
+        matchCount,
+        textMatchCount: textRanges.length,
+        reasoningMatchCount: reasoningRanges.length,
+        hitReasoning,
+        snippetFromReasoning: textRanges.length === 0 && hitReasoning,
+        snippetHtml,
+        isCrossFloor: false,
+        span: 0,
+        contextMatches: [],
+        filterOnly: false,
+      };
+      matches.push(info);
+      matchById.set(entry.id, info);
+      totalOccurrences += matchCount;
     }
 
-    const combined = includeReasoning && entry.reasoning
-      ? `${entry.text}\n${entry.reasoning}`
-      : entry.text;
+    return {
+      compiled,
+      error: null,
+      matches,
+      matchById,
+      contextHitById,
+      totalOccurrences,
+      exactCount: matches.length,
+      crossFloorCount: 0,
+      effectiveIncludeReasoning: highlightReasoning,
+    };
+  }
 
-    let allMatched = true;
-    for (const re of compiled.testRegexes) {
-      if (!re.test(combined)) {
-        allMatched = false;
-        break;
+  // 谷歌语法 + 时间线感知检索（写时复制维护每条时间线的最近命中祖先）
+  const leafCount = compiled.positiveLeaves.length;
+  const ancestorLastSeen = new Map();
+  const focusRegexCache = new Map();
+
+  function getContextFocusRegex(leafIndices) {
+    const key = Array.from(leafIndices).sort((a, b) => a - b).join(',');
+    let re = focusRegexCache.get(key);
+    if (re !== undefined) return re;
+    const leafTerms = [];
+    for (const idx of leafIndices) {
+      const leaf = compiled.positiveLeaves[idx];
+      if (leaf?.text) leafTerms.push(leaf.text);
+    }
+    re = buildHighlightRegexFromTerms(leafTerms, compiled.highlightFlags || 'gi') || compiled.highlightRegex;
+    focusRegexCache.set(key, re);
+    return re;
+  }
+
+  for (let i = 0; i < flatEntries.length; i++) {
+    const entry = flatEntries[i];
+    if (!entry) continue;
+
+    // 1. 无论当前 Swipe 是否通过外层过滤，先按真实时间线记录它贡献的关键词，供同时间线下文回溯
+    const selfLeafSet = new Set();
+    if (leafCount > 0) {
+      for (let k = 0; k < leafCount; k++) {
+        if (testTextLeafOnEntry(compiled.positiveLeaves[k], entry, effectiveIncludeReasoning)) {
+          selfLeafSet.add(k);
+        }
       }
     }
-    if (!allMatched) continue;
 
-    const textRanges = findMatchesInText(entry.text, compiled.highlightRegex, 500);
+    let timelineArr = entry.parentId ? ancestorLastSeen.get(entry.parentId) || null : null;
+    if (selfLeafSet.size > 0) {
+      timelineArr = timelineArr ? timelineArr.slice() : new Array(leafCount).fill(null);
+      for (const idx of selfLeafSet) {
+        timelineArr[idx] = entry;
+      }
+    }
+    if (timelineArr) {
+      ancestorLastSeen.set(entry.id, timelineArr);
+    }
+
+    // 2. 应用外层范围与角色过滤
+    if (!passesFilters(entry, { role, scope })) continue;
+
+    // 3. 在当前 Swipe 与其唯一上文时间线上求值 AST
+    const evalRes = evalAstNode(
+      compiled.ast,
+      entry,
+      selfLeafSet,
+      timelineArr,
+      compiled.mode,
+      effectiveIncludeReasoning,
+      now,
+    );
+    if (!evalRes.matched) continue;
+    if (evalRes.needsText && !evalRes.selfContributed) continue;
+
+    const externalItems = [];
+    if (evalRes.sources) {
+      for (const [srcId, item] of evalRes.sources.entries()) {
+        if (srcId !== entry.id) externalItems.push(item);
+      }
+    }
+    externalItems.sort((a, b) => a.entry.mesId - b.entry.mesId);
+
+    const isCrossFloor = externalItems.length > 0;
+    const span = isCrossFloor ? Math.max(0, entry.mesId - externalItems[0].entry.mesId) : 0;
+    const filterOnly = !evalRes.needsText;
+
+    const selfHighlightRe = filterOnly ? null : compiled.highlightRegex;
+    const textRanges = selfHighlightRe ? findMatchesInText(entry.text, selfHighlightRe, 500) : [];
     const reasoningRanges =
-      includeReasoning && entry.reasoning
-        ? findMatchesInText(entry.reasoning, compiled.highlightRegex, 500)
+      selfHighlightRe && highlightReasoning && entry.reasoning
+        ? findMatchesInText(entry.reasoning, selfHighlightRe, 500)
         : [];
     const matchCount = textRanges.length + reasoningRanges.length;
-    if (matchCount === 0) continue;
 
     const hitReasoning = reasoningRanges.length > 0;
-    const snippetSource = textRanges.length > 0 ? entry.text : entry.reasoning;
-    const snippetHtml = buildSnippetHtml(snippetSource, compiled.highlightRegex, { markClass });
+    const snippetFromReasoning = textRanges.length === 0 && hitReasoning;
+    const snippetSource = snippetFromReasoning ? entry.reasoning : entry.text;
+    const snippetHtml = buildSnippetHtml(snippetSource, selfHighlightRe, { markClass });
+
+    const contextMatches = externalItems.map(item => {
+      const ctxEntry = item.entry;
+      const focusRe = getContextFocusRegex(item.leafIndices);
+      const ctxTextRanges = findMatchesInText(ctxEntry.text, focusRe, 100);
+      const ctxReasoningRanges =
+        highlightReasoning && ctxEntry.reasoning
+          ? findMatchesInText(ctxEntry.reasoning, focusRe, 100)
+          : [];
+      const ctxFromReasoning = ctxTextRanges.length === 0 && ctxReasoningRanges.length > 0;
+      const ctxSource = ctxFromReasoning ? ctxEntry.reasoning : ctxEntry.text;
+      const ctxSnippetHtml = buildSnippetHtml(ctxSource, focusRe, { radius: 34, maxLen: 108, markClass });
+
+      const existingCtx = contextHitById.get(ctxEntry.id);
+      if (!existingCtx) {
+        contextHitById.set(ctxEntry.id, {
+          entry: ctxEntry,
+          anchorIds: new Set([entry.id]),
+          snippetHtml: ctxSnippetHtml,
+          snippetFromReasoning: ctxFromReasoning,
+        });
+      } else {
+        existingCtx.anchorIds.add(entry.id);
+      }
+
+      return {
+        entry: ctxEntry,
+        floorDelta: Math.max(0, entry.mesId - ctxEntry.mesId),
+        snippetHtml: ctxSnippetHtml,
+        snippetFromReasoning: ctxFromReasoning,
+      };
+    });
 
     const info = {
       entry,
@@ -239,12 +674,34 @@ export function searchEntries(flatEntries, rawQuery, options = {}) {
       textMatchCount: textRanges.length,
       reasoningMatchCount: reasoningRanges.length,
       hitReasoning,
-      snippetFromReasoning: textRanges.length === 0 && hitReasoning,
+      snippetFromReasoning,
       snippetHtml,
+      isCrossFloor,
+      span,
+      contextMatches,
+      filterOnly,
+      _orderIdx: matches.length,
     };
     matches.push(info);
     matchById.set(entry.id, info);
     totalOccurrences += matchCount;
+  }
+
+  // 时间线模式下：同 Swipe 全命中置顶，跨层命中按楼层跨度升序排列，同跨度保持原树顺序
+  if (compiled.mode === 'timeline' && compiled.hasPositiveText) {
+    matches.sort((a, b) => {
+      if (a.isCrossFloor !== b.isCrossFloor) return a.isCrossFloor ? 1 : -1;
+      if (a.span !== b.span) return a.span - b.span;
+      return a._orderIdx - b._orderIdx;
+    });
+  }
+
+  let exactCount = 0;
+  let crossFloorCount = 0;
+  for (const m of matches) {
+    delete m._orderIdx;
+    if (m.isCrossFloor) crossFloorCount += 1;
+    else exactCount += 1;
   }
 
   return {
@@ -252,6 +709,10 @@ export function searchEntries(flatEntries, rawQuery, options = {}) {
     error: null,
     matches,
     matchById,
+    contextHitById,
     totalOccurrences,
+    exactCount,
+    crossFloorCount,
+    effectiveIncludeReasoning: highlightReasoning,
   };
 }

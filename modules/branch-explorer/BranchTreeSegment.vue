@@ -30,7 +30,11 @@ const blocks = computed(() => {
     const last = linearRun[linearRun.length - 1].entry;
     const foldKey = `${props.segmentKey}:L:${first.mesId}-${last.mesId}:${runIdx}`;
     const hitCount = queryActive
-      ? linearRun.filter(it => props.searchResult.matchById.has(it.entry.id)).length
+      ? linearRun.filter(
+          it =>
+            props.searchResult.matchById.has(it.entry.id) ||
+            props.searchResult.contextHitById?.has(it.entry.id),
+        ).length
       : 0;
     const hasSelected = linearRun.some(it => it.entry.id === props.selectedId);
     const canCollapse = linearRun.length >= 2 || props.onlyBranchPoints;

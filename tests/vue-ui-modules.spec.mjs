@@ -214,8 +214,33 @@ describe('BranchExplorerModal (Vue 3 + Reka UI + TanStack Virtual)', () => {
     await nextTick();
 
     const afterSearch = handle.shadowRoot.textContent || '';
-    expect(afterSearch).toContain('命中 1 条消息');
+    expect(afterSearch).toContain('命中 1 条 Swipe');
     expect(afterSearch).toContain('神秘的白鹿');
+
+    // 点击谷歌风格快捷标签自动键入语法并支持互斥替换
+    const quickButtons = Array.from(handle.shadowRoot.querySelectorAll('button'));
+    const fromUserBtn = quickButtons.find(b => b.textContent?.trim() === '我发送的');
+    const fromAssistantBtn = quickButtons.find(b => b.textContent?.trim() === '助手回复');
+    expect(fromUserBtn).toBeTruthy();
+    expect(fromAssistantBtn).toBeTruthy();
+    fromUserBtn.click();
+    await nextTick();
+    expect(input.value).toContain('from:user');
+
+    fromAssistantBtn.click();
+    await nextTick();
+    expect(input.value).not.toContain('from:user');
+    expect(input.value).toContain('from:assistant');
+
+    // 清空后测试同时间线跨层检索与预览区关联上文展示（#1 User「宝藏」 + #2 AI Swipe 2「白鹿」）
+    input.value = '白鹿 宝藏';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(r => setTimeout(r, 140));
+    await nextTick();
+    const afterTimeline = handle.shadowRoot.textContent || '';
+    expect(afterTimeline).toContain('命中 1 条 Swipe');
+    expect(afterTimeline).toContain('跨层 1');
+    expect(afterTimeline).toContain('同时间线关联上文 · 跨 1 层');
 
     // 切换到分支树视图
     const buttons = Array.from(handle.shadowRoot.querySelectorAll('button'));

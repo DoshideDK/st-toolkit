@@ -24,9 +24,17 @@ const loc = computed(() => resolveEntryLocation(props.entry));
 
 const queryActive = computed(() => Boolean(props.searchResult?.compiled?.active));
 const matchInfo = computed(() => props.searchResult?.matchById?.get(props.entry.id) || null);
+const contextHit = computed(() =>
+  !matchInfo.value ? props.searchResult?.contextHitById?.get(props.entry.id) || null : null,
+);
 const filterPass = computed(() => passesFilters(props.entry, { role: props.roleFilter, scope: props.scopeFilter }));
 const isDimmed = computed(
-  () => (queryActive.value && !matchInfo.value && !(props.subtreeHits && props.subtreeHits.childHits > 0)) || !filterPass.value,
+  () =>
+    (queryActive.value &&
+      !matchInfo.value &&
+      !contextHit.value &&
+      !(props.subtreeHits && props.subtreeHits.childHits > 0)) ||
+    !filterPass.value,
 );
 
 const snippetHtml = computed(() => {
@@ -35,7 +43,23 @@ const snippetHtml = computed(() => {
       ? `<em class="text-fg-muted not-italic font-medium">[思考]</em> ${matchInfo.value.snippetHtml}`
       : matchInfo.value.snippetHtml;
   }
+  if (contextHit.value) {
+    return contextHit.value.snippetFromReasoning
+      ? `<em class="text-fg-muted not-italic font-medium">[思考]</em> ${contextHit.value.snippetHtml}`
+      : contextHit.value.snippetHtml;
+  }
   return buildSnippetHtml(props.entry.text, null, { maxLen: 120 });
+});
+
+const visibleContextMatches = computed(() => {
+  const list = matchInfo.value?.contextMatches;
+  if (!Array.isArray(list) || list.length === 0) return [];
+  return list.slice(0, 2);
+});
+
+const extraContextCount = computed(() => {
+  const len = matchInfo.value?.contextMatches?.length || 0;
+  return len > 2 ? len - 2 : 0;
 });
 
 const trailText = computed(() => {
@@ -53,7 +77,9 @@ const trailText = computed(() => {
         ? 'be-card-selected'
         : matchInfo
           ? 'border-[rgba(250,204,21,0.52)] bg-white/[0.035] hover:bg-white/[0.075]'
-          : 'border-border-soft bg-white/[0.03] hover:bg-white/[0.07]',
+          : contextHit
+            ? 'border-[rgba(56,189,248,0.42)] bg-white/[0.03] hover:bg-white/[0.07]'
+            : 'border-border-soft bg-white/[0.03] hover:bg-white/[0.07]',
       isDimmed ? 'opacity-45' : '',
     ]"
     @click="emit('select', entry.id)"
@@ -85,13 +111,35 @@ const trailText = computed(() => {
       <span
         v-if="isBranchSwipe && entry.childEntryCount > 0"
         class="be-pill bg-white/[0.08] text-fg-muted"
-        :title="`该分支下共有 ${entry.childEntryCount} 条后续条目`"
+        :title="`该分支下共有 ${entry.childEntryCount} 条后续 Swipe`"
       >
         +{{ entry.childEntryCount }}
       </span>
 
-      <span v-if="matchInfo" class="be-pill bg-[rgba(250,204,21,0.22)] text-[#fde047]">
+      <span
+        v-if="matchInfo && matchInfo.matchCount > 0"
+        class="be-pill bg-[rgba(250,204,21,0.22)] text-[#fde047]"
+      >
         命中 {{ matchInfo.matchCount }}
+      </span>
+      <span
+        v-else-if="matchInfo && matchInfo.filterOnly"
+        class="be-pill bg-[rgba(250,204,21,0.18)] text-[#fde047]"
+      >
+        已匹配
+      </span>
+      <span
+        v-if="matchInfo?.isCrossFloor"
+        class="be-pill bg-[rgba(56,189,248,0.18)] text-[#7dd3fc]"
+        :title="`同时间线跨 ${matchInfo.span} 层拼齐关键词`"
+      >
+        跨 {{ matchInfo.span }} 层
+      </span>
+      <span
+        v-else-if="contextHit"
+        class="be-pill bg-[rgba(56,189,248,0.16)] text-[#7dd3fc]"
+      >
+        关联上文
       </span>
       <span
         v-else-if="subtreeHits && subtreeHits.childHits > 0 && !isExpanded"
@@ -108,6 +156,24 @@ const trailText = computed(() => {
       >
         {{ entry.isCurrentChat ? '当前聊天' : entry.chatFile }}
       </span>
+    </div>
+
+    <div
+      v-if="visibleContextMatches.length > 0"
+      class="flex flex-col gap-0.5 border-l-2 border-[rgba(56,189,248,0.48)] pl-2 text-[11px] leading-[1.38] text-fg-muted"
+    >
+      <div
+        v-for="cm in visibleContextMatches"
+        :key="cm.entry.id"
+        class="truncate"
+      >
+        <span class="font-mono text-[10px] text-[#7dd3fc] mr-1">↑ #{{ cm.entry.mesId }} {{ cm.entry.name }}:</span>
+        <em v-if="cm.snippetFromReasoning" class="not-italic font-medium opacity-75 mr-1">[思考]</em>
+        <span v-html="cm.snippetHtml" />
+      </div>
+      <div v-if="extraContextCount > 0" class="text-[10px] opacity-65">
+        另有 {{ extraContextCount }} 条同时间线关联上文
+      </div>
     </div>
 
     <div
