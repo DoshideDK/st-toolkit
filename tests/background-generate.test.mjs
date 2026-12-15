@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { bus } from '../core/bus.js';
 import { BRANCH_TAIL_KEY, SWIPE_ORIGIN_KEY, TASK_TRACK_KEY } from '../shared/swipe-branch.js';
 import {
   clearRecentTasks,
@@ -19,7 +20,7 @@ import {
   tasks,
 } from '../modules/background-generate/state.js';
 import { writeTaskResultToMessage } from '../modules/background-generate/render.js';
-import { persistTaskResult } from '../modules/background-generate/persist.js';
+import { jumpToTask, persistTaskResult } from '../modules/background-generate/persist.js';
 
 function withMockEnv(stCtx, fn) {
   const prevST = globalThis.SillyTavern;
@@ -165,59 +166,6 @@ test('isLiveBranchBusy 与 markRecentReadForChat：隐藏分支/非激活 Swipe 
     tasks.clear();
     clearRecentTasks();
     runtime.settings = prevSettings;
-  }
-});
-
-test('notifyState：同步 body[data-bg-generating] 宿主状态属性以驱动发送/停止/排队按钮显隐', async () => {
-  tasks.clear();
-  const prevDoc = globalThis.document;
-  globalThis.document = { body: { dataset: {} } };
-
-  const chat = [
-    {
-      name: 'AI',
-      is_user: false,
-      mes: 'streaming...',
-      swipe_id: 0,
-      swipes: ['streaming...'],
-      swipe_info: [{ [TASK_TRACK_KEY]: 't_live' }],
-    },
-  ];
-  const stCtx = {
-    characterId: 0,
-    groupId: null,
-    chatId: 'chat_bg_attr',
-    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_bg_attr' }],
-    chat,
-  };
-  const chatKey = 'char:alice.png:chat_bg_attr';
-
-  try {
-    await withMockEnv(stCtx, async () => {
-      tasks.set('t_live', { id: 't_live', chatKey, status: 'streaming' });
-      notifyState(chatKey);
-      assert.equal(globalThis.document.body.dataset.bgGenerating, 'true');
-
-      // 切到其他聊天时当前画面无活跃任务 -> 移除属性
-      stCtx.chatId = 'chat_other';
-      stCtx.characters[0].chat = 'chat_other';
-      notifyState(chatKey);
-      assert.equal('bgGenerating' in globalThis.document.body.dataset, false);
-
-      // 切回原聊天 -> 恢复属性
-      stCtx.chatId = 'chat_bg_attr';
-      stCtx.characters[0].chat = 'chat_bg_attr';
-      notifyState(chatKey);
-      assert.equal(globalThis.document.body.dataset.bgGenerating, 'true');
-
-      // 任务结束 -> 移除属性
-      tasks.delete('t_live');
-      notifyState(chatKey);
-      assert.equal('bgGenerating' in globalThis.document.body.dataset, false);
-    });
-  } finally {
-    tasks.clear();
-    globalThis.document = prevDoc;
   }
 });
 
@@ -523,7 +471,7 @@ test('markRecentReadForChat：以单条 Swipe 为独立单位，读某 Swipe 不
 test('notifyState：同步 body[data-bg-generating] 宿主状态属性以驱动发送/停止/排队按钮显隐', async () => {
   tasks.clear();
   const prevDoc = globalThis.document;
-  globalThis.document = { body: { dataset: {} } };
+  globalThis.document = { body: { dataset: {} }, getElementById: () => null };
 
   const chat = [
     {
@@ -569,6 +517,64 @@ test('notifyState：同步 body[data-bg-generating] 宿主状态属性以驱动�
     });
   } finally {
     tasks.clear();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('jumpToTask：跳转聊天前同步发出收纳事件，不等待切角色/切聊天异步完成后再收起胶囊', async () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = { body: { dataset: {} }, getElementById: () => null };
+  const order = [];
+  const off = bus.on('bg:ui:refresh', detail => {
+    order.push({
+      type: 'ui-refresh',
+      closePanel: Boolean(detail?.closePanel),
+      closeOnly: Boolean(detail?.closeOnly),
+    });
+  });
+
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_a',
+    characters: [
+      { name: 'Alice', avatar: 'alice.png', chat: 'chat_a' },
+      { name: 'Bob', avatar: 'bob.png', chat: 'chat_b' },
+    ],
+    chat: [],
+    selectCharacterById: async idx => {
+      order.push({ type: 'select-char-start', idx });
+      await new Promise(r => setTimeout(r, 15));
+      stCtx.characterId = idx;
+      order.push({ type: 'select-char-end', idx });
+    },
+    openCharacterChat: async file => {
+      order.push({ type: 'open-chat-start', file });
+      await new Promise(r => setTimeout(r, 15));
+      stCtx.chatId = file;
+      stCtx.characters[stCtx.characterId].chat = file;
+      order.push({ type: 'open-chat-end', file });
+    },
+  };
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      await jumpToTask({
+        id: 't_jump_fast',
+        avatarUrl: 'bob.png',
+        chName: 'Bob',
+        fileName: 'chat_b_alt',
+        chatKey: 'char:bob.png:chat_b_alt',
+        targetMesId: -1,
+      });
+    });
+
+    assert.deepEqual(order[0], { type: 'ui-refresh', closePanel: true, closeOnly: true });
+    assert.equal(order[1].type, 'select-char-start');
+    assert.equal(order[order.length - 1].type, 'ui-refresh');
+    assert.equal(order[order.length - 1].closeOnly, false);
+  } finally {
+    off();
     globalThis.document = prevDoc;
   }
 });

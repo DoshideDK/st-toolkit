@@ -256,6 +256,14 @@ export function mountUI() {
     });
   }
 
+  const closeIfCollapseOnBlur = () => {
+    const cfg = ensureCapsuleSettings(runtime.settings);
+    const profile = isCapsuleMobileViewport() ? cfg.mobile : cfg.desktop;
+    if (profile.onBlur === 'collapsed') {
+      capsuleInstance?.close();
+    }
+  };
+
   capsuleInstance = createFloatingCapsule({
     id: 'background-generate',
     tooltip: '查看后台生成任务',
@@ -282,12 +290,16 @@ export function mountUI() {
             onStopTask: id => stopTaskById(id),
             onJumpActive: id => {
               const task = tasks.get(id);
-              if (task) jumpToTask(task);
+              if (task) {
+                closeIfCollapseOnBlur();
+                jumpToTask(task);
+              }
             },
             onJumpQueue: slotKey => {
               const snap = getQueueSnapshotSafe();
               const slot = snap.slots.find(s => s.slotKey === slotKey);
               if (slot && slot.avatarUrl) {
+                closeIfCollapseOnBlur();
                 jumpToTask({
                   id: slot.anchor?.taskId || '',
                   startedIso: slot.anchor?.startedIso || '',
@@ -302,6 +314,7 @@ export function mountUI() {
             onJumpRecent: id => {
               const item = recentTasks.find(x => x.id === id);
               if (item) {
+                closeIfCollapseOnBlur();
                 if (item.unread) {
                   item.unread = false;
                   persistRecentTasks();
@@ -333,13 +346,11 @@ export function mountUI() {
   const offQueueState = bus.on('mq:state', () => scheduleRenderCapsule());
   const offRefresh = bus.on('bg:ui:refresh', detail => {
     if (detail?.closePanel) {
-      const cfg = ensureCapsuleSettings(runtime.settings);
-      const profile = isCapsuleMobileViewport() ? cfg.mobile : cfg.desktop;
-      if (profile.onBlur === 'collapsed') {
-        capsuleInstance?.close();
-      }
+      closeIfCollapseOnBlur();
     }
-    scheduleRenderCapsule();
+    if (!detail?.closeOnly) {
+      scheduleRenderCapsule();
+    }
   });
 
   renderCapsule();

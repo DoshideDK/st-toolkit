@@ -1093,6 +1093,25 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(dock.classList.contains('is-active')).toBe(true);
     expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(true);
 
+    // 失焦即收：外部 pointerdown 在捕获阶段立即收纳，即使目标按钮在 click 阶段阻断冒泡也不受影响
+    cap.open();
+    expect(cap.isOpen()).toBe(true);
+    const panelEl = document.querySelector('.stk-cap-panel[data-cap-id="bg-test"]');
+    expect(panelEl?.classList.contains('is-open')).toBe(true);
+
+    // 点击面板内部不触发失焦收纳
+    panelEl.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    expect(cap.isOpen()).toBe(true);
+
+    // 点击外部任意节点在 pointerdown 当拍直接收纳
+    const outsideBtn = document.createElement('button');
+    outsideBtn.addEventListener('click', e => e.stopPropagation());
+    document.body.appendChild(outsideBtn);
+    outsideBtn.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    expect(cap.isOpen()).toBe(false);
+    expect(panelEl?.classList.contains('is-open')).toBe(false);
+    outsideBtn.remove();
+
     mobileState = 'disabled';
     cap.applySettings({ resetPanelState: true });
     expect(dock.classList.contains('is-active')).toBe(false);

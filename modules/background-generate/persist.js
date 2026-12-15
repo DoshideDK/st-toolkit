@@ -59,6 +59,9 @@ export async function jumpToTask(task) {
     return;
   }
 
+  // 切聊天/切分支前立即通知按失焦策略收纳，避免面板内状态闪动后再收起
+  bus.emit('bg:ui:refresh', { closePanel: true, closeOnly: true });
+
   if (ctx.groupId || String(ctx.characterId) !== String(charIdx)) {
     await ctx.selectCharacterById(charIdx, { switchMenu: false });
   }

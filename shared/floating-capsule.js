@@ -167,7 +167,6 @@ export function createFloatingCapsule({
 
   let opened = false;
   let destroyed = false;
-  let lastOpenAt = 0;
 
   const resolveProfile = () => {
     const custom = typeof getProfile === 'function' ? getProfile(isCapsuleMobileViewport()) : null;
@@ -296,7 +295,6 @@ export function createFloatingCapsule({
     if (resolveProfile().defaultState === 'disabled') return;
     if (!opened) {
       opened = true;
-      lastOpenAt = Date.now();
       onOpen?.();
     }
     render();
@@ -321,21 +319,28 @@ export function createFloatingCapsule({
     } else if (resetPanelState) {
       opened = profile.defaultState === 'expanded';
       if (opened) {
-        lastOpenAt = Date.now();
         onOpen?.();
       }
     }
     render();
   }
 
-  const onOutsideClick = e => {
+  const onOutsideInteract = e => {
     if (!opened || destroyed) return;
-    if (Date.now() - lastOpenAt < 180) return;
     if (resolveProfile().onBlur !== 'collapsed') return;
 
     const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
     if (path) {
       if (path.includes(panelEl) || path.includes(desktopPill) || (mobilePill && path.includes(mobilePill))) {
+        return;
+      }
+      if (
+        path.some(
+          n =>
+            n instanceof Element &&
+            (n.id === 'top-settings-holder' || n.id === 'top-bar'),
+        )
+      ) {
         return;
       }
     } else if (
@@ -351,7 +356,8 @@ export function createFloatingCapsule({
 
     close();
   };
-  document.addEventListener('click', onOutsideClick, false);
+  document.addEventListener('pointerdown', onOutsideInteract, true);
+  document.addEventListener('click', onOutsideInteract, true);
 
   const onResize = () => {
     if (opened) {
@@ -370,7 +376,8 @@ export function createFloatingCapsule({
     if (destroyed) return;
     destroyed = true;
     opened = false;
-    document.removeEventListener('click', onOutsideClick, false);
+    document.removeEventListener('pointerdown', onOutsideInteract, true);
+    document.removeEventListener('click', onOutsideInteract, true);
     window.removeEventListener('resize', onResize);
     mq.removeEventListener?.('change', onMediaChange);
     desktopPill.remove();
