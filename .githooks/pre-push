@@ -24,6 +24,11 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     break
   fi
 
+  if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    echo "[pre-push] 远端 main (${remote_sha:0:7}) 领先于本地或存在分叉，请先同步后再推送。" >&2
+    exit 1
+  fi
+
   CHANGED="$(git diff --name-only "$remote_sha" "$local_sha")"
   while IFS= read -r file; do
     [ -z "$file" ] && continue
