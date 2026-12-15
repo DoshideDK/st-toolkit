@@ -7,7 +7,7 @@
 import { computed, inject, nextTick, ref, watch } from 'vue';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import { Check, ChevronDown, Search, X } from '@lucide/vue';
-import { PORTAL_TARGET_KEY } from '../vue-host.js';
+import { PORTAL_TARGET_KEY, isEventInsideElement } from '../vue-host.js';
 
 const AUTO_SEARCH_THRESHOLD = 12;
 const MAX_VISIBLE_OPTIONS = 200;
@@ -32,6 +32,7 @@ const portalTarget = inject(PORTAL_TARGET_KEY, undefined);
 const open = ref(false);
 const query = ref('');
 const highlightIndex = ref(0);
+const triggerRef = ref(null);
 const searchInputRef = ref(null);
 
 const normalizedOptions = computed(() => {
@@ -155,6 +156,7 @@ function handleKeydown(e) {
   <PopoverRoot :open="open" :modal="false" @update:open="handleOpenChange">
     <PopoverTrigger as-child>
       <button
+        ref="triggerRef"
         type="button"
         :disabled="disabled"
         class="inline-flex h-[30px] w-full min-w-0 items-center justify-between gap-1.5 rounded-[6px] border border-border bg-black/26 px-2.5 text-left text-xs text-fg outline-none transition-colors cursor-pointer hover:border-border-strong hover:bg-black/32 focus-visible:border-accent-border disabled:opacity-45 disabled:cursor-not-allowed"
@@ -180,6 +182,7 @@ function handleKeydown(e) {
         class="stk-pop-in flex flex-col gap-1.5 min-w-[var(--reka-popover-trigger-width)] max-w-[min(320px,88vw)] rounded-[10px] border border-border-strong bg-surface p-1.5 text-fg shadow-[0_12px_32px_rgba(0,0,0,0.58)] outline-none"
         :style="{ zIndex }"
         @open-auto-focus="e => { if (showSearch) e.preventDefault(); }"
+        @interact-outside="e => { if (isEventInsideElement(e, triggerRef)) e.preventDefault(); }"
         @keydown="handleKeydown"
       >
         <div v-if="showSearch" class="relative flex items-center">

@@ -242,6 +242,50 @@ describe('BranchExplorerModal (Vue 3 + Reka UI + TanStack Virtual)', () => {
     expect(afterTimeline).toContain('跨层 1');
     expect(afterTimeline).toContain('同时间线关联上文 · 跨 1 层');
 
+    // 验证「更多节点操作」三点菜单在 Shadow DOM 中：等待 DismissableLayer 挂载完成后，再次点击触发按钮能够正常收起
+    const moreBtn = handle.shadowRoot.querySelector('button[title="更多节点操作"]');
+    expect(moreBtn).toBeTruthy();
+    moreBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, button: 0 }));
+    moreBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    await nextTick();
+    expect(moreBtn.getAttribute('data-state')).toBe('open');
+    expect(handle.shadowRoot.textContent).toContain('独立为新聊天');
+
+    moreBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, button: 0 }));
+    moreBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    await nextTick();
+    expect(moreBtn.getAttribute('data-state')).toBe('closed');
+    expect(handle.shadowRoot.textContent).not.toContain('独立为新聊天');
+
+    // 验证排序下拉选择器默认存在、再次点击可关闭、且可切换排序并持久化
+    const sortTrigger = Array.from(handle.shadowRoot.querySelectorAll('button')).find(b =>
+      b.textContent?.includes('相关优先'),
+    );
+    expect(sortTrigger).toBeTruthy();
+    sortTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, button: 0 }));
+    sortTrigger.click();
+    await new Promise(r => setTimeout(r, 20));
+    await nextTick();
+    expect(handle.shadowRoot.querySelectorAll('button[role="option"]').length).toBeGreaterThan(0);
+
+    sortTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, button: 0 }));
+    sortTrigger.click();
+    await new Promise(r => setTimeout(r, 20));
+    await nextTick();
+    expect(handle.shadowRoot.querySelectorAll('button[role="option"]').length).toBe(0);
+
+    sortTrigger.click();
+    await nextTick();
+    const newestOpt = Array.from(handle.shadowRoot.querySelectorAll('button[role="option"]')).find(b =>
+      b.textContent?.includes('最新优先'),
+    );
+    expect(newestOpt).toBeTruthy();
+    newestOpt.click();
+    await nextTick();
+    expect(ctx.settings.sortBy).toBe('newest');
+
     // 切换到分支树视图
     const buttons = Array.from(handle.shadowRoot.querySelectorAll('button'));
     const treeBtn = buttons.find(b => b.textContent?.includes('分支树'));

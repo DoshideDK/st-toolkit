@@ -716,3 +716,130 @@ export function searchEntries(flatEntries, rawQuery, options = {}) {
     effectiveIncludeReasoning: highlightReasoning,
   };
 }
+
+export const SORT_OPTIONS = [
+  { value: 'relevance', label: '相关优先', title: '同 Swipe 精准命中置顶，跨层按跨度升序，同级最新在前' },
+  { value: 'newest', label: '最新优先', title: '按消息时间从新到旧排列' },
+  { value: 'oldest', label: '最早优先', title: '按消息时间从旧到新排列' },
+  { value: 'floor-desc', label: '楼层倒序', title: '从末层向 #0 倒序排列' },
+  { value: 'floor-asc', label: '楼层正序', title: '从 #0 向末层正序排列' },
+  { value: 'hits-desc', label: '命中最多', title: '按关键词命中次数从多到少排列' },
+];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * 将消息时间戳格式化为简洁本地时间字符串（当年显示 MM-DD HH:mm，跨年显示 YYYY-MM-DD HH:mm）。
+ */
+export function formatEntryTime(entry, { now = Date.now() } = {}) {
+  const ts = entry?.timestamp;
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    const dt = new Date(ts);
+    const curYear = new Date(now).getFullYear();
+    const mdhm = `${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    return dt.getFullYear() === curYear ? mdhm : `${dt.getFullYear()}-${mdhm}`;
+  }
+  return String(entry?.sendDate || '').trim();
+}
+
+/**
+ * 按指定策略对结果列表排序（纯函数、不修改入参数组，保证严格弱序与稳定性）。
+ *
+ * @param {Array<{ entry: object, isCrossFloor?: boolean, span?: number, matchCount?: number }>} items
+ * @param {string} sortBy
+ * @param {{ hasActiveTextQuery?: boolean, chatOrderMap?: Map<string, number> | null }} options
+ */
+export function sortResultItems(items, sortBy = 'relevance', { hasActiveTextQuery = false, chatOrderMap = null } = {}) {
+  if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? [...items] : [];
+
+  const decorated = items.map((item, idx) => ({ item, idx }));
+  const getTimeKey = en => (typeof en?.timestamp === 'number' && Number.isFinite(en.timestamp) ? en.timestamp : -Infinity);
+  const getChatOrd = en => (chatOrderMap && en?.chatFile ? (chatOrderMap.get(en.chatFile) ?? 0) : 0);
+
+  const cmpNewest = (a, b) => {
+    const ea = a.item.entry;
+    const eb = b.item.entry;
+    const ta = getTimeKey(ea);
+    const tb = getTimeKey(eb);
+    if (ta !== tb) return tb - ta;
+    const ca = getChatOrd(ea);
+    const cb = getChatOrd(eb);
+    if (ca !== cb) return ca - cb;
+    if (ea.mesId !== eb.mesId) return eb.mesId - ea.mesId;
+    if (ea.swipeIndex !== eb.swipeIndex) return eb.swipeIndex - ea.swipeIndex;
+    return b.idx - a.idx;
+  };
+
+  const cmpOldest = (a, b) => {
+    const ea = a.item.entry;
+    const eb = b.item.entry;
+    const ta = getTimeKey(ea);
+    const tb = getTimeKey(eb);
+    if (ta !== tb) return ta - tb;
+    const ca = getChatOrd(ea);
+    const cb = getChatOrd(eb);
+    if (ca !== cb) return cb - ca;
+    if (ea.mesId !== eb.mesId) return ea.mesId - eb.mesId;
+    if (ea.swipeIndex !== eb.swipeIndex) return ea.swipeIndex - eb.swipeIndex;
+    return a.idx - b.idx;
+  };
+
+  const cmpFloorDesc = (a, b) => {
+    const ea = a.item.entry;
+    const eb = b.item.entry;
+    const ca = getChatOrd(ea);
+    const cb = getChatOrd(eb);
+    if (ca !== cb) return ca - cb;
+    if (ea.mesId !== eb.mesId) return eb.mesId - ea.mesId;
+    if (ea.swipeIndex !== eb.swipeIndex) return eb.swipeIndex - ea.swipeIndex;
+    return b.idx - a.idx;
+  };
+
+  const cmpFloorAsc = (a, b) => {
+    const ea = a.item.entry;
+    const eb = b.item.entry;
+    const ca = getChatOrd(ea);
+    const cb = getChatOrd(eb);
+    if (ca !== cb) return ca - cb;
+    if (ea.mesId !== eb.mesId) return ea.mesId - eb.mesId;
+    if (ea.swipeIndex !== eb.swipeIndex) return ea.swipeIndex - eb.swipeIndex;
+    return a.idx - b.idx;
+  };
+
+  const cmpRelevance = (a, b) => {
+    if (hasActiveTextQuery) {
+      const ca = Boolean(a.item.isCrossFloor);
+      const cb = Boolean(b.item.isCrossFloor);
+      if (ca !== cb) return ca ? 1 : -1;
+      const sa = a.item.span || 0;
+      const sb = b.item.span || 0;
+      if (sa !== sb) return sa - sb;
+    }
+    return cmpNewest(a, b);
+  };
+
+  const cmpHitsDesc = (a, b) => {
+    const ha = a.item.matchCount || 0;
+    const hb = b.item.matchCount || 0;
+    if (ha !== hb) return hb - ha;
+    return cmpRelevance(a, b);
+  };
+
+  const comparator =
+    sortBy === 'newest'
+      ? cmpNewest
+      : sortBy === 'oldest'
+        ? cmpOldest
+        : sortBy === 'floor-desc'
+          ? cmpFloorDesc
+          : sortBy === 'floor-asc'
+            ? cmpFloorAsc
+            : sortBy === 'hits-desc'
+              ? cmpHitsDesc
+              : cmpRelevance;
+
+  decorated.sort(comparator);
+  return decorated.map(d => d.item);
+}

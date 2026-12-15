@@ -1,6 +1,14 @@
 import { defineConfig, presetWind3 } from 'unocss';
 
 export default defineConfig({
+  content: {
+    pipeline: {
+      include: [
+        /\.(vue|svelte|[jt]sx|mdx?|astro|elm|php|phtml|html)($|\?)/,
+        /(?:^|[\\/])(?:modules|shared|core)[\\/].+\.js($|\?)/,
+      ],
+    },
+  },
   presets: [
     presetWind3(),
   ],

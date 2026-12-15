@@ -20,6 +20,7 @@ export default {
     showQrButton: false,
     enableShortcut: true,
     includeReasoning: false,
+    sortBy: 'relevance',
   },
 
   service: {

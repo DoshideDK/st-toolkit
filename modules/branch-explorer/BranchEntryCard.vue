@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { ChevronDown, ChevronRight, EyeOff } from '@lucide/vue';
 import { resolveEntryLocation } from './entry-meta.js';
-import { buildSnippetHtml, passesFilters } from './search.js';
+import { buildSnippetHtml, formatEntryTime, passesFilters } from './search.js';
 
 const props = defineProps({
   entry: { type: Object, required: true },
@@ -62,6 +62,8 @@ const extraContextCount = computed(() => {
   return len > 2 ? len - 2 : 0;
 });
 
+const formattedTime = computed(() => formatEntryTime(props.entry));
+
 const trailText = computed(() => {
   if (!props.showTrail || !Array.isArray(props.entry.trail) || props.entry.trail.length === 0) return '';
   return props.entry.trail.map(t => `#${t.mesId}(${t.swipeIndex + 1}/${t.swipeCount})`).join(' → ');
@@ -97,11 +99,11 @@ const trailText = computed(() => {
       </button>
 
       <span class="h-[7px] w-[7px] shrink-0 rounded-full" :class="loc.dotClass" :title="loc.label" />
-      <span class="font-mono text-[11px] font-semibold opacity-85 shrink-0">#{{ entry.mesId }}</span>
+      <span class="font-mono text-[11px] font-semibold opacity-85 shrink-0 tabular-nums">#{{ entry.mesId }}</span>
       <span class="truncate text-xs font-semibold text-fg max-w-[150px]">{{ entry.name }}</span>
       <EyeOff v-if="entry.isSystem" class="h-3 w-3 shrink-0 opacity-55" title="该楼层已被隐藏" />
 
-      <span v-if="entry.swipeCount > 1" class="be-pill" :class="loc.badgeClass">
+      <span v-if="entry.swipeCount > 1" class="be-pill tabular-nums" :class="loc.badgeClass">
         Swipe {{ entry.swipeIndex + 1 }}/{{ entry.swipeCount }}
       </span>
       <span v-else-if="showTrail" class="be-pill" :class="loc.badgeClass">
@@ -155,6 +157,14 @@ const trailText = computed(() => {
         :title="entry.chatFile"
       >
         {{ entry.isCurrentChat ? '当前聊天' : entry.chatFile }}
+      </span>
+
+      <span
+        v-if="formattedTime"
+        class="ml-auto font-mono text-[10px] text-fg-dim tabular-nums shrink-0"
+        :title="entry.sendDate || ''"
+      >
+        {{ formattedTime }}
       </span>
     </div>
 

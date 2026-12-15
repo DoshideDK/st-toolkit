@@ -8,7 +8,12 @@ import {
   PREFIX_HIDDEN_KEY,
   PREFIX_GHOSTS_KEY,
 } from '../shared/swipe-branch.js';
-import { compileQuery, searchEntries } from '../modules/branch-explorer/search.js';
+import {
+  compileQuery,
+  formatEntryTime,
+  searchEntries,
+  sortResultItems,
+} from '../modules/branch-explorer/search.js';
 import {
   QUICK_FILTER_PRESETS,
   applyCompletion,
@@ -556,4 +561,56 @@ test('query-syntax：谷歌风格快捷标签自动键入、互斥替换与候�
 
   const applied = applyCompletion(step4.query, comp, 'My Local Model');
   assert.equal(applied.query, '魔法 model:"My Local Model" ');
+});
+
+test('sortResultItems 与 formatEntryTime：支持相关优先、最新/最早、楼层正倒序与命中最多', () => {
+  const tOld = Date.parse('2025-11-01T10:00:00.000Z');
+  const tMid = Date.parse('2026-12-10T10:00:00.000Z');
+  const tNew = Date.parse('2026-12-15T10:00:00.000Z');
+
+  const items = [
+    { entry: { id: 'a', mesId: 0, swipeIndex: 0, timestamp: null, sendDate: '' }, isCrossFloor: false, span: 0, matchCount: 1 },
+    { entry: { id: 'b', mesId: 1, swipeIndex: 0, timestamp: tOld, sendDate: '' }, isCrossFloor: false, span: 0, matchCount: 4 },
+    { entry: { id: 'c', mesId: 2, swipeIndex: 0, timestamp: tNew, sendDate: '' }, isCrossFloor: true, span: 1, matchCount: 2 },
+    { entry: { id: 'd', mesId: 3, swipeIndex: 0, timestamp: tMid, sendDate: '' }, isCrossFloor: false, span: 0, matchCount: 1 },
+  ];
+
+  // 相关优先（有正文搜索）：同 Swipe 精准命中置顶且内部按最新优先，跨层排后
+  assert.deepEqual(
+    sortResultItems(items, 'relevance', { hasActiveTextQuery: true }).map(x => x.entry.id),
+    ['d', 'b', 'a', 'c'],
+  );
+
+  // 最新优先：纯时间降序，无时间戳的 #0 开场白自动落在最后
+  assert.deepEqual(
+    sortResultItems(items, 'newest').map(x => x.entry.id),
+    ['c', 'd', 'b', 'a'],
+  );
+
+  // 最早优先：与最新严格对称，无时间戳开场白在最前，其余时间升序
+  assert.deepEqual(
+    sortResultItems(items, 'oldest').map(x => x.entry.id),
+    ['a', 'b', 'd', 'c'],
+  );
+
+  // 楼层倒序 / 正序：无视重Roll时间，纯按楼层深度排
+  assert.deepEqual(
+    sortResultItems(items, 'floor-desc').map(x => x.entry.id),
+    ['d', 'c', 'b', 'a'],
+  );
+  assert.deepEqual(
+    sortResultItems(items, 'floor-asc').map(x => x.entry.id),
+    ['a', 'b', 'c', 'd'],
+  );
+
+  // 命中最多
+  assert.deepEqual(
+    sortResultItems(items, 'hits-desc', { hasActiveTextQuery: true }).map(x => x.entry.id),
+    ['b', 'c', 'd', 'a'],
+  );
+
+  // formatEntryTime：当年省略年份，跨年保留年份
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  assert.match(formatEntryTime({ timestamp: tMid }, { now }), /^\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.match(formatEntryTime({ timestamp: tOld }, { now }), /^2025-\d{2}-\d{2} \d{2}:\d{2}$/);
 });

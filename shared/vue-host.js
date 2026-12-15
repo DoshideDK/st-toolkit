@@ -13,6 +13,26 @@ import { isEditableElement } from './utils.js';
 
 export const PORTAL_TARGET_KEY = Symbol('stk-portal-target');
 
+// 在事件离开 ShadowRoot 之前快照原始 composedPath，确保异步延迟触发（如移动端 touch）也能准确穿透事件重定向
+const SHADOW_EVENT_PATHS = new WeakMap();
+
+/**
+ * 判断 Reka UI 的 interactOutside / pointerDownOutside 事件原始落点是否在指定元素内。
+ * 兼容 Shadow DOM 与移动端异步触摸事件，避免再次点击 Trigger 时先被 DismissableLayer 误关又被 click 立刻重开。
+ */
+export function isEventInsideElement(interactEvent, el) {
+  if (!el || !interactEvent) return false;
+  const orig = interactEvent.detail?.originalEvent || interactEvent;
+  const cachedPath = SHADOW_EVENT_PATHS.get(orig);
+  if (cachedPath && cachedPath.includes(el)) return true;
+  if (typeof orig.composedPath === 'function') {
+    const livePath = orig.composedPath();
+    if (livePath.includes(el)) return true;
+  }
+  const target = orig.target || interactEvent.target;
+  return Boolean(target && typeof el.contains === 'function' && el.contains(target));
+}
+
 // 生产构建时由 vite.config.mjs 在 generateBundle 阶段替换为压缩后的完整 Shadow CSS 字符串
 const SHADOW_CSS_BOX = { text: '__STK_INLINE_SHADOW_CSS_PLACEHOLDER__' };
 
@@ -180,7 +200,17 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     }
   };
 
+  const recordShadowPath = e => {
+    if (typeof e.composedPath === 'function') {
+      SHADOW_EVENT_PATHS.set(e, e.composedPath());
+    }
+  };
+
   const keyRoots = portalShadowRoot ? [shadowRoot, portalShadowRoot] : [shadowRoot];
+  for (const root of keyRoots) {
+    root.addEventListener('pointerdown', recordShadowPath, { capture: true, passive: true });
+    root.addEventListener('focusin', recordShadowPath, { capture: true, passive: true });
+  }
   if (isolateKeyboard !== 'none') {
     for (const root of keyRoots) {
       root.addEventListener('keydown', onKeyEvent);
@@ -216,14 +246,18 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     unmount() {
       if (unmounted) return;
       unmounted = true;
-      if (isolateKeyboard !== 'none') {
-        for (const root of keyRoots) {
-          root.removeEventListener('keydown', onKeyEvent);
-          root.removeEventListener('keyup', onKeyEvent);
-          root.removeEventListener('keypress', onKeyEvent);
-        }
-      }
       try {
+        for (const root of keyRoots) {
+          root.removeEventListener('pointerdown', recordShadowPath, { capture: true });
+          root.removeEventListener('focusin', recordShadowPath, { capture: true });
+        }
+        if (isolateKeyboard !== 'none') {
+          for (const root of keyRoots) {
+            root.removeEventListener('keydown', onKeyEvent);
+            root.removeEventListener('keyup', onKeyEvent);
+            root.removeEventListener('keypress', onKeyEvent);
+          }
+        }
         app.unmount();
       } finally {
         host.remove();

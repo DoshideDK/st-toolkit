@@ -22,6 +22,7 @@ import { bus } from '../../core/bus.js';
 import { buildChatBranchTree } from '../../shared/swipe-branch.js';
 import { copyTextToClipboard, scrollChatToMessage } from '../../shared/utils.js';
 import StkDialog from '../../shared/ui/StkDialog.vue';
+import StkSelect from '../../shared/ui/StkSelect.vue';
 import { createAllChatsLoader, getActiveChatContext } from './chat-loader.js';
 import { resolveEntryLocation } from './entry-meta.js';
 import {
@@ -39,7 +40,7 @@ import {
   isPresetActiveInQuery,
   toggleQueryToken,
 } from './query-syntax.js';
-import { highlightFullText, passesFilters, searchEntries } from './search.js';
+import { SORT_OPTIONS, highlightFullText, passesFilters, searchEntries, sortResultItems } from './search.js';
 import BranchEntryCard from './BranchEntryCard.vue';
 import BranchMutationDialog from './BranchMutationDialog.vue';
 import BranchPreviewPane from './BranchPreviewPane.vue';
@@ -64,10 +65,18 @@ const searchInputRef = ref(null);
 const listScrollRef = ref(null);
 const treeScrollRef = ref(null);
 
+const VALID_SORT_VALUES = new Set(SORT_OPTIONS.map(o => o.value));
+
+function resolveInitialSortBy() {
+  const saved = props.ctx.settings?.sortBy;
+  return VALID_SORT_VALUES.has(saved) ? saved : 'relevance';
+}
+
 const state = reactive({
   viewMode: 'list',
   query: '',
   debouncedQuery: '',
+  sortBy: resolveInitialSortBy(),
   cursorPos: 0,
   syntaxMenuOpen: false,
   completionDismissed: false,
@@ -135,12 +144,6 @@ watch(
     }
   },
 );
-
-watch(searchResult, res => {
-  if (res?.compiled?.active && res.matches.length > 0 && !res.matchById.has(state.selectedId)) {
-    state.selectedId = res.matches[0].entry.id;
-  }
-});
 
 const activeCompletion = computed(() => {
   if (state.useRegex || state.completionDismissed) return null;
@@ -284,17 +287,51 @@ const hitSummary = computed(() => {
   return { text: '', isError: false };
 });
 
+const chatOrderMap = computed(() => {
+  const td = treeData.value;
+  if (!td?.isMultiChat || !Array.isArray(td.chatTrees)) return null;
+  const map = new Map();
+  td.chatTrees.forEach((ct, idx) => {
+    if (ct?.chatFile) map.set(ct.chatFile, idx);
+  });
+  return map;
+});
+
 const listViewEntries = computed(() => {
   const td = treeData.value;
   if (!td) return [];
-  if (searchResult.value?.compiled?.active) return searchResult.value.matches;
-  const list = [];
-  for (const entry of td.flatEntries) {
-    if (!passesFilters(entry, { role: 'all', scope: state.scope })) continue;
-    list.push({ entry });
+  let base;
+  let hasActiveTextQuery = false;
+  if (searchResult.value?.compiled?.active) {
+    base = searchResult.value.matches;
+    hasActiveTextQuery = Boolean(searchResult.value.compiled.hasPositiveText);
+  } else {
+    base = [];
+    for (const entry of td.flatEntries) {
+      if (!passesFilters(entry, { role: 'all', scope: state.scope })) continue;
+      base.push({ entry });
+    }
   }
-  return list;
+  return sortResultItems(base, state.sortBy, {
+    hasActiveTextQuery,
+    chatOrderMap: chatOrderMap.value,
+  });
 });
+
+watch([searchResult, () => state.sortBy], () => {
+  const res = searchResult.value;
+  if (res?.compiled?.active && listViewEntries.value.length > 0 && !res.matchById.has(state.selectedId)) {
+    state.selectedId = listViewEntries.value[0].entry.id;
+  }
+});
+
+function setSortBy(nextSort) {
+  if (!VALID_SORT_VALUES.has(nextSort) || nextSort === state.sortBy) return;
+  state.sortBy = nextSort;
+  props.ctx.settings.sortBy = nextSort;
+  props.ctx.saveSettings();
+  rowVirtualizer.value.scrollToOffset(0);
+}
 
 const rowVirtualizer = useVirtualizer(
   computed(() => {
@@ -436,7 +473,7 @@ function applyTreeData(nextTreeData, { preserveSelection = true } = {}) {
   if (!preserveSelection || !state.selectedId || !nextTreeData.entryById.has(state.selectedId)) {
     const res = searchResult.value;
     if (res?.matches?.length > 0) {
-      state.selectedId = res.matches[0].entry.id;
+      state.selectedId = listViewEntries.value[0]?.entry?.id || res.matches[0].entry.id;
     } else {
       const mainline = nextTreeData.flatEntries.filter(en => en.isCurrentChat && en.isOnCurrentMainline);
       state.selectedId = mainline[mainline.length - 1]?.id || nextTreeData.flatEntries[0]?.id || null;
@@ -1067,10 +1104,22 @@ onBeforeUnmount(() => {
               <Crosshair class="h-3 w-3" />定位末层
             </button>
           </div>
-          <span v-else class="text-[11px] opacity-65">↑ / ↓ 切换结果 · Enter 跳转</span>
-          <span v-if="state.viewMode === 'list'" class="font-mono text-[11px] opacity-60">
-            {{ listViewEntries.length }} 条
-          </span>
+          <span v-else class="hidden sm:inline text-[11px] opacity-60">↑↓ 切换 · Enter 跳转</span>
+          <div v-if="state.viewMode === 'list'" class="flex items-center gap-2 ml-auto">
+            <div class="w-[104px]">
+              <StkSelect
+                :model-value="state.sortBy"
+                :options="SORT_OPTIONS"
+                :searchable="false"
+                align="end"
+                trigger-class="!h-[24px] !px-2 !text-[11px] !bg-white/[0.04] !border-border-soft hover:!bg-white/[0.09]"
+                @update:model-value="setSortBy"
+              />
+            </div>
+            <span class="font-mono text-[11px] opacity-60 tabular-nums shrink-0">
+              {{ listViewEntries.length }} 条
+            </span>
+          </div>
         </div>
 
         <div

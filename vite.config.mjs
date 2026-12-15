@@ -55,6 +55,9 @@ function extensionDistributionPlugin() {
       if (/button\{[^}]*border(?:-style)?:none\b/.test(shadowCssText)) {
         throw new Error('Build verification failed: button reset in dist/shadow.css must not set border: none');
       }
+      if (!shadowCssText.includes('#4ade80') || !shadowCssText.includes('#60a5fa')) {
+        throw new Error('Build verification failed: dist/shadow.css is missing UnoCSS utilities declared in JS modules (e.g. entry-meta.js)');
+      }
 
       let indexCode = fs.readFileSync(indexJsPath, 'utf8');
       const replacement = JSON.stringify(shadowCssText);
