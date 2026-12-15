@@ -84,6 +84,19 @@ export function scrollChatToMessage(
 }
 
 /**
+ * 获取当前文档最深层聚焦元素，穿透任意层数的开放 Shadow DOM。
+ */
+export function getDeepActiveElement(root = typeof document !== 'undefined' ? document : null) {
+  let cur = root?.activeElement ?? null;
+  const seen = new Set();
+  while (cur && cur.shadowRoot && cur.shadowRoot.activeElement && !seen.has(cur)) {
+    seen.add(cur);
+    cur = cur.shadowRoot.activeElement;
+  }
+  return cur;
+}
+
+/**
  * 判断节点是否为表单输入或可编辑元素。
  */
 export function isEditableElement(node, { includeVideo = false } = {}) {
@@ -97,11 +110,19 @@ export function isEditableElement(node, { includeVideo = false } = {}) {
 }
 
 /**
- * 判断当前文档焦点是否位于输入/可编辑元素中。
+ * 判断当前文档焦点或事件原始目标是否位于输入/可编辑元素中（穿透 Shadow DOM）。
  */
-export function isInputElementFocused({ allowIds = [], includeVideo = false } = {}) {
+export function isInputElementFocused({ allowIds = [], includeVideo = false, event = null } = {}) {
+  if (event && typeof event.composedPath === 'function') {
+    const path = event.composedPath();
+    for (const node of path) {
+      if (isEditableElement(node, { includeVideo })) {
+        return !(allowIds.length > 0 && allowIds.includes(node.id));
+      }
+    }
+  }
   if (typeof document === 'undefined') return false;
-  const active = document.activeElement;
+  const active = getDeepActiveElement(document);
   if (!active) return false;
   if (allowIds.length > 0 && allowIds.includes(active.id)) return false;
   return isEditableElement(active, { includeVideo });

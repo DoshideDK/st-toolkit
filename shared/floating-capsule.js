@@ -203,11 +203,15 @@ export function createFloatingCapsule({
   const panelEl = document.createElement('section');
   panelEl.className = `${CSS_PREFIX}-cap-panel`;
   panelEl.dataset.capId = id;
+  panelEl.tabIndex = -1;
+  panelEl.style.overscrollBehavior = 'contain';
   document.body.appendChild(panelEl);
 
   const stopBubble = e => e.stopPropagation();
   panelEl.addEventListener('mousedown', stopBubble);
   panelEl.addEventListener('touchstart', stopBubble, { passive: true });
+  panelEl.addEventListener('swiped-left', stopBubble);
+  panelEl.addEventListener('swiped-right', stopBubble);
 
   function positionPanel() {
     if (!opened || destroyed) return;

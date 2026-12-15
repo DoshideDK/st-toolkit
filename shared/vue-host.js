@@ -9,6 +9,7 @@ import 'virtual:uno.css';
 
 import { createApp, h, shallowReactive } from 'vue';
 import { CSS_PREFIX } from '../core/meta.js';
+import { registerIsolatedSurface } from './overlay-guard.js';
 import { isEditableElement } from './utils.js';
 
 export const PORTAL_TARGET_KEY = Symbol('stk-portal-target');
@@ -200,6 +201,10 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
     }
   };
 
+  const stopTouchSwipeBubble = e => {
+    e.stopPropagation();
+  };
+
   const recordShadowPath = e => {
     if (typeof e.composedPath === 'function') {
       SHADOW_EVENT_PATHS.set(e, e.composedPath());
@@ -207,9 +212,15 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
   };
 
   const keyRoots = portalShadowRoot ? [shadowRoot, portalShadowRoot] : [shadowRoot];
+  const unregisterSurfaces = [];
   for (const root of keyRoots) {
     root.addEventListener('pointerdown', recordShadowPath, { capture: true, passive: true });
     root.addEventListener('focusin', recordShadowPath, { capture: true, passive: true });
+    root.addEventListener('swiped-left', stopTouchSwipeBubble);
+    root.addEventListener('swiped-right', stopTouchSwipeBubble);
+    if (isolateKeyboard === 'always') {
+      unregisterSurfaces.push(registerIsolatedSurface(root));
+    }
   }
   if (isolateKeyboard !== 'none') {
     for (const root of keyRoots) {
@@ -247,9 +258,15 @@ export function mountShadowApp(Component, initialProps = {}, options = {}) {
       if (unmounted) return;
       unmounted = true;
       try {
+        for (const unregister of unregisterSurfaces) {
+          unregister();
+        }
+        unregisterSurfaces.length = 0;
         for (const root of keyRoots) {
           root.removeEventListener('pointerdown', recordShadowPath, { capture: true });
           root.removeEventListener('focusin', recordShadowPath, { capture: true });
+          root.removeEventListener('swiped-left', stopTouchSwipeBubble);
+          root.removeEventListener('swiped-right', stopTouchSwipeBubble);
         }
         if (isolateKeyboard !== 'none') {
           for (const root of keyRoots) {

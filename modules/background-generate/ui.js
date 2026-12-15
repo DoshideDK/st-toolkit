@@ -332,7 +332,7 @@ export function mountUI() {
           {
             id: 'stk_bg_panel_shadow_host',
             target: panelEl,
-            isolateKeyboard: 'none',
+            isolateKeyboard: 'always',
             layout: 'flex-col',
           },
         );

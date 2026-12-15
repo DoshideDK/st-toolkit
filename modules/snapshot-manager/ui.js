@@ -41,7 +41,7 @@ export function createSnapshotManagerUI(ctx, { onDataChanged } = {}) {
     },
     mountOptions: {
       id: `${CSS_PREFIX}_wbm_shadow_host`,
-      isolateKeyboard: 'editable',
+      isolateKeyboard: 'always',
       hostVars: WARM_GOLD_HOST_VARS,
     },
   });

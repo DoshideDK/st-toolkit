@@ -1,5 +1,5 @@
 <script setup>
-import { inject } from 'vue';
+import { inject, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import {
   DialogClose,
   DialogContent,
@@ -10,6 +10,8 @@ import {
 } from 'reka-ui';
 import { X } from '@lucide/vue';
 import { PORTAL_TARGET_KEY } from '../vue-host.js';
+import { getDeepActiveElement } from '../utils.js';
+import { getFocusableElements, isTopModal, registerActiveModal } from '../overlay-guard.js';
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -20,11 +22,29 @@ const props = defineProps({
   fullscreen: { type: Boolean, default: false },
   hideHeader: { type: Boolean, default: false },
   closeOnOutside: { type: Boolean, default: true },
+  closeOnEscape: { type: Boolean, default: null },
   zIndex: { type: Number, default: 10040 },
 });
 
 const emit = defineEmits(['update:open', 'close']);
 const portalTarget = inject(PORTAL_TARGET_KEY, undefined);
+const backdropRef = ref(null);
+const contentRef = ref(null);
+
+let releaseModal = null;
+let modalEntry = null;
+
+function resolveDomElement(refOrVal) {
+  const raw = refOrVal && typeof refOrVal === 'object' && 'value' in refOrVal ? refOrVal.value : refOrVal;
+  if (!raw) return null;
+  if (typeof Element !== 'undefined' && raw instanceof Element) return raw;
+  if (raw.$el && typeof Element !== 'undefined' && raw.$el instanceof Element) return raw.$el;
+  return null;
+}
+
+function canCloseOnEscape() {
+  return props.closeOnEscape === null ? props.closeOnOutside : props.closeOnEscape;
+}
 
 function handleOpenChange(val) {
   emit('update:open', val);
@@ -40,6 +60,92 @@ function handleBackdropClick() {
 function handleInteractOutside(e) {
   e.preventDefault();
 }
+
+function containsModalNode(node) {
+  if (!node) return false;
+  const contentEl = resolveDomElement(contentRef);
+  if (contentEl && (node === contentEl || (typeof Node !== 'undefined' && node instanceof Node && contentEl.contains(node)))) {
+    return true;
+  }
+  const backdropEl = resolveDomElement(backdropRef);
+  if (backdropEl && (node === backdropEl || (typeof Node !== 'undefined' && node instanceof Node && backdropEl.contains(node)))) {
+    return true;
+  }
+  if (
+    portalTarget &&
+    typeof Element !== 'undefined' &&
+    node instanceof Element &&
+    node.closest?.('[data-reka-popper-content-wrapper]') &&
+    portalTarget.contains(node)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function focusDialogContainer() {
+  const contentEl = resolveDomElement(contentRef);
+  if (!contentEl) return;
+  const active = getDeepActiveElement(document);
+  if (active && containsModalNode(active)) return;
+  if (active && active !== document.body && typeof active.blur === 'function') {
+    active.blur();
+  }
+  contentEl.focus?.({ preventScroll: true });
+}
+
+function handleEscapeClose() {
+  if (!props.open || !canCloseOnEscape()) return;
+  handleOpenChange(false);
+}
+
+function handleContentKeydown(e) {
+  e.stopPropagation();
+  if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented && modalEntry && isTopModal(modalEntry)) {
+    e.preventDefault();
+    handleEscapeClose();
+  }
+}
+
+function unregisterModal() {
+  if (releaseModal) {
+    releaseModal();
+    releaseModal = null;
+  }
+  modalEntry = null;
+}
+
+watch(
+  () => props.open,
+  isOpen => {
+    if (isOpen) {
+      if (!modalEntry) {
+        modalEntry = {
+          containsNode: containsModalNode,
+          focusContainer: focusDialogContainer,
+          getFocusableElements: () => getFocusableElements(resolveDomElement(contentRef)),
+          onEscape: handleEscapeClose,
+        };
+        releaseModal = registerActiveModal(modalEntry);
+      }
+      // 等子组件（如搜索框/名称输入框）完成自动聚焦后再兜底将焦点收回弹窗，避免焦点滞留在酒馆原生 DOM
+      nextTick(() => {
+        nextTick(() => {
+          if (props.open && modalEntry && isTopModal(modalEntry)) {
+            focusDialogContainer();
+          }
+        });
+      });
+    } else {
+      unregisterModal();
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  unregisterModal();
+});
 </script>
 
 <template>
@@ -47,15 +153,22 @@ function handleInteractOutside(e) {
   <DialogRoot v-if="open" :open="true" :modal="false" @update:open="handleOpenChange">
     <DialogPortal :to="portalTarget">
       <div
+        ref="backdropRef"
         class="fixed inset-0 bg-black/65 backdrop-blur-sm"
         :class="overlayClass"
         :style="{ zIndex }"
-        @mousedown.stop
+        @mousedown.prevent.stop
+        @mouseup.stop
         @touchstart.stop
-        @click="handleBackdropClick"
+        @click.stop="handleBackdropClick"
+        @dblclick.stop
+        @contextmenu.prevent.stop
+        @wheel.prevent.stop
       />
       <DialogContent
-        class="fixed flex flex-col overflow-hidden bg-surface text-fg outline-none"
+        ref="contentRef"
+        tabindex="-1"
+        class="fixed flex flex-col overflow-hidden overscroll-contain bg-surface text-fg outline-none"
         :class="
           fullscreen
             ? 'inset-0 h-[100dvh] max-h-[100dvh] w-[100dvw] rounded-none border-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
@@ -67,7 +180,13 @@ function handleInteractOutside(e) {
         :style="{ zIndex: zIndex + 1 }"
         @mousedown.stop
         @touchstart.stop
+        @click.stop
+        @dblclick.stop
+        @keydown="handleContentKeydown"
+        @keyup.stop
+        @keypress.stop
         @interact-outside="handleInteractOutside"
+        @escape-key-down.prevent
         @open-auto-focus.prevent
       >
         <div

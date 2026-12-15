@@ -5,6 +5,8 @@
  * 以便上游变更时只需修改这一处。
  */
 
+import { hasActiveModal } from '../shared/overlay-guard.js';
+
 export function getContext() {
   return SillyTavern.getContext();
 }
@@ -264,7 +266,7 @@ export function isNativeBusy() {
 }
 
 export function isPopupOpen() {
-  return Boolean(getContext().Popup?.util?.isPopupOpen?.());
+  return Boolean(getContext().Popup?.util?.isPopupOpen?.()) || hasActiveModal();
 }
 
 export function shouldSendOnEnter() {

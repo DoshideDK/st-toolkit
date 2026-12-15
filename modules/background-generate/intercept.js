@@ -1,4 +1,5 @@
 import { st } from '../../core/st-bridge.js';
+import { shouldBlockHostInteraction } from '../../shared/overlay-guard.js';
 import { isInputElementFocused, promoteJQueryEventHandlers } from '../../shared/utils.js';
 import {
   LOG,
@@ -86,6 +87,7 @@ function hasExistingNextSwipe() {
 
 function onDocumentKeyDown(e) {
   if (e.isComposing) return;
+  if (shouldBlockHostInteraction(e)) return;
 
   // 1. Enter / Ctrl+Enter 发送与重生成
   if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey) {
@@ -152,7 +154,8 @@ function onDocumentKeyDown(e) {
 
   // 2. 键盘左右箭头
   if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    if (isInputElementFocused()) return;
+    if (st.isPopupOpen()) return;
+    if (isInputElementFocused({ event: e })) return;
     if (String($('#send_textarea').val() ?? '') !== '') return;
     if ($('#character_popup').is(':visible')) return;
     if ($('#shadow_select_chat_popup').is(':visible')) return;

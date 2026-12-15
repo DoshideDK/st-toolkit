@@ -136,18 +136,26 @@ function handleKeydown(e) {
   const list = displayEntries.value;
   if (e.key === 'ArrowDown') {
     e.preventDefault();
+    e.stopPropagation();
     if (list.length > 0) highlightIndex.value = (highlightIndex.value + 1) % list.length;
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
+    e.stopPropagation();
     if (list.length > 0) highlightIndex.value = (highlightIndex.value - 1 + list.length) % list.length;
   } else if (e.key === 'Enter') {
     e.preventDefault();
+    e.stopPropagation();
     const target = list[highlightIndex.value];
     if (target && !target.disabled) {
       selectValue(target.value);
     } else if (props.allowCustom && query.value.trim()) {
       selectValue(query.value.trim());
     }
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    open.value = false;
+    triggerRef.value?.focus?.({ preventScroll: true });
   }
 }
 </script>

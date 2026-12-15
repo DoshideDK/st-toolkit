@@ -8,6 +8,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { shouldBlockHostInteraction } from '../../shared/overlay-guard.js';
 import { savePrefixGhostsSnapshot, savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
 import { isInputElementFocused, promoteJQueryEventHandlers } from '../../shared/utils.js';
 import {
@@ -45,7 +46,8 @@ const EVENT_NS = `.${CSS_PREFIX}GlobalSwipe`;
 
 let activeCtx = null;
 
-const isSwipeInputFocused = () => isInputElementFocused({ allowIds: ['send_textarea'], includeVideo: true });
+const isSwipeInputFocused = (event = null) =>
+  isInputElementFocused({ allowIds: ['send_textarea'], includeVideo: true, event });
 
 /**
  * 判断元素与其所在楼层之间是否存在横向可滚动容器（如代码块、宽表格），
@@ -288,7 +290,8 @@ function bindHoverKeyboardSwipe(modCtx) {
   const onKeyDown = e => {
     if (e.isComposing || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    if (isSwipeInputFocused()) return;
+    if (shouldBlockHostInteraction(e)) return;
+    if (isSwipeInputFocused(e)) return;
     if (String($('#send_textarea').val() ?? '') !== '') return;
     if (modCtx.st.isPopupOpen()) return;
     if ($('#character_popup').is(':visible')) return;
@@ -363,8 +366,9 @@ function bindTouchSwipe(modCtx) {
     const stCtx = modCtx.st.getContext();
     if (stCtx?.powerUserSettings?.gestures === false) return;
     if (!Array.isArray(stCtx?.chat) || stCtx.chat.length === 0) return;
+    if (shouldBlockHostInteraction(e)) return;
     if (modCtx.st.isPopupOpen()) return;
-    if ($('#curEditTextarea').length > 0 || isSwipeInputFocused()) return;
+    if ($('#curEditTextarea').length > 0 || isSwipeInputFocused(e)) return;
 
     const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!targetEl || !targetEl.closest('#sheld')) return;

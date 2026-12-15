@@ -60,6 +60,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close']);
+const windowRef = ref(null);
 const fileInputRef = ref(null);
 const duplicateInputRef = ref(null);
 
@@ -499,6 +500,11 @@ watch(
     if (isOpen) {
       syncFromSettings();
       clampCurrentRect();
+      nextTick(() => {
+        if (props.open && windowRef.value && !windowRef.value.contains(windowRef.value.getRootNode?.()?.activeElement)) {
+          windowRef.value.focus?.({ preventScroll: true });
+        }
+      });
       await refreshWorldbookState().catch(err => notify(formatError(err), 'error'));
     } else {
       state.editorModal = null;
@@ -528,7 +534,9 @@ watch(
 <template>
   <section
     v-if="open"
-    class="wbm-window stk-pop-in fixed z-[10020] flex flex-col overflow-hidden"
+    ref="windowRef"
+    tabindex="-1"
+    class="wbm-window stk-pop-in fixed z-[10020] flex flex-col overflow-hidden overscroll-contain outline-none"
     :class="draggingWindow ? 'is-dragging select-none' : ''"
     :style="{
       left: `${winRect.x}px`,
@@ -538,6 +546,8 @@ watch(
     }"
     @mousedown.stop
     @touchstart.stop
+    @click.stop
+    @dblclick.stop
   >
     <header
       class="wbm-header flex items-center gap-3.5 px-4 py-3.5 cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"

@@ -3,6 +3,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, inject, nextTick, onMounted } from 'vue';
 import { mountShadowApp, PORTAL_TARGET_KEY } from '../shared/vue-host.js';
+import { getDeepActiveElement, isInputElementFocused } from '../shared/utils.js';
+import { hasActiveModal, shouldBlockHostInteraction } from '../shared/overlay-guard.js';
+import StkDialog from '../shared/ui/StkDialog.vue';
 import BranchExplorerModal from '../modules/branch-explorer/BranchExplorerModal.vue';
 import { createBranchExplorerUI } from '../modules/branch-explorer/ui.js';
 import SnapshotManagerWindow from '../modules/snapshot-manager/SnapshotManagerWindow.vue';
@@ -1191,5 +1194,264 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(sendForm.classList.contains('stk-has-mobile-capsule')).toBe(false);
     sendForm.remove();
     window.matchMedia = origMatchMedia;
+  });
+});
+
+describe('弹窗与 Shadow DOM 交互隔离守卫', () => {
+  it('getDeepActiveElement 与 isInputElementFocused 穿透 Shadow DOM 识别输入框，分支搜索器内按右键不触发宿主 Swipe 且光标正常移动', async () => {
+    const sendTextarea = document.createElement('textarea');
+    sendTextarea.id = 'send_textarea';
+    document.body.appendChild(sendTextarea);
+    sendTextarea.focus();
+    expect(isInputElementFocused({ allowIds: ['send_textarea'] })).toBe(false);
+
+    const stDocKeydown = vi.fn();
+    const captureHostSwipe = vi.fn();
+    const onCaptureWindowKeydown = e => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      if (shouldBlockHostInteraction(e) || isInputElementFocused({ allowIds: ['send_textarea'], event: e })) return;
+      e.preventDefault();
+      captureHostSwipe(e.key);
+    };
+
+    document.addEventListener('keydown', stDocKeydown);
+    window.addEventListener('keydown', onCaptureWindowKeydown, true);
+
+    const ctx = {
+      settings: { includeReasoning: false, sortBy: 'relevance' },
+      saveSettings: vi.fn(),
+      getService: () => null,
+      st: {
+        getContext: () => ({
+          chat: [{ name: 'Bot', is_user: false, mes: 'hello world', swipe_id: 0, swipes: ['hello world'] }],
+          characters: [{ name: 'Bot', avatar: 'bot.png', chat: 'c1.jsonl' }],
+          characterId: 0,
+          groupId: null,
+          getCurrentChatId: () => 'c1.jsonl',
+        }),
+      },
+    };
+
+    const ui = createBranchExplorerUI(ctx);
+    ui.open({ focusSearch: true });
+    await flushTicks(6);
+
+    expect(hasActiveModal()).toBe(true);
+    const host = document.getElementById('stk_be_shadow_host');
+    const searchInput = host?.shadowRoot?.querySelector('input.stk-input');
+    expect(searchInput).toBeTruthy();
+    searchInput.focus();
+    expect(getDeepActiveElement(document)).toBe(searchInput);
+    expect(isInputElementFocused({ allowIds: ['send_textarea'] })).toBe(true);
+
+    const arrowEvt = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true, cancelable: true });
+    searchInput.dispatchEvent(arrowEvt);
+
+    // 不被全局 Swipe 捕获拦截，保留输入框默认光标移动，且绝不冒泡到酒馆原生 document 监听
+    expect(arrowEvt.defaultPrevented).toBe(false);
+    expect(captureHostSwipe).not.toHaveBeenCalled();
+    expect(stDocKeydown).not.toHaveBeenCalled();
+
+    ui.close();
+    await flushTicks(4);
+    expect(hasActiveModal()).toBe(false);
+
+    // 关闭弹窗后，回到酒馆页面按方向键恢复正常
+    sendTextarea.focus();
+    const hostArrowEvt = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    sendTextarea.dispatchEvent(hostArrowEvt);
+    expect(captureHostSwipe).toHaveBeenCalledWith('ArrowRight');
+
+    ui.destroy();
+    window.removeEventListener('keydown', onCaptureWindowKeydown, true);
+    document.removeEventListener('keydown', stDocKeydown);
+    sendTextarea.remove();
+  });
+
+  it('StkDialog 打开时彻底屏蔽酒馆原生键盘、移动端滑动手势与背景滚轮，支持嵌套 Escape 仅关闭顶层且不泄漏至酒馆', async () => {
+    const stTextarea = document.createElement('textarea');
+    stTextarea.id = 'send_textarea';
+    document.body.appendChild(stTextarea);
+    stTextarea.focus();
+
+    const stDocKeydown = vi.fn();
+    const stDocSwipe = vi.fn();
+    const stDocWheel = vi.fn();
+    document.addEventListener('keydown', stDocKeydown);
+    document.addEventListener('swiped-left', stDocSwipe);
+    document.addEventListener('wheel', stDocWheel);
+
+    const onCloseParent = vi.fn();
+    const onCloseChild = vi.fn();
+
+    const HostComp = defineComponent({
+      props: { parentOpen: Boolean, childOpen: Boolean },
+      setup(props) {
+        return () =>
+          h('div', [
+            h(
+              StkDialog,
+              {
+                open: props.parentOpen,
+                title: '父弹窗',
+                'onUpdate:open': v => {
+                  if (!v) onCloseParent();
+                },
+              },
+              {
+                default: () => h('div', [h('button', { class: 'p-btn-1', type: 'button' }, 'A'), h('button', { class: 'p-btn-2', type: 'button' }, 'B')]),
+              },
+            ),
+            h(
+              StkDialog,
+              {
+                open: props.childOpen,
+                title: '子弹窗',
+                'onUpdate:open': v => {
+                  if (!v) onCloseChild();
+                },
+              },
+              {
+                default: () => h('div', [h('input', { class: 'child-input', type: 'text' })]),
+              },
+            ),
+          ]);
+      },
+    });
+
+    const handle = mountShadowApp(
+      HostComp,
+      { parentOpen: true, childOpen: false },
+      { id: 'test_modal_guard_host', injectCss: false, isolateKeyboard: 'always' },
+    );
+    await flushTicks(6);
+
+    expect(hasActiveModal()).toBe(true);
+
+    // 即使事件从酒馆原生 DOM 派发，模态守卫也会在捕获阶段截停，绝不触发酒馆监听
+    const leakedArrow = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    stTextarea.dispatchEvent(leakedArrow);
+    expect(leakedArrow.defaultPrevented).toBe(true);
+    expect(stDocKeydown).not.toHaveBeenCalled();
+
+    const leakedCtrlEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(leakedCtrlEnter);
+    expect(stDocKeydown).not.toHaveBeenCalled();
+
+    const leakedSwipe = new CustomEvent('swiped-left', { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(leakedSwipe);
+    expect(leakedSwipe.defaultPrevented).toBe(true);
+    expect(stDocSwipe).not.toHaveBeenCalled();
+
+    // 遮罩层滚轮事件阻止穿透到底层聊天区
+    const backdrop = handle.shadowRoot.querySelector('.fixed.inset-0');
+    expect(backdrop).toBeTruthy();
+    const wheelEvt = new WheelEvent('wheel', { deltaY: 100, bubbles: true, composed: true, cancelable: true });
+    backdrop.dispatchEvent(wheelEvt);
+    expect(wheelEvt.defaultPrevented).toBe(true);
+    expect(stDocWheel).not.toHaveBeenCalled();
+
+    // 打开嵌套子弹窗后按 Escape：只关闭子弹窗，不关闭父弹窗，且不泄漏到酒馆
+    handle.updateProps({ parentOpen: true, childOpen: true });
+    await flushTicks(6);
+    const childInput = handle.shadowRoot.querySelector('.child-input');
+    expect(childInput).toBeTruthy();
+    childInput.focus();
+
+    const escChild = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true });
+    childInput.dispatchEvent(escChild);
+    expect(onCloseChild).toHaveBeenCalledTimes(1);
+    expect(onCloseParent).not.toHaveBeenCalled();
+    expect(stDocKeydown).not.toHaveBeenCalled();
+
+    // 卸载子弹窗后按 Escape（即使焦点在 body）：关闭父弹窗，且不泄漏到酒馆
+    handle.updateProps({ parentOpen: true, childOpen: false });
+    await flushTicks(4);
+    const escParent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(escParent);
+    expect(onCloseParent).toHaveBeenCalledTimes(1);
+    expect(stDocKeydown).not.toHaveBeenCalled();
+
+    // 全部关闭后释放全局守卫，酒馆原生监听恢复接收事件
+    handle.updateProps({ parentOpen: false, childOpen: false });
+    await flushTicks(4);
+    expect(hasActiveModal()).toBe(false);
+
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(stDocKeydown).toHaveBeenCalledTimes(1);
+
+    handle.unmount();
+    document.removeEventListener('keydown', stDocKeydown);
+    document.removeEventListener('swiped-left', stDocSwipe);
+    document.removeEventListener('wheel', stDocWheel);
+    stTextarea.remove();
+  });
+
+  it('SnapshotManagerWindow 聚焦浮窗任意控件时彻底隔离键盘事件，切回酒馆界面后恢复', async () => {
+    const prevST = globalThis.SillyTavern;
+    const mockStCtx = {
+      worldNames: [],
+      characters: [],
+      characterId: -1,
+      extensionSettings: {},
+    };
+    globalThis.SillyTavern = { getContext: () => mockStCtx };
+
+    const stDocKeydown = vi.fn();
+    document.addEventListener('keydown', stDocKeydown);
+
+    const stInput = document.createElement('textarea');
+    stInput.id = 'send_textarea';
+    document.body.appendChild(stInput);
+
+    const ctx = {
+      settings: {
+        activeTab: 'worldbooks',
+        worldbookPresets: [],
+        connectionSnapshots: [],
+        characterSnapshots: [],
+      },
+      saveSettings: vi.fn(),
+      st: {
+        getContext: () => mockStCtx,
+      },
+    };
+
+    const ui = createSnapshotManagerUI(ctx);
+    try {
+      ui.open();
+      await flushTicks(6);
+
+      const host = document.getElementById('stk_wbm_shadow_host');
+      const winEl = host?.shadowRoot?.querySelector('section.wbm-window');
+      expect(winEl).toBeTruthy();
+      expect(winEl.getAttribute('tabindex')).toBe('-1');
+
+      // 聚焦浮窗内的非输入按钮按方向键与 Escape，均应拦截在浮窗内且阻断宿主交互
+      const tabBtn = host.shadowRoot.querySelector('button.wbm-tab');
+      expect(tabBtn).toBeTruthy();
+      tabBtn.focus();
+      expect(shouldBlockHostInteraction()).toBe(true);
+
+      const arrowOnTab = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true, cancelable: true });
+      tabBtn.dispatchEvent(arrowOnTab);
+      expect(stDocKeydown).not.toHaveBeenCalled();
+
+      // 用户主动点回酒馆原生输入框时，浮窗虽仍打开但不再阻断酒馆操作
+      stInput.focus();
+      expect(shouldBlockHostInteraction()).toBe(false);
+      stInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      expect(stDocKeydown).toHaveBeenCalledTimes(1);
+    } finally {
+      ui.destroy();
+      document.removeEventListener('keydown', stDocKeydown);
+      stInput.remove();
+      globalThis.SillyTavern = prevST;
+    }
   });
 });
