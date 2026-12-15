@@ -11,6 +11,7 @@ import {
   markRecentReadForChat,
   normalizeCapsuleExtra,
   normalizeMaxRecent,
+  notifyState,
   recentTasks,
   recordRecentTask,
   runtime,
@@ -164,6 +165,59 @@ test('isLiveBranchBusy 与 markRecentReadForChat：隐藏分支/非激活 Swipe 
     tasks.clear();
     clearRecentTasks();
     runtime.settings = prevSettings;
+  }
+});
+
+test('notifyState：同步 body[data-bg-generating] 宿主状态属性以驱动发送/停止/排队按钮显隐', async () => {
+  tasks.clear();
+  const prevDoc = globalThis.document;
+  globalThis.document = { body: { dataset: {} } };
+
+  const chat = [
+    {
+      name: 'AI',
+      is_user: false,
+      mes: 'streaming...',
+      swipe_id: 0,
+      swipes: ['streaming...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: 't_live' }],
+    },
+  ];
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_bg_attr',
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_bg_attr' }],
+    chat,
+  };
+  const chatKey = 'char:alice.png:chat_bg_attr';
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      tasks.set('t_live', { id: 't_live', chatKey, status: 'streaming' });
+      notifyState(chatKey);
+      assert.equal(globalThis.document.body.dataset.bgGenerating, 'true');
+
+      // 切到其他聊天时当前画面无活跃任务 -> 移除属性
+      stCtx.chatId = 'chat_other';
+      stCtx.characters[0].chat = 'chat_other';
+      notifyState(chatKey);
+      assert.equal('bgGenerating' in globalThis.document.body.dataset, false);
+
+      // 切回原聊天 -> 恢复属性
+      stCtx.chatId = 'chat_bg_attr';
+      stCtx.characters[0].chat = 'chat_bg_attr';
+      notifyState(chatKey);
+      assert.equal(globalThis.document.body.dataset.bgGenerating, 'true');
+
+      // 任务结束 -> 移除属性
+      tasks.delete('t_live');
+      notifyState(chatKey);
+      assert.equal('bgGenerating' in globalThis.document.body.dataset, false);
+    });
+  } finally {
+    tasks.clear();
+    globalThis.document = prevDoc;
   }
 });
 
@@ -463,5 +517,58 @@ test('markRecentReadForChat：以单条 Swipe 为独立单位，读某 Swipe 不
   } finally {
     clearRecentTasks();
     runtime.settings = prevSettings;
+  }
+});
+
+test('notifyState：同步 body[data-bg-generating] 宿主状态属性以驱动发送/停止/排队按钮显隐', async () => {
+  tasks.clear();
+  const prevDoc = globalThis.document;
+  globalThis.document = { body: { dataset: {} } };
+
+  const chat = [
+    {
+      name: 'AI',
+      is_user: false,
+      mes: 'streaming...',
+      swipe_id: 0,
+      swipes: ['streaming...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: 't_live' }],
+    },
+  ];
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_bg_attr',
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_bg_attr' }],
+    chat,
+  };
+  const chatKey = 'char:alice.png:chat_bg_attr';
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      tasks.set('t_live', { id: 't_live', chatKey, status: 'streaming' });
+      notifyState(chatKey);
+      assert.equal(globalThis.document.body.dataset.bgGenerating, 'true');
+
+      // 切到其他聊天时当前画面无活跃任务 -> 移除属性
+      stCtx.chatId = 'chat_other';
+      stCtx.characters[0].chat = 'chat_other';
+      notifyState(chatKey);
+      assert.equal('bgGenerating' in globalThis.document.body.dataset, false);
+
+      // 切回原聊天 -> 恢复属性
+      stCtx.chatId = 'chat_bg_attr';
+      stCtx.characters[0].chat = 'chat_bg_attr';
+      notifyState(chatKey);
+      assert.equal(globalThis.document.body.dataset.bgGenerating, 'true');
+
+      // 任务结束 -> 移除属性
+      tasks.delete('t_live');
+      notifyState(chatKey);
+      assert.equal('bgGenerating' in globalThis.document.body.dataset, false);
+    });
+  } finally {
+    tasks.clear();
+    globalThis.document = prevDoc;
   }
 });

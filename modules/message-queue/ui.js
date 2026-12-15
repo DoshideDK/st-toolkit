@@ -17,6 +17,8 @@ function ensureBarContainer() {
   bar = document.createElement('div');
   bar.id = BAR_ID;
   bar.style.width = '100%';
+  bar.style.minWidth = '0';
+  bar.style.boxSizing = 'border-box';
   bar.style.display = 'none';
   if (nonQR && nonQR.parentElement) {
     nonQR.before(bar);
@@ -37,6 +39,7 @@ export function mountQueueUI({ onAction, onEnqueue }) {
         id: 'stk_mq_bar_shadow_host',
         target: bar,
         isolateKeyboard: 'none',
+        layout: 'flex-col',
       },
     );
   }

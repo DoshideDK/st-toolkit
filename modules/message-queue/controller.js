@@ -136,6 +136,17 @@ export function createMessageQueueModule({
     return true;
   }
 
+  function shouldQueueCurrentInput() {
+    if (!modCtx) return false;
+    const state = store.getState(modCtx);
+    return (
+      dispatcher.isGenerating() ||
+      Boolean(dispatcher.getActiveDispatch()) ||
+      state.dispatching ||
+      (!state.paused && state.items.length > 0)
+    );
+  }
+
   function onDocumentKeyDown(e) {
     if (!modCtx) return;
     if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) {
@@ -149,17 +160,30 @@ export function createMessageQueueModule({
       return;
     }
 
-    const state = store.getState(modCtx);
-    const shouldQueue =
-      dispatcher.isGenerating() ||
-      Boolean(dispatcher.getActiveDispatch()) ||
-      state.dispatching ||
-      (!state.paused && state.items.length > 0);
-    if (!shouldQueue) {
+    if (!shouldQueueCurrentInput()) {
       return;
     }
 
     if (!String($(taEl).val()).trim()) {
+      return;
+    }
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    enqueueFromTextarea();
+  }
+
+  function onDocumentClickCapture(e) {
+    if (!modCtx || dispatcher.isSelfTriggeringSend()) return;
+    const target = e.target;
+    const targetEl = typeof target?.closest === 'function' ? target : target?.parentElement;
+    if (!targetEl || typeof targetEl.closest !== 'function' || !targetEl.closest('#send_but')) {
+      return;
+    }
+    if (modCtx.st.isPopupOpen() || !shouldQueueCurrentInput()) {
+      return;
+    }
+    if (!String($('#send_textarea').val() ?? '').trim()) {
       return;
     }
 
@@ -291,6 +315,7 @@ export function createMessageQueueModule({
 
   const service = {
     getQueueSnapshot: () => store.getSnapshot(modCtx),
+    shouldQueueInput: () => shouldQueueCurrentInput(),
     togglePauseSlot: togglePauseBySlot,
     removeItem: removeItemBySlot,
     clearSlot: clearSlotByKey,
@@ -319,6 +344,8 @@ export function createMessageQueueModule({
 
       document.addEventListener('keydown', onDocumentKeyDown, true);
       ctx.onCleanup(() => document.removeEventListener('keydown', onDocumentKeyDown, true));
+      document.addEventListener('click', onDocumentClickCapture, true);
+      ctx.onCleanup(() => document.removeEventListener('click', onDocumentClickCapture, true));
 
       const bodyObserver = new MutationObserver(() => {
         const ready = dispatcher.isSendButtonReady();

@@ -644,6 +644,10 @@ describe('Vue + Shadow DOM 静态回归门禁', () => {
     if (baseImportIdx === -1 || unoImportIdx === -1 || baseImportIdx > unoImportIdx) {
       violations.push('shared/vue-host.js: 须在 virtual:uno.css 之前导入 ./shadow-base.css');
     }
+    const bgState = fs.readFileSync(path.join(repoRoot, 'modules/background-generate/state.js'), 'utf8');
+    if (!bgState.includes('dataset.bgGenerating')) {
+      violations.push('modules/background-generate/state.js: 须同步 document.body.dataset.bgGenerating 以驱动宿主发送/停止/排队按钮 CSS');
+    }
     expect(violations).toEqual([]);
   });
 });

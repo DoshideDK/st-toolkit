@@ -30,6 +30,7 @@ export function createQueueDispatcher({ store, getModCtx, onRenderBar }) {
   let watchTimer = null;
   let retryTimer = null;
   let activeDispatch = null;
+  let selfTriggeringSend = false;
 
   function isSendButtonReady() {
     const modCtx = getModCtx();
@@ -294,7 +295,12 @@ export function createQueueDispatcher({ store, getModCtx, onRenderBar }) {
     }
     const sendBut = document.getElementById('send_but');
     if (!sendBut) return;
-    $('#send_but').trigger('click');
+    selfTriggeringSend = true;
+    try {
+      $('#send_but').trigger('click');
+    } finally {
+      selfTriggeringSend = false;
+    }
   }
 
   function scheduleRetryCheck() {
@@ -430,6 +436,7 @@ export function createQueueDispatcher({ store, getModCtx, onRenderBar }) {
 
   return {
     getActiveDispatch: () => activeDispatch,
+    isSelfTriggeringSend: () => selfTriggeringSend,
     hasPendingDispatchTimer: () => dispatchTimer !== null,
     isSendButtonReady,
     isGenerating,

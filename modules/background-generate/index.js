@@ -187,6 +187,9 @@ export default {
     onCleanup(() => {
       runtime.getService = null;
       runtime.settings = null;
+      if (typeof document !== 'undefined' && document.body) {
+        delete document.body.dataset.bgGenerating;
+      }
     });
     loadStyle(STYLE_URL);
 

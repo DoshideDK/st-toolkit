@@ -711,3 +711,128 @@ test('reconcileQueueWithActive：任务交接期去重队首并标记待交接�
   assert.equal(phase3.queueSnap.slots.length, 0);
 });
 
+test('message-queue：iOS 点击 #send_but 在后台生成或队列未暂停期间同样拦截入队，与 PC 按 Enter 一致', async () => {
+  const renderedBars = [];
+  const mqMod = createMessageQueueModule({
+    renderBar: payload => renderedBars.push({ count: payload.state.items.length, texts: payload.state.items.map(i => i.text) }),
+  });
+
+  const charA = { name: 'Alice', avatar: 'alice.png', chat: 'chatA' };
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    mainApi: 'openai',
+    onlineStatus: 'connected',
+    name1: 'UserA',
+    characters: [charA],
+    chat: [{ name: 'Alice', is_user: false, mes: '' }],
+    powerUserSettings: {},
+    extensionPrompts: {},
+    eventTypes: {},
+    getCurrentChatId: () => 'chatA',
+  };
+
+  let bgBusy = true;
+  const bgService = {
+    isChatBusy: () => bgBusy,
+    getActiveLiveBranchTask: () =>
+      bgBusy ? { id: 'bg_ios_1', startedIso: '2026-12-15T06:00:00.000Z', finishedIso: '' } : null,
+    getActiveTasksForChat: () => (bgBusy ? [{ id: 'bg_ios_1' }] : []),
+    submitSendAfterTask: async () => ({ taskId: 'bg_ios_2', startedIso: '2026-12-15T06:01:00.000Z' }),
+  };
+
+  const cleanupFns = [];
+  const modCtx = {
+    id: 'message-queue',
+    bus,
+    settings: { enabled: true },
+    st: {
+      getContext: () => stCtx,
+      on: () => () => {},
+      computeCurrentChatKey: () => 'char:alice.png:chatA',
+      getCurrentChatFileName: () => 'chatA',
+      makeChatKey: (a, f) => `char:${a}:${f}`,
+      isSingleCharChatReady: () => true,
+      isNativeBusy: () => false,
+      isPopupOpen: () => false,
+      shouldSendOnEnter: () => false,
+    },
+    getService: id => (id === 'background-generate' ? bgService : null),
+    loadStyle: () => {},
+    onCleanup: fn => cleanupFns.push(fn),
+  };
+
+  await withDomAndGlobals(stCtx, async ({ setTextarea }) => {
+    let clickHandler = null;
+    globalThis.document.addEventListener = (type, fn) => {
+      if (type === 'click') clickHandler = fn;
+    };
+    const fakeSendBtn = {
+      id: 'send_but',
+      classList: { contains: () => false },
+      closest: sel => (sel === '#send_but' ? fakeSendBtn : null),
+    };
+    globalThis.document.getElementById = id => (id === 'send_but' ? fakeSendBtn : null);
+
+    mqMod.enable(modCtx);
+    try {
+      assert.equal(typeof clickHandler, 'function');
+      assert.equal(mqMod.service.shouldQueueInput(), true);
+
+      setTextarea('iOS 排队消息 1');
+      let prevented = false;
+      let stopped = false;
+      clickHandler({
+        target: fakeSendBtn,
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopImmediatePropagation: () => {
+          stopped = true;
+        },
+      });
+
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+      const snap = mqMod.service.getQueueSnapshot();
+      assert.equal(snap.totalCount, 1);
+      assert.equal(snap.slots[0].items[0].text, 'iOS 排队消息 1');
+      assert.equal(renderedBars[renderedBars.length - 1].count, 1);
+
+      // 即使后台任务刚切换为空闲、仍有未暂停队列项时，再次点击 #send_but 依然顺序入队
+      bgBusy = false;
+      assert.equal(mqMod.service.shouldQueueInput(), true);
+      setTextarea('iOS 排队消息 2');
+      let prevented2 = false;
+      clickHandler({
+        target: fakeSendBtn,
+        preventDefault: () => {
+          prevented2 = true;
+        },
+        stopImmediatePropagation: () => {},
+      });
+      assert.equal(prevented2, true);
+      assert.equal(mqMod.service.getQueueSnapshot().totalCount, 2);
+
+      // 等待队首自动续发落地，清空剩余队列且空闲后，#send_but 不再被消息队列拦截
+      await new Promise(r => setTimeout(r, 10));
+      mqMod.service.clearSlot(snap.slots[0].slotKey);
+      assert.equal(mqMod.service.shouldQueueInput(), false);
+      setTextarea('空闲直接发送');
+      let prevented3 = false;
+      clickHandler({
+        target: fakeSendBtn,
+        preventDefault: () => {
+          prevented3 = true;
+        },
+        stopImmediatePropagation: () => {},
+      });
+      assert.equal(prevented3, false);
+    } finally {
+      for (const fn of cleanupFns.reverse()) fn();
+      mqMod.disable();
+    }
+  });
+});
+
+

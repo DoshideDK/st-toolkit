@@ -338,7 +338,7 @@ export function markRecentReadForChat(chatKey, { mesId = null } = {}) {
 }
 
 /**
- * 通过内部事件总线同步后台生成状态。
+ * 同步 body[data-bg-generating] 宿主状态属性并通过内部事件总线广播后台生成状态。
  */
 export function notifyState(chatKey) {
   const currentKey = st.computeCurrentChatKey();
@@ -346,6 +346,14 @@ export function notifyState(chatKey) {
   const chatActiveCount = getActiveTasksForChat(targetKey).length;
   const currentBusy = isLiveBranchBusy(currentKey);
   const totalActive = getActiveTasks().length;
+
+  if (typeof document !== 'undefined' && document.body) {
+    if (currentBusy) {
+      document.body.dataset.bgGenerating = 'true';
+    } else {
+      delete document.body.dataset.bgGenerating;
+    }
+  }
 
   bus.emit('bg:state', {
     chatKey: targetKey,

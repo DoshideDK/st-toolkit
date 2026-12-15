@@ -123,7 +123,11 @@ function onDocumentKeyDown(e) {
     if (!taEl || document.activeElement !== taEl) return;
 
     const text = String($(taEl).val() ?? '');
-    if (runtime.isSendStarting || (isLiveBranchBusy(st.computeCurrentChatKey()) && !text.trim())) {
+    const mqService = runtime.getService?.('message-queue');
+    if (text.trim() && mqService?.shouldQueueInput?.()) {
+      return;
+    }
+    if (runtime.isSendStarting || (isLiveBranchBusy(st.computeCurrentChatKey()) && (!text.trim() || !mqService))) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
@@ -201,7 +205,11 @@ function onDocumentClickCapture(e) {
   const sendBtn = targetEl.closest('#send_but');
   if (sendBtn) {
     const text = String($('#send_textarea').val() ?? '');
-    if (runtime.isSendStarting || (isLiveBranchBusy(st.computeCurrentChatKey()) && !text.trim())) {
+    const mqService = runtime.getService?.('message-queue');
+    if (text.trim() && mqService?.shouldQueueInput?.()) {
+      return;
+    }
+    if (runtime.isSendStarting || (isLiveBranchBusy(st.computeCurrentChatKey()) && (!text.trim() || !mqService))) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
