@@ -32,7 +32,6 @@
 ├── uno.config.mjs       # UnoCSS 主题变量与快捷类配置，presetWind3 兼容 Shadow DOM
 ├── .githooks/           # Git 钩子：pre-commit 自动验语法与并行测试，pre-push 自动编译发 dist
 ├── scripts/             # 本地测试与 dist 分支 fast-forward 发布脚本
-├── docs/                # 架构与重构记录，含 docs/refactor-plan.md
 ├── index.js             # 极薄入口：初始化 shared、注册模块、挂载设置面板
 ├── styles/panel.css     # 总设置面板极薄 Light DOM 外壳微调，内部运行于 Shadow DOM
 ├── core/                # 基础设施层，不含业务逻辑
