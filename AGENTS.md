@@ -99,4 +99,4 @@
 
 **严禁盲猜 SillyTavern 接口或写防御性探测代码**。涉及 ST 内部函数、事件触发时机、DOM 结构或 API 签名时，直接本地 `rg` / `read` 查阅：
 
-- **SillyTavern 源码**：`/app/SillyTavern`，前端核心在 `public/scripts/`，上下文导出在 `public/scripts/st-context.js`，扩展机制在 `public/scripts/extensions.js`，服务端扩展路由在 `src/endpoints/extensions.js`。
+- **SillyTavern 源码**：`~/dev/SillyTavern`，前端核心在 `public/scripts/`，上下文导出在 `public/scripts/st-context.js`，扩展机制在 `public/scripts/extensions.js`，服务端扩展路由在 `src/endpoints/extensions.js`。
