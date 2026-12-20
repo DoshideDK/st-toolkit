@@ -163,6 +163,11 @@ test('snapshot-manager/worldbook：collectWorldbookEntryStates 与 applyWorldboo
         '10': { uid: 10, disable: false, constant: false, selective: true, vectorized: false },
       },
     },
+    BookEmpty: {
+      entries: {
+        '20': { uid: 20, disable: true, constant: false, selective: true, vectorized: false },
+      },
+    },
   };
 
   const savedBooks = [];
@@ -177,7 +182,7 @@ test('snapshot-manager/worldbook：collectWorldbookEntryStates 与 applyWorldboo
   });
   globalThis.SillyTavern = {
     getContext: () => ({
-      getWorldInfoNames: () => ['BookA', 'BookB'],
+      getWorldInfoNames: () => ['BookA', 'BookB', 'BookEmpty'],
       loadWorldInfo: async name => worldInfoStore[name],
       saveWorldInfo: async (name, data, immediate) => {
         savedBooks.push({ name, immediate });
@@ -187,15 +192,43 @@ test('snapshot-manager/worldbook：collectWorldbookEntryStates 与 applyWorldboo
   };
 
   try {
-    const collected = await collectWorldbookEntryStates(['BookA', 'MissingBook'], ['BookA', 'BookB']);
+    // 白名单收集：仅记录已启用条目；全禁用的世界书仍保留空映射以便恢复时拦截新增条目
+    const collected = await collectWorldbookEntryStates(['BookA', 'BookEmpty', 'MissingBook'], ['BookA', 'BookB', 'BookEmpty']);
     assert.deepEqual(collected, {
       BookA: {
         0: { enabled: true, strategy: 'constant' },
-        1: { enabled: false, strategy: 'vectorized' },
       },
+      BookEmpty: {},
     });
 
-    // 应用快照：BookA 有改动应保存并重载，BookB 无改动不应保存，GhostBook 记入 missing
+    // 模拟拍照后在 BookA 和 BookEmpty 各自新建启用条目，并关闭原启用条目 0、开启原禁用条目 1
+    worldInfoStore.BookA.entries['0'].disable = true;
+    worldInfoStore.BookA.entries['1'].disable = false;
+    worldInfoStore.BookA.entries['2'] = { uid: 2, disable: false, constant: false, selective: true, vectorized: false };
+    worldInfoStore.BookEmpty.entries['21'] = { uid: 21, disable: false, constant: true, selective: false, vectorized: false };
+
+    const whitelistRes = await applyWorldbookSnapshot(
+      {
+        global: ['BookA', 'BookEmpty'],
+        recordEntries: true,
+        entryStates: collected,
+      },
+      ['BookA', 'BookB', 'BookEmpty'],
+    );
+
+    assert.deepEqual(selectedIndices, ['0', '2']);
+    assert.deepEqual(whitelistRes, { changedEntries: 4, missing: [] });
+    assert.equal(worldInfoStore.BookA.entries['0'].disable, false);
+    assert.equal(worldInfoStore.BookA.entries['0'].constant, true);
+    assert.equal(worldInfoStore.BookA.entries['1'].disable, true);
+    assert.equal(worldInfoStore.BookA.entries['2'].disable, true);
+    assert.equal(worldInfoStore.BookEmpty.entries['20'].disable, true);
+    assert.equal(worldInfoStore.BookEmpty.entries['21'].disable, true);
+
+    // 兼容历史快照（显式 enabled: false / boolean），且未记录的新增条目 2 同样按黑名单禁用
+    savedBooks.length = 0;
+    reloadedBooks.length = 0;
+    worldInfoStore.BookA.entries['2'].disable = false;
     const res = await applyWorldbookSnapshot(
       {
         global: ['BookA', 'GhostBook'],
@@ -210,20 +243,21 @@ test('snapshot-manager/worldbook：collectWorldbookEntryStates 与 applyWorldboo
           },
         },
       },
-      ['BookA', 'BookB'],
+      ['BookA', 'BookB', 'BookEmpty'],
     );
 
     assert.deepEqual(selectedIndices, ['0']);
-    assert.deepEqual(res, { changedEntries: 2, missing: ['GhostBook'] });
+    assert.deepEqual(res, { changedEntries: 3, missing: ['GhostBook'] });
     assert.deepEqual(savedBooks, [{ name: 'BookA', immediate: true }]);
     assert.deepEqual(reloadedBooks, ['BookA']);
 
-    // 验证 BookA 条目状态确实被更新
+    // 验证 BookA 条目状态确实被更新，未记录条目 2 已被禁用
     assert.equal(worldInfoStore.BookA.entries['0'].disable, true);
     assert.equal(worldInfoStore.BookA.entries['0'].constant, false);
     assert.equal(worldInfoStore.BookA.entries['0'].selective, true);
     assert.equal(worldInfoStore.BookA.entries['1'].disable, false);
     assert.equal(worldInfoStore.BookA.entries['1'].vectorized, true);
+    assert.equal(worldInfoStore.BookA.entries['2'].disable, true);
   } finally {
     globalThis.SillyTavern = prevST;
     globalThis.$ = prevJq;

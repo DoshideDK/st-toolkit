@@ -79,7 +79,7 @@ export async function setGlobalWorldbookNames(names) {
   $('#world_info').val(indices).trigger('change');
 }
 
-/** 收集指定世界书内所有条目的开关与触发模式（蓝/绿灯、向量化）。 */
+/** 仅收集指定世界书内已启用条目的状态（白名单模式：未记录的条目在恢复时一律禁用）。 */
 export async function collectWorldbookEntryStates(names, existingNames) {
   const ctx = st.getContext();
   const validSet = new Set(existingNames);
@@ -93,9 +93,9 @@ export async function collectWorldbookEntryStates(names, existingNames) {
       const stateMap = {};
       for (const entry of Object.values(data.entries)) {
         const uid = getEntryUid(entry);
-        if (uid === null) continue;
+        if (uid === null || !entryEnabled(entry)) continue;
         stateMap[uid] = {
-          enabled: entryEnabled(entry),
+          enabled: true,
           strategy: entryStrategyType(entry),
         };
       }
@@ -108,7 +108,8 @@ export async function collectWorldbookEntryStates(names, existingNames) {
 }
 
 /**
- * 应用一组世界书快照（全局世界书列表 + 可选条目开关/触发模式）。
+ * 应用一组世界书快照（全局世界书列表 + 可选条目白名单与触发模式）。
+ * 条目采用白名单恢复：仅记录启用条目，快照中未记录（含拍照后新建）的条目一律禁用。
  * 使用 saveWorldInfo(book, data, true) 立即落盘，避免跨书防抖覆盖。
  * 返回 { changedEntries, missing }。
  */
@@ -133,15 +134,17 @@ export async function applyWorldbookSnapshot(snapshot, existingNames) {
         let count = 0;
         for (const entry of Object.values(data.entries)) {
           const uid = getEntryUid(entry);
-          if (uid === null || !Object.prototype.hasOwnProperty.call(stateMap, uid)) continue;
-          const saved = parseSavedEntryState(stateMap[uid]);
+          if (uid === null) continue;
+          const hasSaved = Object.prototype.hasOwnProperty.call(stateMap, uid);
+          const saved = hasSaved ? parseSavedEntryState(stateMap[uid]) : null;
+          const targetEnabled = saved ? (typeof saved.enabled === 'boolean' ? saved.enabled : Boolean(saved.strategy)) : false;
           let changed = false;
 
-          if (typeof saved.enabled === 'boolean' && entryEnabled(entry) !== saved.enabled) {
-            entry.disable = !saved.enabled;
+          if (entryEnabled(entry) !== targetEnabled) {
+            entry.disable = !targetEnabled;
             changed = true;
           }
-          if (saved.strategy && entryStrategyType(entry) !== saved.strategy) {
+          if (saved?.strategy && entryStrategyType(entry) !== saved.strategy) {
             entry.constant = saved.strategy === 'constant';
             entry.selective = saved.strategy === 'selective';
             entry.vectorized = saved.strategy === 'vectorized';
