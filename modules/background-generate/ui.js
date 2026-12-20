@@ -108,7 +108,7 @@ function computeSnapshot() {
   return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount, queueSnap, hasPendingHandoff };
 }
 
-function buildPanelViewModel(profile) {
+function buildPanelViewModel() {
   const { active, currentKey, currentChat, activeLocations, unreadCount, queueSnap } = computeSnapshot();
   const now = Date.now();
 
@@ -171,8 +171,6 @@ function buildPanelViewModel(profile) {
     queuePausedCount: queueSnap.pausedCount || 0,
     recentItems,
     unreadCount,
-    activeLimit: profile.activeLimit ?? 5,
-    recentLimit: profile.recentLimit ?? 5,
     resetNonce: panelResetNonce,
   };
 }
@@ -274,9 +272,9 @@ export function mountUI() {
     onOpen: () => {
       panelResetNonce += 1;
     },
-    renderPanel: ({ panelEl, close, isMobile, profile, hasCustomSize, resetSize }) => {
+    renderPanel: ({ panelEl, close, isMobile, hasCustomSize, resetSize }) => {
       const vm = {
-        ...buildPanelViewModel(profile),
+        ...buildPanelViewModel(),
         canResetSize: !isMobile,
         hasCustomSize: Boolean(hasCustomSize),
       };

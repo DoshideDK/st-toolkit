@@ -9,8 +9,6 @@ const props = defineProps({
   queuePausedCount: { type: Number, default: 0 },
   recentItems: { type: Array, default: () => [] },
   unreadCount: { type: Number, default: 0 },
-  activeLimit: { type: Number, default: 5 },
-  recentLimit: { type: Number, default: 5 },
   resetNonce: { type: Number, default: 0 },
   canResetSize: { type: Boolean, default: false },
   hasCustomSize: { type: Boolean, default: false },
@@ -27,13 +25,11 @@ const props = defineProps({
 });
 
 const expanded = reactive({ queue: true, active: true, recent: true });
-const showAll = reactive({ queue: false, active: false, recent: false });
 
 watch(
   () => props.resetNonce,
   () => {
     expanded.queue = expanded.active = expanded.recent = true;
-    showAll.queue = showAll.active = showAll.recent = false;
   },
 );
 
@@ -52,29 +48,19 @@ const sections = computed(() => [
   {
     key: 'queue',
     items: props.queueItems,
-    limit: props.activeLimit,
-    collapsePrefix: '前',
     title: `待发队列 ${props.queueItems.length}${props.queuePausedCount > 0 ? ` · ${props.queuePausedCount}暂停` : ''}`,
   },
   {
     key: 'active',
     items: props.activeItems,
-    limit: props.activeLimit,
-    collapsePrefix: '最新',
     title: `进行中 ${props.activeItems.length}`,
   },
   {
     key: 'recent',
     items: props.recentItems,
-    limit: props.recentLimit,
-    collapsePrefix: '最新',
     title: `历史记录 ${props.recentItems.length}${props.unreadCount > 0 ? ` · ${props.unreadCount}未读` : ''}`,
   },
 ]);
-
-function visibleList(sec) {
-  return showAll[sec.key] ? sec.items : sec.items.slice(0, sec.limit);
-}
 
 function badgeClass(status) {
   if (status === 'done') return 'bg-emerald-400/16 text-[#6ee787]';
@@ -89,7 +75,6 @@ function badgeLabel(status) {
 }
 
 function handleClearRecent() {
-  showAll.recent = false;
   props.onClearRecent?.();
 }
 </script>
@@ -162,7 +147,7 @@ function handleClearRecent() {
               <div class="flex shrink-0 flex-col gap-1.5">
                 <template v-if="sec.key === 'queue'">
                   <div
-                    v-for="q in visibleList(sec)"
+                    v-for="q in sec.items"
                     :key="`${q.slotKey}_${q.itemId}`"
                     class="flex items-center gap-1.5 rounded-[6px] border-l-2 bg-white/[0.06] px-[7px] py-[5px] transition-colors cursor-pointer hover:bg-white/[0.11]"
                     :class="q.paused ? 'border-l-[#f0ad4e8c]' : 'border-l-[#6eb4ff8c]'"
@@ -201,7 +186,7 @@ function handleClearRecent() {
 
                 <template v-else-if="sec.key === 'active'">
                   <div
-                    v-for="t in visibleList(sec)"
+                    v-for="t in sec.items"
                     :key="t.id"
                     class="flex items-center gap-1.5 rounded-[6px] bg-white/[0.06] px-[7px] py-[5px] transition-colors cursor-pointer hover:bg-white/[0.11]"
                     :title="t.fileName"
@@ -224,7 +209,7 @@ function handleClearRecent() {
 
                 <template v-else>
                   <div
-                    v-for="r in visibleList(sec)"
+                    v-for="r in sec.items"
                     :key="r.id"
                     class="flex items-center gap-1.5 rounded-[6px] bg-white/[0.06] px-[7px] py-[5px] transition-colors cursor-pointer hover:bg-white/[0.11]"
                     :class="r.unread ? 'border-l-2 border-l-[#4a90e2]' : ''"
@@ -241,19 +226,6 @@ function handleClearRecent() {
                   </div>
                 </template>
               </div>
-
-              <button
-                v-if="sec.items.length > sec.limit"
-                type="button"
-                class="self-center rounded-full border border-white/14 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-fg-muted transition-colors cursor-pointer select-none hover:bg-white/10 hover:text-fg"
-                @click="showAll[sec.key] = !showAll[sec.key]"
-              >
-                {{
-                  showAll[sec.key]
-                    ? `收起至${sec.collapsePrefix} ${sec.limit} 条`
-                    : `展开其余 ${sec.items.length - sec.limit} 条`
-                }}
-              </button>
             </template>
           </template>
 

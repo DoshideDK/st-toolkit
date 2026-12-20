@@ -1038,10 +1038,12 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
         recentItems: [
           { id: 'r1', chName: 'Alice', fileName: 'c1', sub: '完成 · 20s前', status: 'done', unread: true },
           { id: 'r2', chName: 'Bob', fileName: 'c2', sub: '完成 · 1m前', status: 'done', unread: false },
+          { id: 'r3', chName: 'Cara', fileName: 'c3', sub: '完成 · 2m前', status: 'done', unread: false },
+          { id: 'r4', chName: 'Dan', fileName: 'c4', sub: '完成 · 3m前', status: 'done', unread: false },
+          { id: 'r5', chName: 'Eve', fileName: 'c5', sub: '完成 · 4m前', status: 'done', unread: false },
+          { id: 'r6', chName: 'Fay', fileName: 'c6', sub: '完成 · 5m前', status: 'done', unread: false },
         ],
         unreadCount: 1,
-        activeLimit: 5,
-        recentLimit: 5,
         onStopAll,
         onStopTask,
         onJumpActive,
@@ -1059,7 +1061,9 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(text).toContain('后台生成 · 1进行中 · 1队列');
     expect(text).toContain('待发队列 1');
     expect(text).toContain('进行中 1');
-    expect(text).toContain('历史记录 2 · 1未读');
+    expect(text).toContain('历史记录 6 · 1未读');
+    expect(text).toContain('Fay');
+    expect(text).not.toContain('展开其余');
 
     const unreadRow = handle.shadowRoot.querySelector('[title="c1"]:not(:has(button[title="中止该任务"]))');
     const readRow = handle.shadowRoot.querySelector('[title="c2"]');

@@ -103,7 +103,7 @@ function defaultWindowRect({ width: vw, height: vh }) {
   const maxW = Math.max(1, vw - gap * 2);
   const maxH = Math.max(1, vh - gap * 2);
   const width = mobile ? maxW : Math.min(700, maxW);
-  const height = mobile ? Math.min(620, maxH) : Math.min(maxH, Math.min(760, Math.max(520, Math.round(vh * 0.78))));
+  const height = mobile ? Math.min(620, maxH) : Math.min(maxH, Math.max(520, Math.round(vh * 0.82)));
   const x = mobile ? gap : Math.max(gap, vw - width - 28);
   const y = mobile ? gap : Math.max(gap, Math.round((vh - height) / 2));
   return { x, y, width, height };

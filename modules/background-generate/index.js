@@ -9,7 +9,6 @@ import { st } from '../../core/st-bridge.js';
 import { capsuleSettingsSchema } from '../../shared/floating-capsule.js';
 import {
   CAPSULE_DEFAULT_SETTINGS,
-  CAPSULE_EXTRA_DEFAULTS,
   DEFAULT_MAX_RECENT_TASKS,
   LOG,
   ensureCapsuleSettings,
@@ -22,7 +21,6 @@ import {
   isPreppingPrompt,
   loadPersistedRecentTasks,
   markRecentReadForChat,
-  normalizeCapsuleExtra,
   normalizeMaxRecent,
   notifyState,
   persistRecentTasks,
@@ -99,45 +97,11 @@ export default {
       ...capsuleSettingsSchema({
         settings: s,
         saveSettings: ctx.saveSettings,
-        extraDefaults: CAPSULE_EXTRA_DEFAULTS,
-        normalizeExtra: normalizeCapsuleExtra,
         onChange: ({ isCurrentDevice, resetPanelState }) => {
           if (!runtime.destroyed && runtime.settings && isCurrentDevice) {
             applyCapsuleSettings({ resetPanelState });
           }
         },
-        extraItems: ({ getProfile, save }) => [
-          {
-            type: 'numberPair',
-            label: '展开条数',
-            items: [
-              {
-                chipLabel: '进行中',
-                min: 1,
-                max: 50,
-                fallback: 5,
-                commit: 'change',
-                get: () => getProfile().activeLimit,
-                set: val => {
-                  getProfile().activeLimit = val;
-                  save(false);
-                },
-              },
-              {
-                chipLabel: '历史',
-                min: 1,
-                max: 50,
-                fallback: 5,
-                commit: 'change',
-                get: () => getProfile().recentLimit,
-                set: val => {
-                  getProfile().recentLimit = val;
-                  save(false);
-                },
-              },
-            ],
-          },
-        ],
       }),
       { type: 'divider' },
       {

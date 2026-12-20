@@ -11,35 +11,10 @@ export const MOD_VERSION = '0.4.0';
 export const DEFAULT_MAX_RECENT_TASKS = 50;
 const LEGACY_LOCAL_RECENT_KEY = `${CSS_PREFIX}_bg_recent_tasks_v1`;
 
-export const CAPSULE_EXTRA_DEFAULTS = Object.freeze({
-  activeLimit: 5,
-  recentLimit: 5,
-});
-
-export const CAPSULE_DEFAULT_SETTINGS = Object.freeze({
-  desktop: Object.freeze({ ...DEFAULT_CAPSULE_CONFIG.desktop, ...CAPSULE_EXTRA_DEFAULTS }),
-  mobile: Object.freeze({ ...DEFAULT_CAPSULE_CONFIG.mobile, ...CAPSULE_EXTRA_DEFAULTS }),
-});
-
-function normalizeLimit(val, fallback = 5) {
-  const n = Number.parseInt(val, 10);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(50, Math.max(1, n));
-}
-
-export function normalizeCapsuleExtra(raw, fallback = CAPSULE_EXTRA_DEFAULTS) {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  return {
-    activeLimit: normalizeLimit(src.activeLimit, fallback.activeLimit ?? 5),
-    recentLimit: normalizeLimit(src.recentLimit, fallback.recentLimit ?? 5),
-  };
-}
+export const CAPSULE_DEFAULT_SETTINGS = DEFAULT_CAPSULE_CONFIG;
 
 export function ensureCapsuleSettings(settings) {
-  return ensureCapsuleConfig(settings, {
-    extraDefaults: CAPSULE_EXTRA_DEFAULTS,
-    normalizeExtra: normalizeCapsuleExtra,
-  });
+  return ensureCapsuleConfig(settings);
 }
 
 /** 活跃后台任务表: Map<generationId, Task> */

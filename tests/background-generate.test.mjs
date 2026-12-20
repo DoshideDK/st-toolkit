@@ -10,7 +10,6 @@ import {
   isLiveBranchBusy,
   isPreppingPrompt,
   markRecentReadForChat,
-  normalizeCapsuleExtra,
   normalizeMaxRecent,
   notifyState,
   recentTasks,
@@ -361,14 +360,10 @@ test('persistTaskResult：同聊天隐藏分支静默落盘 + 跨聊天切走后
   }
 });
 
-test('normalizeMaxRecent 与 normalizeCapsuleExtra：非法输入与上下界夹取', () => {
+test('normalizeMaxRecent：非法输入与上下界夹取', () => {
   assert.equal(normalizeMaxRecent('not-a-number', 50), 50);
   assert.equal(normalizeMaxRecent(0), 1);
   assert.equal(normalizeMaxRecent(999), 200);
-  assert.deepEqual(normalizeCapsuleExtra({ activeLimit: -5, recentLimit: 999 }), {
-    activeLimit: 1,
-    recentLimit: 50,
-  });
 });
 
 test('markRecentReadForChat：以单条 Swipe 为独立单位，读某 Swipe 不连带误清同层/跨层/未命中/切走时的其他 Swipe 未读', async () => {
