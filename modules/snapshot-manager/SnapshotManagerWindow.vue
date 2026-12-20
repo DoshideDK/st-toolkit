@@ -553,7 +553,7 @@ watch(
     v-if="open"
     ref="windowRef"
     tabindex="-1"
-    class="wbm-window stk-pop-in fixed z-[10020] flex flex-col overflow-hidden overscroll-contain outline-none"
+    class="wbm-window stk-pop-in fixed z-[10020] flex flex-col overscroll-contain outline-none"
     :class="draggingWindow ? 'is-dragging select-none' : ''"
     :style="{
       left: `${winRect.x}px`,
@@ -566,6 +566,7 @@ watch(
     @click.stop
     @dblclick.stop
   >
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
     <header
       class="wbm-header flex items-center gap-3.5 px-4 py-3.5 cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"
       @pointerdown="e => startWindowPointer(e, 'move')"
@@ -749,6 +750,7 @@ watch(
       </span>
       <span class="tabular-nums">{{ DISPLAY_NAME }} · v{{ VERSION }}</span>
     </footer>
+    </div>
 
     <StkWindowHandles accent-color="#c9a25e" @start="startWindowPointer" />
   </section>

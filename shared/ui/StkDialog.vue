@@ -388,7 +388,7 @@ defineExpose({
       <DialogContent
         ref="contentRef"
         tabindex="-1"
-        class="fixed flex flex-col overflow-hidden overscroll-contain bg-surface text-fg outline-none"
+        class="fixed flex flex-col overscroll-contain bg-surface text-fg outline-none"
         :class="dialogClass"
         :style="dialogStyle"
         @mousedown.stop
@@ -402,6 +402,7 @@ defineExpose({
         @escape-key-down.prevent
         @open-auto-focus.prevent
       >
+        <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
         <div
           v-if="!hideHeader"
           class="flex items-center justify-between gap-3 border-b border-border-soft px-4 py-3 shrink-0"
@@ -466,6 +467,7 @@ defineExpose({
           class="flex items-center justify-end gap-2 border-t border-border-soft px-4 py-2.5 shrink-0"
         >
           <slot name="footer" />
+        </div>
         </div>
 
         <StkWindowHandles :disabled="!canResize" @start="startWindowPointer" />
