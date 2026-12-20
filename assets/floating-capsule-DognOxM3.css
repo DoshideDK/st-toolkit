@@ -106,7 +106,7 @@
   font-size: 12px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .stk-cap-panel.is-open {
@@ -125,34 +125,34 @@
 }
 
 .stk-cap-resize-w {
-  top: 10px;
-  bottom: 10px;
-  left: 0;
-  width: 5px;
+  top: 12px;
+  bottom: 12px;
+  left: -4px;
+  width: 8px;
   cursor: ew-resize;
 }
 
 .stk-cap-resize-n {
-  left: 10px;
-  right: 10px;
-  top: 0;
-  height: 5px;
+  left: 12px;
+  right: 12px;
+  top: -4px;
+  height: 8px;
   cursor: ns-resize;
 }
 
 .stk-cap-resize-nw {
-  top: 0;
-  left: 0;
-  width: 12px;
-  height: 12px;
+  top: -4px;
+  left: -4px;
+  width: 16px;
+  height: 16px;
   cursor: nwse-resize;
 }
 
 .stk-cap-resize-nw::after {
   content: '';
   position: absolute;
-  top: 4px;
-  left: 4px;
+  top: 8px;
+  left: 8px;
   width: 6px;
   height: 6px;
   border-top: 1.5px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.35));
