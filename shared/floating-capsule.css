@@ -113,9 +113,67 @@
   display: flex;
 }
 
+.stk-cap-panel.is-resizing {
+  user-select: none;
+}
+
+/* 桌面端浮层左侧/顶部/左上角自由缩放热区 */
+.stk-cap-resize {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+}
+
+.stk-cap-resize-w {
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.stk-cap-resize-n {
+  left: 10px;
+  right: 10px;
+  top: 0;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.stk-cap-resize-nw {
+  top: 0;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+.stk-cap-resize-nw::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 6px;
+  height: 6px;
+  border-top: 1.5px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.35));
+  border-left: 1.5px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.35));
+  opacity: 0.65;
+  pointer-events: none;
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.stk-cap-resize-nw:hover::after {
+  border-color: var(--SmartThemeQuoteColor, #6ea8fe);
+  opacity: 1;
+}
+
 /* 移动端适配（与 SillyTavern 1000px 断点一致） */
 @media screen and (max-width: 1000px) {
   #stk_capsule_dock_desktop {
+    display: none;
+  }
+
+  .stk-cap-resize {
     display: none;
   }
 

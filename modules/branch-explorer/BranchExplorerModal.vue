@@ -13,6 +13,7 @@ import {
   List,
   MessageSquare,
   Network,
+  RotateCcw,
   RotateCw,
   Search,
   SlidersHorizontal,
@@ -852,6 +853,25 @@ watch(
   },
 );
 
+const BRANCH_WINDOW_STATE_KEY = 'stk.window.branch-explorer.v1';
+
+function isInteractiveHeaderTarget(target) {
+  return Boolean(
+    target instanceof Element &&
+      target.closest('button, input, textarea, select, a, [role="button"], [role="tab"], [role="tablist"]'),
+  );
+}
+
+function onTopBarPointerDown(event, startDrag) {
+  if (isMobile.value || isInteractiveHeaderTarget(event.target)) return;
+  startDrag(event);
+}
+
+function onTopBarDblClick(event, resetWindow) {
+  if (isMobile.value || isInteractiveHeaderTarget(event.target)) return;
+  resetWindow();
+}
+
 onBeforeUnmount(() => {
   allChatsLoader.abort();
   allChatsLoader.clearCache();
@@ -860,16 +880,25 @@ onBeforeUnmount(() => {
 
 <template>
   <StkDialog
+    v-slot="{ startDrag, resetWindow, hasCustomRect }"
     :open="open"
     title="分支搜索器"
     :fullscreen="isMobile"
     :hide-header="true"
     :close-on-outside="!state.confirmModal"
     :z-index="10030"
+    :storage-key="BRANCH_WINDOW_STATE_KEY"
+    :min-width="520"
+    :min-height="360"
     content-class="w-[min(1240px,96vw)] h-[min(860px,90dvh)]"
     @update:open="val => { if (!val) emit('close'); }"
   >
-    <div class="relative z-20 flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0">
+    <div
+      class="relative z-20 flex flex-wrap items-center gap-2.5 border-b border-border-soft bg-white/[0.025] px-4 py-2.5 shrink-0"
+      :class="!isMobile ? 'cursor-grab active:cursor-grabbing select-none' : ''"
+      @pointerdown="e => onTopBarPointerDown(e, startDrag)"
+      @dblclick="e => onTopBarDblClick(e, resetWindow)"
+    >
       <div class="flex items-center gap-2 min-w-0">
         <GitBranch class="h-4 w-4 text-accent shrink-0" />
         <span class="text-sm font-bold text-fg whitespace-nowrap">分支搜索器</span>
@@ -1015,6 +1044,17 @@ onBeforeUnmount(() => {
         >
           <RotateCw class="h-3.5 w-3.5" :class="state.allChatsLoading ? 'animate-spin' : ''" />
         </button>
+        <button
+          v-if="!isMobile"
+          type="button"
+          class="stk-btn h-8 w-8 p-0"
+          :class="hasCustomRect ? 'border-accent-border text-accent' : ''"
+          title="恢复默认位置与大小"
+          aria-label="恢复默认位置与大小"
+          @click="resetWindow"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+        </button>
         <button type="button" class="stk-btn h-8 w-8 p-0" title="关闭" @click="emit('close')">
           <X class="h-4 w-4" />
         </button>
@@ -1090,7 +1130,7 @@ onBeforeUnmount(() => {
       <div
         v-show="!isMobile || !state.mobilePreviewOpen"
         class="flex flex-col min-h-0 border-r border-border"
-        :class="isMobile ? 'w-full border-r-0' : 'w-[42%] max-w-[460px] min-w-[300px]'"
+        :class="isMobile ? 'w-full border-r-0' : 'w-[42%] max-w-[460px] min-w-[240px]'"
       >
         <div class="flex items-center justify-between gap-2 border-b border-border-soft bg-white/[0.015] px-3 py-1.5 shrink-0 min-h-8">
           <div v-if="state.viewMode === 'tree'" class="flex flex-wrap items-center gap-1.5">

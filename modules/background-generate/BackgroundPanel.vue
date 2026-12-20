@@ -1,6 +1,6 @@
 <script setup>
 import { computed, reactive, watch } from 'vue';
-import { ChevronDown, ChevronRight, Pause, Play, X } from '@lucide/vue';
+import { ChevronDown, ChevronRight, Pause, Play, RotateCcw, X } from '@lucide/vue';
 
 const props = defineProps({
   version: { type: String, default: '' },
@@ -12,7 +12,10 @@ const props = defineProps({
   activeLimit: { type: Number, default: 5 },
   recentLimit: { type: Number, default: 5 },
   resetNonce: { type: Number, default: 0 },
+  canResetSize: { type: Boolean, default: false },
+  hasCustomSize: { type: Boolean, default: false },
   onClose: { type: Function, default: null },
+  onResetSize: { type: Function, default: null },
   onStopAll: { type: Function, default: null },
   onClearRecent: { type: Function, default: null },
   onStopTask: { type: Function, default: null },
@@ -114,6 +117,17 @@ function handleClearRecent() {
           @click="handleClearRecent"
         >
           清空记录
+        </button>
+        <button
+          v-if="canResetSize"
+          type="button"
+          class="inline-flex h-[22px] w-[22px] items-center justify-center rounded outline-none transition-colors cursor-pointer hover:bg-white/10 hover:text-fg"
+          :class="hasCustomSize ? 'text-accent' : 'text-fg-muted'"
+          title="恢复默认大小"
+          aria-label="恢复默认大小"
+          @click="onResetSize?.()"
+        >
+          <RotateCcw class="h-3 w-3" />
         </button>
         <button
           type="button"

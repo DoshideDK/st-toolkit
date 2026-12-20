@@ -1454,4 +1454,161 @@ describe('弹窗与 Shadow DOM 交互隔离守卫', () => {
       globalThis.SillyTavern = prevST;
     }
   });
+
+  it('SnapshotManagerWindow 支持八向拖边调宽且可一键恢复默认并清除存储', async () => {
+    const prevST = globalThis.SillyTavern;
+    const mockStCtx = {
+      worldNames: [],
+      characters: [],
+      characterId: -1,
+      extensionSettings: {},
+    };
+    globalThis.SillyTavern = { getContext: () => mockStCtx };
+    window.localStorage.removeItem('wbm.window.v1');
+
+    const ctx = {
+      settings: {
+        activeTab: 'worldbooks',
+        worldbookPresets: [],
+        connectionSnapshots: [],
+        characterSnapshots: [],
+      },
+      saveSettings: vi.fn(),
+      st: { getContext: () => mockStCtx },
+    };
+
+    const makePointer = (type, clientX, clientY) => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY });
+      Object.defineProperty(ev, 'pointerId', { value: 1 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      return ev;
+    };
+
+    const ui = createSnapshotManagerUI(ctx);
+    try {
+      ui.open();
+      await flushTicks(6);
+
+      const host = document.getElementById('stk_wbm_shadow_host');
+      const winEl = host?.shadowRoot?.querySelector('section.wbm-window');
+      expect(winEl).toBeTruthy();
+
+      // 确认八向缩放热区完整渲染
+      const dirs = Array.from(winEl.querySelectorAll('[data-resize-dir]')).map(el => el.dataset.resizeDir);
+      expect(dirs.sort()).toEqual(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']);
+
+      const initialWidth = Number.parseInt(winEl.style.width, 10);
+      const westHandle = winEl.querySelector('[data-resize-dir="w"]');
+      westHandle.dispatchEvent(makePointer('pointerdown', 300, 200));
+      document.dispatchEvent(makePointer('pointermove', 220, 200));
+      document.dispatchEvent(makePointer('pointerup', 220, 200));
+      await flushTicks(3);
+
+      const resizedWidth = Number.parseInt(winEl.style.width, 10);
+      expect(resizedWidth).toBeGreaterThan(initialWidth);
+      const stored = JSON.parse(window.localStorage.getItem('wbm.window.v1') || 'null');
+      expect(stored?.width).toBe(resizedWidth);
+
+      // 点击标题栏「恢复默认位置与大小」按钮后立即复位并清空本地存储
+      const resetBtn = winEl.querySelector('button[aria-label="恢复默认位置与大小"]');
+      expect(resetBtn).toBeTruthy();
+      resetBtn.click();
+      await flushTicks(3);
+
+      expect(window.localStorage.getItem('wbm.window.v1')).toBeNull();
+      expect(Number.parseInt(winEl.style.width, 10)).toBe(initialWidth);
+    } finally {
+      ui.destroy();
+      window.localStorage.removeItem('wbm.window.v1');
+      globalThis.SillyTavern = prevST;
+    }
+  });
+
+  it('StkDialog 与悬浮胶囊浮层均支持自由拖边调整大小及恢复默认', async () => {
+    const dialogStorageKey = 'stk.test.dialog.resize.v1';
+    const capsuleStorageKey = 'stk.capsule.panel.test-resize.v1';
+    window.localStorage.removeItem(dialogStorageKey);
+    window.localStorage.removeItem(capsuleStorageKey);
+
+    const makePointer = (type, clientX, clientY) => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY });
+      Object.defineProperty(ev, 'pointerId', { value: 2 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      return ev;
+    };
+
+    const host = mountShadowApp(
+      StkDialog,
+      { open: true, title: '可调大小弹窗', storageKey: dialogStorageKey },
+      { id: 'stk_resize_dialog_test', injectCss: false },
+    );
+
+    const prevMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation(query => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+
+    const capsule = createFloatingCapsule({
+      id: 'test-resize',
+      panelWidth: 300,
+      getProfile: () => ({ defaultState: 'expanded', onBlur: 'collapsed' }),
+    });
+
+    try {
+      await flushTicks(4);
+
+      // 1. StkDialog 八向缩放 + 持久化 + 复位
+      const dialogEl = host.shadowRoot.querySelector('[role="dialog"]');
+      expect(dialogEl).toBeTruthy();
+      const dialogDirs = Array.from(dialogEl.querySelectorAll('[data-resize-dir]')).map(el => el.dataset.resizeDir);
+      expect(dialogDirs.sort()).toEqual(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']);
+
+      const eastHandle = dialogEl.querySelector('[data-resize-dir="e"]');
+      eastHandle.dispatchEvent(makePointer('pointerdown', 600, 300));
+      document.dispatchEvent(makePointer('pointermove', 720, 300));
+      document.dispatchEvent(makePointer('pointerup', 720, 300));
+      await flushTicks(3);
+
+      expect(dialogEl.style.width).toBeTruthy();
+      expect(JSON.parse(window.localStorage.getItem(dialogStorageKey) || 'null')?.width).toBeGreaterThan(0);
+
+      const resetBtn = dialogEl.querySelector('button[aria-label="恢复默认位置与大小"]');
+      expect(resetBtn).toBeTruthy();
+      resetBtn.click();
+      await flushTicks(3);
+
+      expect(dialogEl.style.width).toBe('');
+      expect(window.localStorage.getItem(dialogStorageKey)).toBeNull();
+
+      // 2. 悬浮胶囊浮层左/上/左上缩放 + 持久化 + 复位（先确保展开态）
+      capsule.open();
+      const panelEl = document.querySelector('.stk-cap-panel[data-cap-id="test-resize"]');
+      expect(panelEl).toBeTruthy();
+      const capDirs = Array.from(panelEl.querySelectorAll('[data-resize-dir]')).map(el => el.dataset.resizeDir);
+      expect(capDirs.sort()).toEqual(['n', 'nw', 'w']);
+
+      const capWest = panelEl.querySelector('[data-resize-dir="w"]');
+      capWest.dispatchEvent(makePointer('pointerdown', 800, 400));
+      document.dispatchEvent(makePointer('pointermove', 680, 400));
+      document.dispatchEvent(makePointer('pointerup', 680, 400));
+
+      expect(Number.parseInt(panelEl.style.width, 10)).toBe(420);
+      expect(capsule.hasCustomSize()).toBe(true);
+      expect(JSON.parse(window.localStorage.getItem(capsuleStorageKey) || 'null')?.width).toBe(420);
+
+      capsule.resetPanelSize();
+      expect(capsule.hasCustomSize()).toBe(false);
+      expect(Number.parseInt(panelEl.style.width, 10)).toBe(300);
+      expect(window.localStorage.getItem(capsuleStorageKey)).toBeNull();
+    } finally {
+      host.unmount();
+      capsule.destroy();
+      window.matchMedia = prevMatchMedia;
+      window.localStorage.removeItem(dialogStorageKey);
+      window.localStorage.removeItem(capsuleStorageKey);
+    }
+  });
 });

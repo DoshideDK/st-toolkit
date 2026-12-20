@@ -274,14 +274,19 @@ export function mountUI() {
     onOpen: () => {
       panelResetNonce += 1;
     },
-    renderPanel: ({ panelEl, close, profile }) => {
-      const vm = buildPanelViewModel(profile);
+    renderPanel: ({ panelEl, close, isMobile, profile, hasCustomSize, resetSize }) => {
+      const vm = {
+        ...buildPanelViewModel(profile),
+        canResetSize: !isMobile,
+        hasCustomSize: Boolean(hasCustomSize),
+      };
       if (!panelHost) {
         panelHost = mountShadowApp(
           BackgroundPanel,
           {
             ...vm,
             onClose: close,
+            onResetSize: resetSize,
             onStopAll: () => stopAllTasks(),
             onClearRecent: () => {
               clearRecentTasks();

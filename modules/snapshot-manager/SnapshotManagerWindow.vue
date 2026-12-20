@@ -8,6 +8,7 @@ import {
   Plug,
   PlugZap,
   Plus,
+  RotateCcw,
   Upload,
   User,
   X,
@@ -44,7 +45,8 @@ import {
   upsertById,
   worldbookBadges,
 } from './snapshot-ops.js';
-import { useFloatingWindow } from './useFloatingWindow.js';
+import { useFloatingWindow } from '../../shared/use-floating-window.js';
+import StkWindowHandles from '../../shared/ui/StkWindowHandles.vue';
 import SnapshotEditorDialog from './SnapshotEditorDialog.vue';
 import SnapshotList from './SnapshotList.vue';
 
@@ -95,9 +97,24 @@ const state = reactive({
   importModal: null,
 });
 
-const { winRect, draggingWindow, clampCurrentRect, startWindowPointer } = useFloatingWindow({
+function defaultWindowRect({ width: vw, height: vh }) {
+  const gap = 12;
+  const mobile = vw <= 720;
+  const maxW = Math.max(1, vw - gap * 2);
+  const maxH = Math.max(1, vh - gap * 2);
+  const width = mobile ? maxW : Math.min(700, maxW);
+  const height = mobile ? Math.min(620, maxH) : Math.min(maxH, Math.min(760, Math.max(520, Math.round(vh * 0.78))));
+  const x = mobile ? gap : Math.max(gap, vw - width - 28);
+  const y = mobile ? gap : Math.max(gap, Math.round((vh - height) / 2));
+  return { x, y, width, height };
+}
+
+const { winRect, hasCustomRect, draggingWindow, syncRect, resetRect, startWindowPointer } = useFloatingWindow({
   storageKey: WINDOW_STATE_KEY,
   openRef: toRef(props, 'open'),
+  defaultRect: defaultWindowRect,
+  minWidth: 320,
+  minHeight: 280,
 });
 
 function syncFromSettings() {
@@ -499,7 +516,7 @@ watch(
   async ([isOpen]) => {
     if (isOpen) {
       syncFromSettings();
-      clampCurrentRect();
+      syncRect();
       nextTick(() => {
         if (props.open && windowRef.value && !windowRef.value.contains(windowRef.value.getRootNode?.()?.activeElement)) {
           windowRef.value.focus?.({ preventScroll: true });
@@ -552,6 +569,7 @@ watch(
     <header
       class="wbm-header flex items-center gap-3.5 px-4 py-3.5 cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"
       @pointerdown="e => startWindowPointer(e, 'move')"
+      @dblclick="resetRect"
     >
       <div class="wbm-brand-icon flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg">
         <Library class="h-4 w-4" />
@@ -561,7 +579,7 @@ watch(
         <p class="m-0 mt-0.5 truncate text-[11.5px] text-[#a69b8a]">{{ statsText }}</p>
       </div>
 
-      <div class="flex items-center gap-1.5 shrink-0 cursor-default" @pointerdown.stop>
+      <div class="flex items-center gap-1.5 shrink-0 cursor-default" @pointerdown.stop @dblclick.stop>
         <button type="button" class="wbm-btn" title="把全部预设导出为备份文件" @click="exportPresets">
           <Download class="h-3.5 w-3.5" />
           <span class="hidden sm:inline">导出</span>
@@ -569,6 +587,16 @@ watch(
         <button type="button" class="wbm-btn" title="从备份文件导入预设" @click="fileInputRef?.click()">
           <Upload class="h-3.5 w-3.5" />
           <span class="hidden sm:inline">导入</span>
+        </button>
+        <button
+          type="button"
+          class="wbm-btn wbm-icon-only"
+          :class="hasCustomRect ? 'is-reset-active' : ''"
+          title="恢复默认位置与大小"
+          aria-label="恢复默认位置与大小"
+          @click="resetRect"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
         </button>
         <button type="button" class="wbm-btn wbm-icon-only" title="关闭" @click="emit('close')">
           <X class="h-4 w-4" />
@@ -722,11 +750,7 @@ watch(
       <span class="tabular-nums">{{ DISPLAY_NAME }} · v{{ VERSION }}</span>
     </footer>
 
-    <div
-      class="wbm-resize absolute bottom-0 right-0 z-50 h-5 w-5 cursor-nwse-resize touch-none"
-      title="调整大小"
-      @pointerdown="e => startWindowPointer(e, 'resize')"
-    />
+    <StkWindowHandles accent-color="#c9a25e" @start="startWindowPointer" />
   </section>
 
   <SnapshotEditorDialog
@@ -946,21 +970,8 @@ watch(
   color: #6e6559;
 }
 
-.wbm-resize::after {
-  content: '';
-  position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 7px;
-  height: 7px;
-  border-right: 1.5px solid #6e6559;
-  border-bottom: 1.5px solid #6e6559;
-  opacity: 0.75;
-  transition: border-color 0.15s ease, opacity 0.15s ease;
-}
-
-.wbm-resize:hover::after {
-  border-color: #c9a25e;
-  opacity: 1;
+.wbm-btn.is-reset-active {
+  border-color: rgba(201, 162, 94, 0.42);
+  color: #dfc082;
 }
 </style>

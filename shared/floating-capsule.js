@@ -11,6 +11,14 @@
 
 import { CSS_PREFIX } from '../core/meta.js';
 import { loadStyle, unloadStyle } from '../core/styles.js';
+import {
+  applyAnchoredPanelDelta,
+  clampAnchoredPanelSize,
+  clearStoredWindowRect,
+  readStoredWindowRect,
+  startPointerDragSession,
+  writeStoredWindowRect,
+} from './window-geometry.js';
 
 export const CAPSULE_MOBILE_QUERY = '(max-width: 1000px)';
 
@@ -167,6 +175,21 @@ export function createFloatingCapsule({
 
   let opened = false;
   let destroyed = false;
+  let resizing = false;
+  let suppressOutsideClickTimer = null;
+  let activeResizeCleanup = null;
+
+  const sizeStorageKey = `${CSS_PREFIX}.capsule.panel.${id}.v1`;
+  const savedRaw = readStoredWindowRect(sizeStorageKey);
+  let preferredSize =
+    savedRaw && (typeof savedRaw.width === 'number' || typeof savedRaw.height === 'number')
+      ? {
+          ...(typeof savedRaw.width === 'number' ? { width: savedRaw.width } : {}),
+          ...(typeof savedRaw.height === 'number' ? { height: savedRaw.height } : {}),
+        }
+      : null;
+
+  const hasCustomSize = () => Boolean(preferredSize && (preferredSize.width || preferredSize.height));
 
   const resolveProfile = () => {
     const custom = typeof getProfile === 'function' ? getProfile(isCapsuleMobileViewport()) : null;
@@ -213,6 +236,87 @@ export function createFloatingCapsule({
   panelEl.addEventListener('swiped-left', stopBubble);
   panelEl.addEventListener('swiped-right', stopBubble);
 
+  function getDesktopPanelBounds() {
+    const viewport = getViewportSize();
+    const dockRect = desktopDock.getBoundingClientRect();
+    const bottomPx =
+      dockRect.height > 0 ? Math.max(108, Math.round(window.innerHeight - dockRect.top + 8)) : 108;
+    const gap = 14;
+    return {
+      bottomPx,
+      minWidth: 240,
+      minHeight: 160,
+      maxWidth: Math.max(240, viewport.width - gap * 2),
+      maxHeight: Math.max(180, viewport.height - bottomPx - gap),
+    };
+  }
+
+  function startPanelResize(event, dir) {
+    if (destroyed || isCapsuleMobileViewport()) return;
+    activeResizeCleanup?.(false);
+
+    const rect = panelEl.getBoundingClientRect();
+    const startSize = {
+      width: Math.round(rect.width) || preferredSize?.width || panelWidth,
+      height: Math.round(rect.height) || preferredSize?.height || 260,
+    };
+    let latestSize = { ...startSize };
+
+    const cleanup = startPointerDragSession(event, {
+      onMove: ({ dx, dy }) => {
+        const bounds = getDesktopPanelBounds();
+        latestSize = applyAnchoredPanelDelta(startSize, dir, dx, dy, bounds);
+        if (dir.includes('w') && typeof latestSize.width === 'number') {
+          panelEl.style.width = `${latestSize.width}px`;
+        }
+        if (dir.includes('n') && typeof latestSize.height === 'number') {
+          panelEl.style.height = `${latestSize.height}px`;
+          panelEl.style.maxHeight = `${bounds.maxHeight}px`;
+        }
+      },
+      onEnd: ({ commit, moved }) => {
+        panelEl.classList.remove('is-resizing');
+        resizing = false;
+        activeResizeCleanup = null;
+        if (commit && moved) {
+          const nextPref = preferredSize ? { ...preferredSize } : {};
+          if (dir.includes('w') && typeof latestSize.width === 'number') nextPref.width = latestSize.width;
+          if (dir.includes('n') && typeof latestSize.height === 'number') nextPref.height = latestSize.height;
+          preferredSize = Object.keys(nextPref).length > 0 ? nextPref : null;
+          writeStoredWindowRect(sizeStorageKey, preferredSize);
+          if (suppressOutsideClickTimer !== null) window.clearTimeout(suppressOutsideClickTimer);
+          suppressOutsideClickTimer = window.setTimeout(() => {
+            suppressOutsideClickTimer = null;
+          }, 0);
+          render();
+        }
+      },
+    });
+    if (!cleanup) return;
+    resizing = true;
+    panelEl.classList.add('is-resizing');
+    activeResizeCleanup = cleanup;
+  }
+
+  for (const dir of ['w', 'n', 'nw']) {
+    const handle = document.createElement('div');
+    handle.className = `${CSS_PREFIX}-cap-resize ${CSS_PREFIX}-cap-resize-${dir}`;
+    handle.dataset.resizeDir = dir;
+    if (dir === 'nw') handle.title = '拖动边框调整大小';
+    handle.addEventListener('pointerdown', e => startPanelResize(e, dir));
+    panelEl.appendChild(handle);
+  }
+
+  function resetPanelSize() {
+    if (destroyed) return;
+    activeResizeCleanup?.(false);
+    preferredSize = null;
+    clearStoredWindowRect(sizeStorageKey);
+    panelEl.style.width = '';
+    panelEl.style.height = '';
+    render();
+  }
+
   function positionPanel() {
     if (!opened || destroyed) return;
     if (isCapsuleMobileViewport()) {
@@ -228,19 +332,22 @@ export function createFloatingCapsule({
         right: 'auto',
         bottom: 'auto',
         width: `${width}px`,
+        height: '',
         maxHeight: `${maxHeight}px`,
       });
     } else {
-      const dockRect = desktopDock.getBoundingClientRect();
-      const bottomPx =
-        dockRect.height > 0 ? Math.max(108, Math.round(window.innerHeight - dockRect.top + 8)) : 108;
+      const bounds = getDesktopPanelBounds();
+      const clamped = preferredSize ? clampAnchoredPanelSize(preferredSize, bounds) : {};
+      const width = typeof clamped.width === 'number' ? clamped.width : Math.min(panelWidth, bounds.maxWidth);
+      const hasCustomHeight = typeof clamped.height === 'number';
       Object.assign(panelEl.style, {
         left: 'auto',
         top: 'auto',
         right: '14px',
-        bottom: `${bottomPx}px`,
-        width: `${panelWidth}px`,
-        maxHeight: 'min(70vh, 520px)',
+        bottom: `${bounds.bottomPx}px`,
+        width: `${width}px`,
+        height: hasCustomHeight ? `${clamped.height}px` : '',
+        maxHeight: hasCustomHeight ? `${bounds.maxHeight}px` : `min(70vh, 520px, ${bounds.maxHeight}px)`,
       });
     }
   }
@@ -288,6 +395,8 @@ export function createFloatingCapsule({
         close,
         isMobile: isCapsuleMobileViewport(),
         profile,
+        hasCustomSize: hasCustomSize(),
+        resetSize: resetPanelSize,
       });
     }
     panelEl.classList.add('is-open');
@@ -330,7 +439,7 @@ export function createFloatingCapsule({
   }
 
   const onOutsideInteract = e => {
-    if (!opened || destroyed) return;
+    if (!opened || destroyed || resizing || suppressOutsideClickTimer !== null) return;
     if (resolveProfile().onBlur !== 'collapsed') return;
 
     const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
@@ -380,6 +489,11 @@ export function createFloatingCapsule({
     if (destroyed) return;
     destroyed = true;
     opened = false;
+    activeResizeCleanup?.(false);
+    if (suppressOutsideClickTimer !== null) {
+      window.clearTimeout(suppressOutsideClickTimer);
+      suppressOutsideClickTimer = null;
+    }
     document.removeEventListener('pointerdown', onOutsideInteract, true);
     document.removeEventListener('click', onOutsideInteract, true);
     window.removeEventListener('resize', onResize);
@@ -398,6 +512,8 @@ export function createFloatingCapsule({
     toggle,
     render,
     applySettings,
+    resetPanelSize,
+    hasCustomSize,
     destroy,
   };
 }
