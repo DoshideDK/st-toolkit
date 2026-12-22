@@ -41,6 +41,10 @@ export function stopTaskById(generationId) {
   if (!task) return;
   task.status = 'stopped';
   clearTaskRenderTimer(task);
+  if (task.streamingProcessor) {
+    task.streamingProcessor.isStopped = true;
+    task.streamingProcessor.isFinished = true;
+  }
   try {
     task.abortController?.abort('用户中止后台生成');
   } catch (err) {

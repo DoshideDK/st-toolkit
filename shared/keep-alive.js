@@ -1,5 +1,6 @@
 import { bus } from '../core/bus.js';
 import { st } from '../core/st-bridge.js';
+import { isInBgLifecycleEvent } from './generation.js';
 
 /**
  * 通用后台活动保活租约中心（与具体消费端/生产端完全解耦）：
@@ -146,6 +147,7 @@ export function initKeepAliveTracker() {
   }
   if (ev.GENERATION_ENDED) {
     st.on(ev.GENERATION_ENDED, () => {
+      if (isInBgLifecycleEvent()) return;
       if (activeLeases.has('native:generation')) {
         releaseKeepAlive('native:generation', { notify: true });
       }

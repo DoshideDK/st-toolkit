@@ -38,6 +38,7 @@ import {
   stopTasksForChat,
 } from './runner.js';
 import { installInterceptors, shouldInterceptSend } from './intercept.js';
+import { installStreamingProcessorContextHook } from './stream-bridge.js';
 import { applyCapsuleSettings, mountUI, renderCapsule } from './ui.js';
 
 const STYLE_URL = new URL('./style.css', import.meta.url).href;
@@ -159,6 +160,7 @@ export default {
 
     onCleanup(mountUI());
     onCleanup(installInterceptors());
+    onCleanup(installStreamingProcessorContextHook());
 
     const syncStreamingTasksInCurrentChat = ({ mesId = null } = {}) => {
       const currentKey = st.computeCurrentChatKey();

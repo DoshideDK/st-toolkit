@@ -4,6 +4,7 @@
  */
 
 import { acquireKeepAlive, releaseKeepAlive } from '../../shared/keep-alive.js';
+import { isInBgLifecycleEvent } from '../../shared/generation.js';
 import {
   captureCurrentChatTarget,
   computeChatKey,
@@ -229,6 +230,7 @@ export function createMessageQueueModule({
   }
 
   function handleGenerationEnded() {
+    if (isInBgLifecycleEvent()) return;
     renderBar();
     const state = store.getState(modCtx);
     if (!state.paused && !state.anchor && state.items.length > 0 && !dispatcher.getActiveDispatch()) {

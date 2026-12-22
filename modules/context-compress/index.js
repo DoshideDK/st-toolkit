@@ -9,6 +9,7 @@
 
 import { LOG_PREFIX } from '../../core/meta.js';
 import { registerGenerateInterceptor } from '../../core/interceptor.js';
+import { isInBgLifecycleEvent } from '../../shared/generation.js';
 import { countHistoryTokens, countUserTurns, createCompressionRunner } from './compress.js';
 import {
   bindGhostCardHandlers,
@@ -276,7 +277,9 @@ export default {
       ctx.onCleanup(
         ctx.st.on(ev.GENERATION_ENDED, () => {
           runner?.setUserGenerating(false);
-          checkAndTriggerAutoCompress(ctx);
+          if (!isInBgLifecycleEvent()) {
+            checkAndTriggerAutoCompress(ctx);
+          }
         }),
       );
     }

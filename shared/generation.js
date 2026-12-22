@@ -10,7 +10,21 @@ import { st } from '../core/st-bridge.js';
 let initialized = false;
 let nativeGenerating = false;
 let bgActiveCount = 0;
+let bgLifecycleEventDepth = 0;
 const bgActiveByChat = new Map();
+
+export async function runWithBgLifecycleEvent(fn) {
+  bgLifecycleEventDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    bgLifecycleEventDepth = Math.max(0, bgLifecycleEventDepth - 1);
+  }
+}
+
+export function isInBgLifecycleEvent() {
+  return bgLifecycleEventDepth > 0;
+}
 
 function emitState() {
   bus.emit('gen:state', {
@@ -36,6 +50,7 @@ export function initGenerationTracker() {
     });
   }
   const onNativeEnd = () => {
+    if (isInBgLifecycleEvent()) return;
     if (nativeGenerating) {
       nativeGenerating = false;
       emitState();

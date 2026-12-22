@@ -20,6 +20,12 @@ import {
 } from '../modules/background-generate/state.js';
 import { writeTaskResultToMessage } from '../modules/background-generate/render.js';
 import { jumpToTask, persistTaskResult } from '../modules/background-generate/persist.js';
+import { createAndRegisterTask, runNativeBackgroundRequest } from '../modules/background-generate/task-helpers.js';
+import {
+  installStreamingProcessorContextHook,
+  withProjectedStreamingProcessor,
+} from '../modules/background-generate/stream-bridge.js';
+import { isInBgLifecycleEvent } from '../shared/generation.js';
 
 function withMockEnv(stCtx, fn) {
   const prevST = globalThis.SillyTavern;
@@ -571,5 +577,683 @@ test('jumpToTask：跳转聊天前同步发出收纳事件，不等待切角色/
   } finally {
     off();
     globalThis.document = prevDoc;
+  }
+});
+
+function createMockEventSource() {
+  const map = new Map();
+  return {
+    on(ev, fn) {
+      if (!map.has(ev)) map.set(ev, []);
+      map.get(ev).push(fn);
+    },
+    makeLast(ev, fn) {
+      if (!map.has(ev)) map.set(ev, []);
+      const list = map.get(ev);
+      const idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+      list.push(fn);
+    },
+    removeListener(ev, fn) {
+      const list = map.get(ev);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+    },
+    async emit(ev, ...args) {
+      const list = (map.get(ev) || []).slice();
+      for (const fn of list) {
+        await fn(...args);
+      }
+    },
+  };
+}
+
+function createMinimalNativeMock(sendOpenAIRequestImpl) {
+  return {
+    sendOpenAIRequest: sendOpenAIRequestImpl,
+    getStoppingStrings: () => [],
+    cleanUpMessage: ({ getMessage }) => String(getMessage ?? ''),
+    getRegexedString: text => String(text ?? ''),
+    regex_placement: { REASONING: 4, USER_INPUT: 1, AI_OUTPUT: 2 },
+    parseReasoningFromString: () => null,
+    extractReasoningFromData: () => '',
+    extractReasoningSignatureFromData: () => '',
+  };
+}
+
+test('streamingProcessor 契约与流式工具消费：SPreset 类包装器能正常接管流并消费 toolCalls 为正文且不重复预处理', async () => {
+  tasks.clear();
+  recentTasks.length = 0;
+  const prevSettings = runtime.settings;
+  const prevJQuery = globalThis.$;
+  const prevWindow = globalThis.window;
+  runtime.settings = { persistRecent: false, maxRecent: 10 };
+  globalThis.$ = () => ({
+    length: 0,
+    find: () => ({ html: () => {}, text: () => ({ prop: () => {} }) }),
+    removeClass: () => {},
+    attr: () => {},
+    toggleClass: () => {},
+  });
+  globalThis.window = { setTimeout, clearTimeout };
+
+  const eventSource = createMockEventSource();
+  const eventTypes = {
+    CHAT_COMPLETION_SETTINGS_READY: 'chat_completion_settings_ready',
+    STREAM_TOKEN_RECEIVED: 'stream_token_received',
+    MESSAGE_RECEIVED: 'message_received',
+    CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+    GENERATION_ENDED: 'generation_ended',
+  };
+
+  const chatKey = 'char:alice.png:chat_spreset';
+  const taskId = 'bg_send_spreset_1';
+  const chat = [
+    { name: 'User', is_user: true, is_system: false, mes: '开始故事' },
+    {
+      name: 'Alice',
+      is_user: false,
+      is_system: false,
+      mes: '...',
+      swipe_id: 0,
+      swipes: ['...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: taskId, extra: {} }],
+      extra: {},
+    },
+  ];
+
+  let nonStreamPreprocessRuns = 0;
+  let toolInvokeCalls = 0;
+  let sawProcessorInSettingsReady = false;
+  let sawActiveFlagInMessageReceived = false;
+  let sawBgFlagInGenEnded = false;
+  const streamTokens = [];
+
+  // 模拟外部扩展（如 SPreset）在 CHAT_COMPLETION_SETTINGS_READY 包装 streamingProcessor.generate
+  eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, () => {
+    const proc = globalThis.SillyTavern.getContext().streamingProcessor;
+    if (!proc) return;
+    sawProcessorInSettingsReady = true;
+    proc.__extStreamingActive = true;
+    const origGenerate = proc.generate;
+    proc.generate = async function (...args) {
+      const origGen = this.generator;
+      this.generator = async function* () {
+        let lastPacket = null;
+        let lastToolCalls = null;
+        for await (const pkt of origGen()) {
+          lastPacket = pkt;
+          if (Array.isArray(pkt.toolCalls) && pkt.toolCalls.length) {
+            lastToolCalls = pkt.toolCalls;
+          }
+          yield { ...pkt, toolCalls: [] };
+        }
+        if (lastPacket && lastToolCalls) {
+          const callArgs = JSON.parse(lastToolCalls[0][0].function.arguments);
+          yield {
+            ...lastPacket,
+            text: `<game>${callArgs.game_content}</game>`,
+            toolCalls: [],
+          };
+        }
+      };
+      return await origGenerate.apply(this, args);
+    };
+  });
+
+  // 模拟外部扩展在 MESSAGE_RECEIVED 中检查 streamingProcessor 标记避免二次预处理
+  eventSource.on(eventTypes.MESSAGE_RECEIVED, mesId => {
+    const proc = globalThis.SillyTavern.getContext().streamingProcessor;
+    if (proc?.__extStreamingActive) {
+      sawActiveFlagInMessageReceived = true;
+      return;
+    }
+    nonStreamPreprocessRuns += 1;
+    chat[mesId].mes = `[DUP]${chat[mesId].mes}`;
+  });
+
+  eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, text => {
+    streamTokens.push(text);
+  });
+
+  eventSource.on(eventTypes.GENERATION_ENDED, () => {
+    sawBgFlagInGenEnded = isInBgLifecycleEvent();
+  });
+
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_spreset',
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_spreset' }],
+    chat,
+    streamingProcessor: null,
+    chatCompletionSettings: { stream_openai: true },
+    eventSource,
+    eventTypes,
+    ToolManager: {
+      RECURSE_LIMIT: 5,
+      canPerformToolCalls: () => true,
+      hasToolCalls: payload => Array.isArray(payload) && payload.length > 0,
+      invokeFunctionTools: async () => {
+        toolInvokeCalls += 1;
+        return { invocations: [], errors: [], stealthCalls: [] };
+      },
+    },
+    humanizedDateTime: () => 'now',
+    saveChat: async () => {},
+    updateMessageBlock: () => {},
+    updateReasoningUI: () => {},
+    messageFormatting: t => t,
+    extractMessageFromData: () => '',
+  };
+
+  const native = createMinimalNativeMock(async () => {
+    await eventSource.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY, { stream: true });
+    return async function* () {
+      yield {
+        text: '',
+        swipes: [],
+        toolCalls: [],
+        state: { reasoning: '思维链内容', signature: 'sig_1' },
+      };
+      yield {
+        text: '',
+        swipes: [],
+        toolCalls: [[{ id: 'call_1', function: { name: 'reply_tool', arguments: '{"game_content":"真正的正文内容"}' } }]],
+        state: { reasoning: '思维链内容', signature: 'sig_1' },
+      };
+    };
+  });
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      const uninstall = installStreamingProcessorContextHook();
+      try {
+        const task = createAndRegisterTask({
+          id: taskId,
+          mode: 'send',
+          genType: 'normal',
+          chatKey,
+          avatarUrl: 'alice.png',
+          chName: 'Alice',
+          fileName: 'chat_spreset',
+          targetMesId: 1,
+          swipeIndex: 0,
+          startedAt: Date.now(),
+          startedIso: new Date().toISOString(),
+        });
+        task.status = 'streaming';
+
+        await runNativeBackgroundRequest(task, native, 'normal', [{ role: 'user', content: '开始故事' }]);
+
+        assert.equal(sawProcessorInSettingsReady, true);
+        assert.equal(sawActiveFlagInMessageReceived, true);
+        assert.equal(nonStreamPreprocessRuns, 0);
+        assert.equal(toolInvokeCalls, 0);
+        assert.equal(sawBgFlagInGenEnded, true);
+        assert.equal(isInBgLifecycleEvent(), false);
+        assert.equal(globalThis.SillyTavern.getContext().streamingProcessor, null);
+        assert.equal(chat[1].mes, '<game>真正的正文内容</game>');
+        assert.equal(chat[1].swipes[0], '<game>真正的正文内容</game>');
+        assert.equal(chat[1].extra.reasoning, '思维链内容');
+        assert.equal(streamTokens[streamTokens.length - 1], '<game>真正的正文内容</game>');
+      } finally {
+        uninstall();
+      }
+    });
+  } finally {
+    tasks.clear();
+    recentTasks.length = 0;
+    runtime.settings = prevSettings;
+    globalThis.$ = prevJQuery;
+    globalThis.window = prevWindow;
+  }
+});
+
+test('streamingProcessor 契约：非流式模式不投影 processor，且支持 generate() 返回值包装器与并发握手隔离', async () => {
+  tasks.clear();
+  recentTasks.length = 0;
+  const prevSettings = runtime.settings;
+  const prevJQuery = globalThis.$;
+  const prevWindow = globalThis.window;
+  runtime.settings = { persistRecent: false, maxRecent: 10 };
+  globalThis.$ = () => ({ length: 0, find: () => ({ html: () => {}, text: () => ({ prop: () => {} }) }), removeClass: () => {}, attr: () => {}, toggleClass: () => {} });
+  globalThis.window = { setTimeout, clearTimeout };
+
+  const eventSource = createMockEventSource();
+  const eventTypes = {
+    CHAT_COMPLETION_SETTINGS_READY: 'chat_completion_settings_ready',
+    MESSAGE_RECEIVED: 'message_received',
+    CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+    GENERATION_ENDED: 'generation_ended',
+  };
+
+  const chatKey = 'char:alice.png:chat_nonstream';
+  const chat = [
+    {
+      name: 'Alice',
+      is_user: false,
+      is_system: false,
+      mes: '...',
+      swipe_id: 0,
+      swipes: ['...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: 't_nonstream', extra: {} }],
+      extra: {},
+    },
+  ];
+
+  let nonStreamSawProcAtReady = null;
+  let nonStreamSawProcAtReceived = null;
+
+  eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, () => {
+    nonStreamSawProcAtReady = globalThis.SillyTavern.getContext().streamingProcessor;
+  });
+  eventSource.on(eventTypes.MESSAGE_RECEIVED, mesId => {
+    nonStreamSawProcAtReceived = globalThis.SillyTavern.getContext().streamingProcessor;
+    chat[mesId].mes = `[PREPROCESSED]${chat[mesId].mes}`;
+  });
+
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_nonstream',
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_nonstream' }],
+    chat,
+    streamingProcessor: null,
+    chatCompletionSettings: { stream_openai: false },
+    eventSource,
+    eventTypes,
+    humanizedDateTime: () => 'now',
+    saveChat: async () => {},
+    updateMessageBlock: () => {},
+    updateReasoningUI: () => {},
+    messageFormatting: t => t,
+    extractMessageFromData: data => data.text || '',
+  };
+
+  const nativeNonStream = createMinimalNativeMock(async () => {
+    await eventSource.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY, { stream: false });
+    return { text: '非流式正文' };
+  });
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      const uninstall = installStreamingProcessorContextHook();
+      try {
+        // 1. 非流式：绝不暴露 streamingProcessor
+        const t1 = createAndRegisterTask({
+          id: 't_nonstream',
+          mode: 'send',
+          genType: 'normal',
+          chatKey,
+          avatarUrl: 'alice.png',
+          chName: 'Alice',
+          fileName: 'chat_nonstream',
+          targetMesId: 0,
+          swipeIndex: 0,
+          startedAt: Date.now(),
+          startedIso: new Date().toISOString(),
+        });
+        t1.status = 'streaming';
+        await runNativeBackgroundRequest(t1, nativeNonStream, 'normal', []);
+        assert.equal(nonStreamSawProcAtReady, null);
+        assert.equal(nonStreamSawProcAtReceived, null);
+        assert.equal(chat[0].mes, '[PREPROCESSED]非流式正文');
+
+        // 2. 并发流式握手隔离 + generate() 返回值改写 + 不覆盖原生 streamingProcessor
+        const nativeSentinel = { isRealNative: true };
+        stCtx.streamingProcessor = nativeSentinel;
+        await withProjectedStreamingProcessor({ isFakeBg: true }, async () => {
+          assert.equal(globalThis.SillyTavern.getContext().streamingProcessor, nativeSentinel);
+        });
+        stCtx.streamingProcessor = null;
+
+        const seenProcs = [];
+        const events = createMockEventSource();
+        stCtx.eventSource = events;
+        stCtx.chatCompletionSettings.stream_openai = true;
+
+        chat.push(
+          {
+            name: 'Alice',
+            is_user: false,
+            is_system: false,
+            mes: '...',
+            swipe_id: 0,
+            swipes: ['...'],
+            swipe_info: [{ [TASK_TRACK_KEY]: 't_c1', extra: {} }],
+            extra: {},
+          },
+          {
+            name: 'Alice',
+            is_user: false,
+            is_system: false,
+            mes: '...',
+            swipe_id: 0,
+            swipes: ['...'],
+            swipe_info: [{ [TASK_TRACK_KEY]: 't_c2', extra: {} }],
+            extra: {},
+          },
+        );
+
+        events.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, () => {
+          const proc = globalThis.SillyTavern.getContext().streamingProcessor;
+          seenProcs.push(proc);
+          const origGenerate = proc.generate;
+          proc.generate = async function (...args) {
+            const raw = await origGenerate.apply(this, args);
+            return `[WRAPPED:${proc.messageId}]${raw}`;
+          };
+        });
+
+        let task2StartedBeforeTask1FetchDone = false;
+        let task1FetchDone = false;
+
+        const nativeConcurrent = createMinimalNativeMock(async (_type, msgs) => {
+          const tag = msgs[0].content;
+          await events.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY, { stream: true });
+          if (tag === 'first') {
+            await new Promise(r => setTimeout(r, 40));
+            task1FetchDone = true;
+          } else if (!task1FetchDone) {
+            task2StartedBeforeTask1FetchDone = true;
+          }
+          return async function* () {
+            yield { text: `body_${tag}`, swipes: [], toolCalls: [], state: { reasoning: '' } };
+          };
+        });
+
+        const tc1 = createAndRegisterTask({
+          id: 't_c1',
+          mode: 'send',
+          genType: 'normal',
+          chatKey,
+          avatarUrl: 'alice.png',
+          chName: 'Alice',
+          fileName: 'chat_nonstream',
+          targetMesId: 1,
+          swipeIndex: 0,
+          startedAt: Date.now(),
+          startedIso: new Date().toISOString(),
+        });
+        tc1.status = 'streaming';
+        const tc2 = createAndRegisterTask({
+          id: 't_c2',
+          mode: 'send',
+          genType: 'normal',
+          chatKey,
+          avatarUrl: 'alice.png',
+          chName: 'Alice',
+          fileName: 'chat_nonstream',
+          targetMesId: 2,
+          swipeIndex: 0,
+          startedAt: Date.now(),
+          startedIso: new Date().toISOString(),
+        });
+        tc2.status = 'streaming';
+
+        await Promise.all([
+          runNativeBackgroundRequest(tc1, nativeConcurrent, 'normal', [{ role: 'user', content: 'first' }]),
+          runNativeBackgroundRequest(tc2, nativeConcurrent, 'normal', [{ role: 'user', content: 'second' }]),
+        ]);
+
+        assert.equal(seenProcs.length, 2);
+        assert.notEqual(seenProcs[0], seenProcs[1]);
+        assert.equal(task2StartedBeforeTask1FetchDone, true);
+        assert.equal(chat[1].mes, '[WRAPPED:1]body_first');
+        assert.equal(chat[2].mes, '[WRAPPED:2]body_second');
+      } finally {
+        uninstall();
+      }
+      // 清理后还原原 getContext
+      assert.equal(globalThis.SillyTavern.getContext().streamingProcessor, null);
+    });
+  } finally {
+    tasks.clear();
+    recentTasks.length = 0;
+    runtime.settings = prevSettings;
+    globalThis.$ = prevJQuery;
+    globalThis.window = prevWindow;
+  }
+});
+
+test('原生 ToolManager 闭环：常规工具多轮递归与 stealth 隐身工具终止语义', async () => {
+  tasks.clear();
+  recentTasks.length = 0;
+  const prevSettings = runtime.settings;
+  const prevJQuery = globalThis.$;
+  const prevWindow = globalThis.window;
+  runtime.settings = { persistRecent: false, maxRecent: 10 };
+  globalThis.$ = () => ({ length: 0, find: () => ({ html: () => {}, text: () => ({ prop: () => {} }) }), removeClass: () => {}, attr: () => {}, toggleClass: () => {} });
+  globalThis.window = { setTimeout, clearTimeout };
+
+  const eventSource = createMockEventSource();
+  const eventTypes = {
+    CHAT_COMPLETION_SETTINGS_READY: 'chat_completion_settings_ready',
+    MESSAGE_RECEIVED: 'message_received',
+    CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+    GENERATION_ENDED: 'generation_ended',
+  };
+
+  // === 场景 A：常规多轮工具调用递归 ===
+  const chatA = [
+    { name: 'User', is_user: true, is_system: false, mes: '查一下天气' },
+    {
+      name: 'Alice',
+      is_user: false,
+      is_system: false,
+      mes: '...',
+      swipe_id: 0,
+      swipes: ['...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: 't_tool_multi', extra: {} }],
+      extra: {},
+    },
+  ];
+  const chatKeyA = 'char:alice.png:chat_tools';
+  const promptSnapshots = [];
+  let deletedPlaceholderBeforeInvoke = false;
+
+  const stCtxA = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_tools',
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_tools' }],
+    chat: chatA,
+    streamingProcessor: null,
+    chatCompletionSettings: { stream_openai: true },
+    eventSource,
+    eventTypes,
+    deleteLastMessage: async () => {
+      chatA.pop();
+    },
+    addOneMessage: () => {},
+    scrollChatToBottom: () => {},
+    humanizedDateTime: () => 'now',
+    saveChat: async () => {},
+    updateMessageBlock: () => {},
+    updateReasoningUI: () => {},
+    messageFormatting: t => t,
+    extractMessageFromData: () => '',
+    ToolManager: {
+      RECURSE_LIMIT: 5,
+      canPerformToolCalls: () => true,
+      hasToolCalls: payload => Array.isArray(payload) && payload.length > 0,
+      invokeFunctionTools: async payload => {
+        deletedPlaceholderBeforeInvoke = chatA.length === 1;
+        const call = payload[0][0];
+        return {
+          invocations: [
+            {
+              id: call.id,
+              displayName: 'Weather',
+              name: call.function.name,
+              parameters: call.function.arguments,
+              result: '{"temp":22}',
+            },
+          ],
+          errors: [],
+          stealthCalls: [],
+        };
+      },
+      saveFunctionToolInvocations: async invocations => {
+        chatA.push({
+          name: 'System',
+          is_system: true,
+          is_user: false,
+          mes: '<details>tool</details>',
+          extra: { isSmallSys: true, tool_invocations: invocations },
+        });
+      },
+    },
+  };
+
+  let callCountA = 0;
+  const nativeA = createMinimalNativeMock(async (_type, msgs) => {
+    callCountA += 1;
+    promptSnapshots.push(msgs);
+    await eventSource.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY, { stream: true });
+    if (callCountA === 1) {
+      return async function* () {
+        yield {
+          text: '',
+          swipes: [],
+          toolCalls: [[{ id: 'call_w1', function: { name: 'get_weather', arguments: '{"city":"SH"}' } }]],
+          state: { reasoning: '' },
+        };
+      };
+    }
+    return async function* () {
+      yield {
+        text: '今天上海 22 度。',
+        swipes: [],
+        toolCalls: [],
+        state: { reasoning: '' },
+      };
+    };
+  });
+
+  // === 场景 B：stealth 隐身工具直接交付正文并终止 ===
+  const chatB = [
+    { name: 'User', is_user: true, is_system: false, mes: '请写回复' },
+    {
+      name: 'Alice',
+      is_user: false,
+      is_system: false,
+      mes: '...',
+      swipe_id: 0,
+      swipes: ['...'],
+      swipe_info: [{ [TASK_TRACK_KEY]: 't_tool_stealth', extra: {} }],
+      extra: {},
+    },
+  ];
+  let stealthCallCount = 0;
+  let stealthSavedCount = 0;
+  const stCtxB = {
+    ...stCtxA,
+    chatId: 'chat_stealth',
+    characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'chat_stealth' }],
+    chat: chatB,
+    deleteLastMessage: async () => {
+      chatB.pop();
+    },
+    saveChat: async () => {
+      stealthSavedCount += 1;
+    },
+    ToolManager: {
+      RECURSE_LIMIT: 5,
+      canPerformToolCalls: () => true,
+      hasToolCalls: payload => Array.isArray(payload) && payload.length > 0,
+      invokeFunctionTools: async payload => {
+        // 占位已被删除，stealth 工具直接写入正文楼层
+        assert.equal(chatB.length, 1);
+        const args = JSON.parse(payload[0][0].function.arguments);
+        chatB.push({ name: 'Alice', is_user: false, is_system: false, mes: args.body, extra: {} });
+        return { invocations: [], errors: [], stealthCalls: ['deliver_reply'] };
+      },
+    },
+  };
+  const nativeB = createMinimalNativeMock(async () => {
+    stealthCallCount += 1;
+    await eventSource.emit(eventTypes.CHAT_COMPLETION_SETTINGS_READY, { stream: true });
+    return async function* () {
+      yield {
+        text: '',
+        swipes: [],
+        toolCalls: [[{ id: 'call_s1', function: { name: 'deliver_reply', arguments: '{"body":"隐身工具直出正文"}' } }]],
+        state: { reasoning: '' },
+      };
+    };
+  });
+
+  try {
+    await withMockEnv(stCtxA, async () => {
+      const uninstall = installStreamingProcessorContextHook();
+      try {
+        const taskA = createAndRegisterTask({
+          id: 't_tool_multi',
+          mode: 'send',
+          genType: 'normal',
+          chatKey: chatKeyA,
+          avatarUrl: 'alice.png',
+          chName: 'Alice',
+          fileName: 'chat_tools',
+          targetMesId: 1,
+          swipeIndex: 0,
+          startedAt: Date.now(),
+          startedIso: new Date().toISOString(),
+        });
+        taskA.status = 'streaming';
+
+        await runNativeBackgroundRequest(taskA, nativeA, 'normal', [{ role: 'user', content: '查一下天气' }]);
+
+        assert.equal(callCountA, 2);
+        assert.equal(deletedPlaceholderBeforeInvoke, true);
+        assert.equal(chatA.length, 3);
+        assert.equal(chatA[1].is_system, true);
+        assert.equal(chatA[1].extra.tool_invocations[0].name, 'get_weather');
+        assert.equal(chatA[2].mes, '今天上海 22 度。');
+        assert.equal(chatA[2].swipe_info[0][TASK_TRACK_KEY], undefined);
+        // 第二轮请求中已携带工具调用与工具结果
+        assert.equal(promptSnapshots[1].some(m => m.role === 'tool' && m.name === 'get_weather'), true);
+      } finally {
+        uninstall();
+      }
+    });
+
+    await withMockEnv(stCtxB, async () => {
+      const uninstall = installStreamingProcessorContextHook();
+      try {
+        const taskB = createAndRegisterTask({
+          id: 't_tool_stealth',
+          mode: 'send',
+          genType: 'normal',
+          chatKey: 'char:alice.png:chat_stealth',
+          avatarUrl: 'alice.png',
+          chName: 'Alice',
+          fileName: 'chat_stealth',
+          targetMesId: 1,
+          swipeIndex: 0,
+          startedAt: Date.now(),
+          startedIso: new Date().toISOString(),
+        });
+        taskB.status = 'streaming';
+
+        await runNativeBackgroundRequest(taskB, nativeB, 'normal', [{ role: 'user', content: '请写回复' }]);
+
+        assert.equal(stealthCallCount, 1);
+        assert.equal(chatB.length, 2);
+        assert.equal(chatB[1].mes, '隐身工具直出正文');
+        assert.ok(stealthSavedCount >= 1);
+      } finally {
+        uninstall();
+      }
+    });
+  } finally {
+    tasks.clear();
+    recentTasks.length = 0;
+    runtime.settings = prevSettings;
+    globalThis.$ = prevJQuery;
+    globalThis.window = prevWindow;
   }
 });

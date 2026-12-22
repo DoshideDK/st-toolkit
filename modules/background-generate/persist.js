@@ -13,6 +13,7 @@ import {
   whenPrepIdle,
 } from './state.js';
 import { applyTaskProgressToLiveChat, renderLiveTaskDom, writeTaskResultToMessage } from './render.js';
+import { withProjectedStreamingProcessor } from './stream-bridge.js';
 
 function scrollMesIntoViewFallback(mesId) {
   scrollChatToMessage(mesId, { bus, offset: 16 });
@@ -163,7 +164,9 @@ export async function persistTaskResult(task, finalText, finalReasoning, { wasSt
           wasVisible = isOnTargetSwipe;
           if (!wasStopped) {
             try {
-              await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, liveMesId, genType);
+              await withProjectedStreamingProcessor(task.streamingProcessor, () =>
+                ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, liveMesId, genType),
+              );
             } catch (_) {
               // 忽略扩展回调异常
             }
