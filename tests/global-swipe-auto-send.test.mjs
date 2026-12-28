@@ -804,3 +804,114 @@ test('handleHistoricalSwipeClick：用户消息末条向右同步触发原生编
     globalThis.toastr = prev.toastr;
   }
 });
+
+test('openMessageEditor：刚打开瞬间被外部扩展 blur 且无用户离开操作时在下一帧单次恢复聚焦', async () => {
+  const prev = {
+    $: globalThis.$,
+    document: globalThis.document,
+    toastr: globalThis.toastr,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  };
+
+  const docListeners = new Map();
+  const taListeners = new Map();
+  const rafQueue = [];
+  let focusCalls = 0;
+  let selectionRange = null;
+
+  const textarea = {
+    value: '给爪',
+    isConnected: true,
+    focus() {
+      focusCalls++;
+      globalThis.document.activeElement = textarea;
+    },
+    setSelectionRange(start, end) {
+      selectionRange = [start, end];
+    },
+    addEventListener(type, fn) {
+      taListeners.set(type, fn);
+    },
+    removeEventListener(type, fn) {
+      if (taListeners.get(type) === fn) taListeners.delete(type);
+    },
+  };
+
+  globalThis.document = {
+    activeElement: null,
+    addEventListener(type, fn) {
+      docListeners.set(type, fn);
+    },
+    removeEventListener(type, fn) {
+      if (docListeners.get(type) === fn) docListeners.delete(type);
+    },
+  };
+  globalThis.toastr = { info: () => {}, warning: () => {} };
+  globalThis.requestAnimationFrame = cb => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+  globalThis.cancelAnimationFrame = () => {};
+
+  const makeJq = items => ({
+    length: items.length,
+    0: items[0],
+    first() {
+      return makeJq(items.slice(0, 1));
+    },
+    find(sel) {
+      if (sel === '.mes_edit_done:visible') return makeJq([]);
+      if (sel === '.mes_edit') return makeJq([{ isEditBtn: true }]);
+      if (sel === '.edit_textarea') return makeJq([textarea]);
+      return makeJq([]);
+    },
+    trigger(ev) {
+      if (ev === 'click' && items[0]?.isEditBtn) {
+        textarea.focus();
+      }
+      return this;
+    },
+  });
+
+  globalThis.$ = selector => {
+    if (selector === '#chat > .mes[mesid="0"]') return makeJq([{ mesId: 0 }]);
+    if (selector === '#chat > .mes[mesid="0"] .mes_edit_done:visible') return makeJq([]);
+    return makeJq([]);
+  };
+
+  try {
+    const modCtx = {
+      st: {
+        getContext: () => ({
+          chat: [{ is_user: true, is_system: false, mes: '给爪', swipes: ['给爪'], swipe_id: 0, extra: {} }],
+        }),
+        computeCurrentChatKey: () => 'char:test:chat1',
+      },
+      getService: () => null,
+    };
+
+    await handleHistoricalSwipeClick(modCtx, 0, 'right');
+    assert.equal(focusCalls, 1);
+    assert.equal(globalThis.document.activeElement, textarea);
+
+    // 模拟 Surfingkeys 等扩展在刚聚焦瞬间强行 blur（relatedTarget 为 null，无用户指针/按键离开）
+    globalThis.document.activeElement = null;
+    taListeners.get('focusout')?.({ relatedTarget: null });
+    assert.equal(rafQueue.length, 1);
+
+    // 下一帧自动恢复聚焦并定位光标到末尾，随后自动解绑全部监听
+    rafQueue.shift()();
+    assert.equal(focusCalls, 2);
+    assert.equal(globalThis.document.activeElement, textarea);
+    assert.deepEqual(selectionRange, [2, 2]);
+    assert.equal(taListeners.size, 0);
+    assert.equal(docListeners.size, 0);
+  } finally {
+    globalThis.$ = prev.$;
+    globalThis.document = prev.document;
+    globalThis.toastr = prev.toastr;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+  }
+});

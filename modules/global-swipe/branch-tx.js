@@ -122,7 +122,7 @@ export function restorePrefixHidden(chat, mesId, targetInfo, hadCurrentHidden = 
 
 function focusMessageEditorTextarea($mes) {
   const textarea = $mes.find('.edit_textarea')[0];
-  if (!textarea || typeof textarea.focus !== 'function') return;
+  if (!textarea || typeof textarea.focus !== 'function') return null;
   if (document.activeElement !== textarea) {
     textarea.focus();
   }
@@ -134,6 +134,94 @@ function focusMessageEditorTextarea($mes) {
       // 忽略个别环境选区设置异常
     }
   }
+  return textarea;
+}
+
+/**
+ * 抵御外部浏览器扩展（如 Surfingkeys）在首次聚焦编辑框瞬间主动调用 blur() 导致的假失焦：
+ * 仅在打开后极短窗口内、无用户离开交互且 relatedTarget 为空时，于下一帧单次恢复聚焦。
+ */
+function guardInitialEditorBlur(textarea) {
+  if (!textarea || typeof textarea.addEventListener !== 'function') return;
+  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+
+  let userLeft = false;
+  let restored = false;
+  let rafId = null;
+  let timerId = null;
+
+  const cleanup = () => {
+    textarea.removeEventListener('focusout', onFocusOut);
+    document.removeEventListener('pointerdown', onUserIntent, true);
+    document.removeEventListener('mousedown', onUserIntent, true);
+    document.removeEventListener('touchstart', onUserIntent, true);
+    document.removeEventListener('keydown', onUserIntent, true);
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  const onUserIntent = () => {
+    userLeft = true;
+    cleanup();
+  };
+
+  const scheduleRestore = () => {
+    if (restored || userLeft) {
+      cleanup();
+      return;
+    }
+    restored = true;
+    textarea.removeEventListener('focusout', onFocusOut);
+    const schedule =
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 0);
+    rafId = schedule(() => {
+      rafId = null;
+      if (userLeft || !textarea.isConnected) {
+        cleanup();
+        return;
+      }
+      if (document.activeElement !== textarea) {
+        textarea.focus();
+        const len = typeof textarea.value === 'string' ? textarea.value.length : 0;
+        if (typeof textarea.setSelectionRange === 'function') {
+          try {
+            textarea.setSelectionRange(len, len);
+          } catch (_) {
+            // 忽略个别环境选区设置异常
+          }
+        }
+      }
+      cleanup();
+    });
+  };
+
+  const onFocusOut = e => {
+    if (e?.relatedTarget != null) {
+      cleanup();
+      return;
+    }
+    scheduleRestore();
+  };
+
+  document.addEventListener('pointerdown', onUserIntent, true);
+  document.addEventListener('mousedown', onUserIntent, true);
+  document.addEventListener('touchstart', onUserIntent, true);
+  document.addEventListener('keydown', onUserIntent, true);
+  timerId = setTimeout(cleanup, 150);
+
+  // 若同步 focus() 期间已被外部扩展立刻 blur()，直接预约下一帧单次恢复
+  if (document.activeElement !== textarea) {
+    scheduleRestore();
+    return;
+  }
+
+  textarea.addEventListener('focusout', onFocusOut);
 }
 
 export function openMessageEditor(mesId) {
@@ -146,7 +234,8 @@ export function openMessageEditor(mesId) {
   const $editBtn = $mes.find('.mes_edit').first();
   if (!$editBtn.length) return false;
   $editBtn.trigger('click');
-  focusMessageEditorTextarea($mes);
+  const textarea = focusMessageEditorTextarea($mes);
+  guardInitialEditorBlur(textarea);
   return true;
 }
 
