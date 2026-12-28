@@ -64,7 +64,7 @@ export async function jumpToTask(task) {
   bus.emit('bg:ui:refresh', { closePanel: true, closeOnly: true });
 
   if (ctx.groupId || String(ctx.characterId) !== String(charIdx)) {
-    await ctx.selectCharacterById(charIdx, { switchMenu: false });
+    await st.selectCharacterById(charIdx, { switchMenu: false });
   }
 
   const nowCtx = st.getContext();

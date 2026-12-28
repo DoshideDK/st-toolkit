@@ -10,6 +10,7 @@ import {
   setCached,
   truncatePreview,
 } from '../modules/fast-chat-manager/cache.js';
+import { selectCharacterById } from '../core/st-bridge.js';
 import {
   applyWorldbookSnapshot,
   collectWorldbookEntryStates,
@@ -306,6 +307,54 @@ test('snapshot-manager/worldbook：findCharacterIndex（avatar 优先）与 swit
   } finally {
     globalThis.SillyTavern = prevST;
     globalThis.document = prevDoc;
+  }
+});
+
+test('core/st-bridge：selectCharacterById 切换成功后同步 active_character 并持久化设置', async () => {
+  const prevST = globalThis.SillyTavern;
+  const activeCharCalls = [];
+  const activeGroupCalls = [];
+  let saveCalls = 0;
+  let shouldSwitch = true;
+
+  const state = {
+    groupId: 'grp-1',
+    characterId: 0,
+    characters: [
+      { name: 'Alice', avatar: 'alice.png' },
+      { name: 'Bob', avatar: 'bob.png' },
+    ],
+    selectCharacterById: async id => {
+      if (!shouldSwitch) return;
+      state.groupId = null;
+      state.characterId = Number(id);
+    },
+    saveSettingsDebounced: () => {
+      saveCalls += 1;
+    },
+  };
+
+  const loadNative = async () => ({
+    setActiveCharacter: key => activeCharCalls.push(key),
+    setActiveGroup: key => activeGroupCalls.push(key),
+  });
+
+  globalThis.SillyTavern = { getContext: () => state };
+  try {
+    // 宿主拒绝切换时，不覆盖 active_character
+    shouldSwitch = false;
+    assert.equal(await selectCharacterById('1', { switchMenu: false }, { loadNative }), false);
+    assert.deepEqual(activeCharCalls, []);
+    assert.equal(saveCalls, 0);
+
+    // 正常切换成功后，同步 active_character、清空 active_group 并触发防抖保存
+    shouldSwitch = true;
+    assert.equal(await selectCharacterById('1', { switchMenu: false }, { loadNative }), true);
+    assert.deepEqual(activeCharCalls, ['bob.png']);
+    assert.deepEqual(activeGroupCalls, [null]);
+    assert.equal(saveCalls, 1);
+  } finally {
+    globalThis.SillyTavern = prevST;
   }
 });
 

@@ -786,7 +786,11 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
     if (!switchToNewChat) return { switched: false };
     if (target.isCrossFolder) {
       if (target.targetCharIndex >= 0 && typeof stCtx.selectCharacterById === 'function') {
-        await stCtx.selectCharacterById(target.targetCharIndex);
+        if (typeof ctx.st.selectCharacterById === 'function') {
+          await ctx.st.selectCharacterById(target.targetCharIndex);
+        } else {
+          await stCtx.selectCharacterById(target.targetCharIndex);
+        }
         await stCtx.openCharacterChat(target.fileName);
         return { switched: true };
       }

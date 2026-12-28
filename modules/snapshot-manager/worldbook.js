@@ -252,6 +252,6 @@ export async function switchCharacter(name, avatar = '') {
   if (st.isNativeBusy()) {
     return 'busy';
   }
-  await ctx.selectCharacterById(String(idx), { switchMenu: false });
+  await st.selectCharacterById(String(idx), { switchMenu: false });
   return 'switched';
 }

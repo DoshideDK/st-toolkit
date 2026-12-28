@@ -121,6 +121,8 @@ export function loadNativeModules() {
         redisplayChat: scriptMod.redisplayChat,
         setCharacterId: scriptMod.setCharacterId,
         setCharacterName: scriptMod.setCharacterName,
+        setActiveCharacter: scriptMod.setActiveCharacter,
+        setActiveGroup: scriptMod.setActiveGroup,
         updateChatMetadata: scriptMod.updateChatMetadata,
         // openai.js
         setOpenAIMessages: openaiMod.setOpenAIMessages,
@@ -348,12 +350,39 @@ export function refreshSwipeUI(ctx = getContext(), mesId = undefined) {
   }
 }
 
+/**
+ * 切换到指定角色卡并同步更新 ST 的 active_character / active_group，
+ * 确保启用「打开时选中上一个对话」时刷新页面能恢复到该角色。
+ */
+export async function selectCharacterById(id, options = {}, { loadNative = loadNativeModules } = {}) {
+  const ctx = getContext();
+  if (typeof ctx?.selectCharacterById !== 'function') return false;
+  await ctx.selectCharacterById(id, options);
+  const afterCtx = getContext();
+  const ch = afterCtx?.characters?.[id];
+  if (!ch || afterCtx.groupId || String(afterCtx.characterId) !== String(id)) {
+    return false;
+  }
+  try {
+    const native = await loadNative();
+    if (typeof native?.setActiveCharacter === 'function') {
+      native.setActiveCharacter(ch.avatar ?? id);
+      native.setActiveGroup?.(null);
+      afterCtx.saveSettingsDebounced?.();
+    }
+  } catch (_) {
+    // 忽略宿主内部模块加载失败
+  }
+  return true;
+}
+
 export const st = {
   getContext,
   on,
   onMany,
   loadNativeModules,
   loadChatBackupsModule,
+  selectCharacterById,
   normalizeFileName,
   getCurrentChatId,
   getCurrentChatFileName,
