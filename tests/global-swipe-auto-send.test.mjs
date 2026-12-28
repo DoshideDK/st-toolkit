@@ -6,6 +6,7 @@ import {
   PREFIX_HIDDEN_KEY,
   deleteChatMessage,
   duplicateMessageAsNewSwipe,
+  handleHistoricalSwipeClick,
   hideCurrentBranchMessages,
   retryMessageAsNewSwipe,
   triggerAutoSendAfterUserSwipe,
@@ -712,5 +713,94 @@ test('hide/unhideCurrentBranchMessages & enhanceHideUnhideSlashCommands：/hide 
     assert.equal(await unhideCmd.callback({}, 'all'), 'orig-unhide');
   } finally {
     env.restore();
+  }
+});
+
+test('handleHistoricalSwipeClick：用户消息末条向右同步触发原生编辑并聚焦光标，不等待异步微任务', async () => {
+  const prev = {
+    $: globalThis.$,
+    document: globalThis.document,
+    toastr: globalThis.toastr,
+  };
+
+  let editClicks = 0;
+  let focusCalls = 0;
+  let selectionRange = null;
+  let bgPrepChecked = 0;
+  let textarea = null;
+
+  globalThis.document = { activeElement: null };
+  globalThis.toastr = { info: () => {}, warning: () => {} };
+
+  const makeJq = items => ({
+    length: items.length,
+    0: items[0],
+    first() {
+      return makeJq(items.slice(0, 1));
+    },
+    find(sel) {
+      if (sel === '.mes_edit_done:visible') return makeJq([]);
+      if (sel === '.mes_edit') return makeJq([{ isEditBtn: true }]);
+      if (sel === '.edit_textarea') return makeJq(textarea ? [textarea] : []);
+      return makeJq([]);
+    },
+    trigger(ev) {
+      if (ev === 'click' && items[0]?.isEditBtn) {
+        editClicks++;
+        textarea = {
+          value: '给爪',
+          focus() {
+            focusCalls++;
+            globalThis.document.activeElement = textarea;
+          },
+          setSelectionRange(start, end) {
+            selectionRange = [start, end];
+          },
+        };
+      }
+      return this;
+    },
+  });
+
+  globalThis.$ = selector => {
+    if (selector === '#chat > .mes[mesid="0"]') return makeJq([{ mesId: 0 }]);
+    if (selector === '#chat > .mes[mesid="0"] .mes_edit_done:visible') return makeJq([]);
+    return makeJq([]);
+  };
+
+  try {
+    const modCtx = {
+      st: {
+        getContext: () => ({
+          chat: [{ is_user: true, is_system: false, mes: '给爪', swipes: ['给爪'], swipe_id: 0, extra: {} }],
+        }),
+        computeCurrentChatKey: () => 'char:test:chat1',
+      },
+      getService: id => {
+        if (id !== 'background-generate') return null;
+        return {
+          isPreppingPrompt: () => {
+            bgPrepChecked++;
+            return true;
+          },
+          whenPrepIdle: () => new Promise(() => {}),
+        };
+      },
+    };
+
+    const p = handleHistoricalSwipeClick(modCtx, 0, 'right');
+
+    // 必须在同步调用栈内直接完成编辑点击与光标聚焦，不能等 await 后的微任务
+    assert.equal(editClicks, 1);
+    assert.equal(focusCalls, 1);
+    assert.deepEqual(selectionRange, [2, 2]);
+    assert.equal(globalThis.document.activeElement, textarea);
+    assert.equal(bgPrepChecked, 0);
+
+    await p;
+  } finally {
+    globalThis.$ = prev.$;
+    globalThis.document = prev.document;
+    globalThis.toastr = prev.toastr;
   }
 });

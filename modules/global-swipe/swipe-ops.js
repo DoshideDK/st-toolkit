@@ -106,7 +106,6 @@ export async function handleHistoricalSwipeClick(
   { onAfterSwitch, onAfterBranchChange } = {},
 ) {
   if (!modCtx) return;
-  if (!(await waitIfBgPrepping(modCtx))) return;
 
   const { st } = modCtx;
   const stCtx = st.getContext();
@@ -122,30 +121,54 @@ export async function handleHistoricalSwipeClick(
   const total = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
   const cur = typeof msg.swipe_id === 'number' && msg.swipe_id >= 0 && msg.swipe_id < total ? msg.swipe_id : 0;
 
-  if (direction === 'left') {
-    if (total <= 1) return;
-    const prevId = cur > 0 ? cur - 1 : total - 1;
-    await switchHistoricalSwipe(modCtx, mesId, prevId, { onAfterSwitch, onAfterBranchChange });
-    return;
-  }
-
-  if (cur < total - 1) {
-    await switchHistoricalSwipe(modCtx, mesId, cur + 1, { onAfterSwitch, onAfterBranchChange });
-    return;
-  }
-
-  if (isUser) {
+  // 用户消息在末条向右时直接同步映射为打开原生编辑，保持在同步手势栈内以便聚焦光标
+  if (isUser && direction === 'right' && cur >= total - 1) {
     openMessageEditor(mesId);
     return;
   }
 
-  st.ensureMessageSwipesInitialized(msg);
+  if (!(await waitIfBgPrepping(modCtx))) return;
+
+  const latestCtx = st.getContext();
+  if (!isManagedSwipeMessage(latestCtx, mesId)) return;
+  if (isMessageEditing(mesId)) {
+    toastr.info('请先完成该楼层的消息编辑后再操作 Swipe', '全局 Swipe');
+    return;
+  }
+
+  const latestMsg = latestCtx.chat[mesId];
+  const latestIsUser = Boolean(latestMsg.is_user);
+  const latestTotal =
+    Array.isArray(latestMsg.swipes) && latestMsg.swipes.length > 0 ? latestMsg.swipes.length : 1;
+  const latestCur =
+    typeof latestMsg.swipe_id === 'number' && latestMsg.swipe_id >= 0 && latestMsg.swipe_id < latestTotal
+      ? latestMsg.swipe_id
+      : 0;
+
+  if (direction === 'left') {
+    if (latestTotal <= 1) return;
+    const prevId = latestCur > 0 ? latestCur - 1 : latestTotal - 1;
+    await switchHistoricalSwipe(modCtx, mesId, prevId, { onAfterSwitch, onAfterBranchChange });
+    return;
+  }
+
+  if (latestCur < latestTotal - 1) {
+    await switchHistoricalSwipe(modCtx, mesId, latestCur + 1, { onAfterSwitch, onAfterBranchChange });
+    return;
+  }
+
+  if (latestIsUser) {
+    openMessageEditor(mesId);
+    return;
+  }
+
+  st.ensureMessageSwipesInitialized(latestMsg);
   if (canCreateHistoricalSwipe(modCtx, mesId)) {
     await createBackgroundAiSwipe(modCtx, mesId, { onAfterSwitch, onAfterBranchChange });
     return;
   }
 
-  if (total > 1) {
+  if (latestTotal > 1) {
     await switchHistoricalSwipe(modCtx, mesId, 0, { onAfterSwitch, onAfterBranchChange });
   }
 }

@@ -120,16 +120,33 @@ export function restorePrefixHidden(chat, mesId, targetInfo, hadCurrentHidden = 
   });
 }
 
+function focusMessageEditorTextarea($mes) {
+  const textarea = $mes.find('.edit_textarea')[0];
+  if (!textarea || typeof textarea.focus !== 'function') return;
+  if (document.activeElement !== textarea) {
+    textarea.focus();
+  }
+  const len = typeof textarea.value === 'string' ? textarea.value.length : 0;
+  if (typeof textarea.setSelectionRange === 'function') {
+    try {
+      textarea.setSelectionRange(len, len);
+    } catch (_) {
+      // 忽略个别环境选区设置异常
+    }
+  }
+}
+
 export function openMessageEditor(mesId) {
   const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
   if (!$mes.length) return false;
   if ($mes.find('.mes_edit_done:visible').length > 0) {
-    $mes.find('.edit_textarea').trigger('focus');
+    focusMessageEditorTextarea($mes);
     return true;
   }
   const $editBtn = $mes.find('.mes_edit').first();
   if (!$editBtn.length) return false;
   $editBtn.trigger('click');
+  focusMessageEditorTextarea($mes);
   return true;
 }
 
