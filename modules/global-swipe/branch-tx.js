@@ -137,93 +137,6 @@ function focusMessageEditorTextarea($mes) {
   return textarea;
 }
 
-/**
- * 抵御外部浏览器扩展（如 Surfingkeys）在首次聚焦编辑框瞬间主动调用 blur() 导致的假失焦：
- * 仅在打开后极短窗口内、无用户离开交互且 relatedTarget 为空时，于下一帧单次恢复聚焦。
- */
-function guardInitialEditorBlur(textarea) {
-  if (!textarea || typeof textarea.addEventListener !== 'function') return;
-  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-
-  let userLeft = false;
-  let restored = false;
-  let rafId = null;
-  let timerId = null;
-
-  const cleanup = () => {
-    textarea.removeEventListener('focusout', onFocusOut);
-    document.removeEventListener('pointerdown', onUserIntent, true);
-    document.removeEventListener('mousedown', onUserIntent, true);
-    document.removeEventListener('touchstart', onUserIntent, true);
-    document.removeEventListener('keydown', onUserIntent, true);
-    if (timerId !== null) {
-      clearTimeout(timerId);
-      timerId = null;
-    }
-    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-  };
-
-  const onUserIntent = () => {
-    userLeft = true;
-    cleanup();
-  };
-
-  const scheduleRestore = () => {
-    if (restored || userLeft) {
-      cleanup();
-      return;
-    }
-    restored = true;
-    textarea.removeEventListener('focusout', onFocusOut);
-    const schedule =
-      typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 0);
-    rafId = schedule(() => {
-      rafId = null;
-      if (userLeft || !textarea.isConnected) {
-        cleanup();
-        return;
-      }
-      if (document.activeElement !== textarea) {
-        textarea.focus();
-        const len = typeof textarea.value === 'string' ? textarea.value.length : 0;
-        if (typeof textarea.setSelectionRange === 'function') {
-          try {
-            textarea.setSelectionRange(len, len);
-          } catch (_) {
-            // 忽略个别环境选区设置异常
-          }
-        }
-      }
-      cleanup();
-    });
-  };
-
-  const onFocusOut = e => {
-    if (e?.relatedTarget != null) {
-      cleanup();
-      return;
-    }
-    scheduleRestore();
-  };
-
-  document.addEventListener('pointerdown', onUserIntent, true);
-  document.addEventListener('mousedown', onUserIntent, true);
-  document.addEventListener('touchstart', onUserIntent, true);
-  document.addEventListener('keydown', onUserIntent, true);
-  timerId = setTimeout(cleanup, 150);
-
-  // 若同步 focus() 期间已被外部扩展立刻 blur()，直接预约下一帧单次恢复
-  if (document.activeElement !== textarea) {
-    scheduleRestore();
-    return;
-  }
-
-  textarea.addEventListener('focusout', onFocusOut);
-}
-
 export function openMessageEditor(mesId) {
   const $mes = $(`#chat > .mes[mesid="${mesId}"]`);
   if (!$mes.length) return false;
@@ -233,9 +146,16 @@ export function openMessageEditor(mesId) {
   }
   const $editBtn = $mes.find('.mes_edit').first();
   if (!$editBtn.length) return false;
+
+  // 先派发一次冒泡 mousedown，对齐真实点击 .mes_edit 的事件序列，
+  // 让 Surfingkeys 等扩展在默认 enableAutoFocus 下放行随后编辑框的自动聚焦。
+  const editBtnEl = $editBtn[0];
+  if (editBtnEl && typeof editBtnEl.dispatchEvent === 'function' && typeof MouseEvent === 'function') {
+    editBtnEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  }
+
   $editBtn.trigger('click');
-  const textarea = focusMessageEditorTextarea($mes);
-  guardInitialEditorBlur(textarea);
+  focusMessageEditorTextarea($mes);
   return true;
 }
 

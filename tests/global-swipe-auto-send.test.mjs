@@ -805,54 +805,52 @@ test('handleHistoricalSwipeClick：用户消息末条向右同步触发原生编
   }
 });
 
-test('openMessageEditor：刚打开瞬间被外部扩展 blur 且无用户离开操作时在下一帧单次恢复聚焦', async () => {
+test('openMessageEditor：触发原生编辑前先派发冒泡 mousedown 以对齐真实点击序列并放行外部扩展聚焦', async () => {
   const prev = {
     $: globalThis.$,
     document: globalThis.document,
     toastr: globalThis.toastr,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    MouseEvent: globalThis.MouseEvent,
   };
 
-  const docListeners = new Map();
-  const taListeners = new Map();
-  const rafQueue = [];
-  let focusCalls = 0;
+  const events = [];
+  let passFocus = false;
   let selectionRange = null;
+
+  class MockMouseEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.cancelable = Boolean(init.cancelable);
+    }
+  }
 
   const textarea = {
     value: '给爪',
-    isConnected: true,
     focus() {
-      focusCalls++;
-      globalThis.document.activeElement = textarea;
+      events.push('focus');
+      // 模拟 Surfingkeys：未收到 mousedown 放行前会在 focus 时立刻 blur
+      globalThis.document.activeElement = passFocus ? textarea : null;
     },
     setSelectionRange(start, end) {
       selectionRange = [start, end];
     },
-    addEventListener(type, fn) {
-      taListeners.set(type, fn);
-    },
-    removeEventListener(type, fn) {
-      if (taListeners.get(type) === fn) taListeners.delete(type);
+  };
+
+  const editBtn = {
+    isEditBtn: true,
+    dispatchEvent(ev) {
+      events.push(`${ev.type}:${ev.bubbles}`);
+      if (ev.type === 'mousedown' && ev.bubbles) {
+        passFocus = true;
+      }
+      return true;
     },
   };
 
-  globalThis.document = {
-    activeElement: null,
-    addEventListener(type, fn) {
-      docListeners.set(type, fn);
-    },
-    removeEventListener(type, fn) {
-      if (docListeners.get(type) === fn) docListeners.delete(type);
-    },
-  };
+  globalThis.MouseEvent = MockMouseEvent;
+  globalThis.document = { activeElement: null };
   globalThis.toastr = { info: () => {}, warning: () => {} };
-  globalThis.requestAnimationFrame = cb => {
-    rafQueue.push(cb);
-    return rafQueue.length;
-  };
-  globalThis.cancelAnimationFrame = () => {};
 
   const makeJq = items => ({
     length: items.length,
@@ -862,12 +860,13 @@ test('openMessageEditor：刚打开瞬间被外部扩展 blur 且无用户离开
     },
     find(sel) {
       if (sel === '.mes_edit_done:visible') return makeJq([]);
-      if (sel === '.mes_edit') return makeJq([{ isEditBtn: true }]);
+      if (sel === '.mes_edit') return makeJq([editBtn]);
       if (sel === '.edit_textarea') return makeJq([textarea]);
       return makeJq([]);
     },
     trigger(ev) {
       if (ev === 'click' && items[0]?.isEditBtn) {
+        events.push('click');
         textarea.focus();
       }
       return this;
@@ -892,26 +891,14 @@ test('openMessageEditor：刚打开瞬间被外部扩展 blur 且无用户离开
     };
 
     await handleHistoricalSwipeClick(modCtx, 0, 'right');
-    assert.equal(focusCalls, 1);
-    assert.equal(globalThis.document.activeElement, textarea);
 
-    // 模拟 Surfingkeys 等扩展在刚聚焦瞬间强行 blur（relatedTarget 为 null，无用户指针/按键离开）
-    globalThis.document.activeElement = null;
-    taListeners.get('focusout')?.({ relatedTarget: null });
-    assert.equal(rafQueue.length, 1);
-
-    // 下一帧自动恢复聚焦并定位光标到末尾，随后自动解绑全部监听
-    rafQueue.shift()();
-    assert.equal(focusCalls, 2);
+    assert.deepEqual(events, ['mousedown:true', 'click', 'focus']);
     assert.equal(globalThis.document.activeElement, textarea);
     assert.deepEqual(selectionRange, [2, 2]);
-    assert.equal(taListeners.size, 0);
-    assert.equal(docListeners.size, 0);
   } finally {
     globalThis.$ = prev.$;
     globalThis.document = prev.document;
     globalThis.toastr = prev.toastr;
-    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
-    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+    globalThis.MouseEvent = prev.MouseEvent;
   }
 });
