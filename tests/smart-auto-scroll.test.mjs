@@ -216,3 +216,63 @@ test('刷新重进与切换角色卡：自动对齐最后一条 AI 回复，拦�
     globalThis.window = prevWin;
   }
 });
+
+test('smart-auto-scroll：首屏 printMessages 在 CHAT_CHANGED 前先滚底时同步一步到位对齐，不先跳底再跳回', () => {
+  let chat = [];
+  let loaded = false;
+  const fullChat = [
+    { is_user: false, mes: 'ai 0' },
+    { is_user: true, mes: 'u 1' },
+    { is_user: false, mes: 'ai 2 long' },
+  ];
+  const env = createMockChatDom({
+    messages: fullChat,
+    heights: [700, 300, 1500],
+    viewportHeight: 800,
+    initialScrollTop: 0,
+  });
+
+  // 初始尚未渲染任何消息节点，模拟扩展先于 RA_autoloadchat 启用
+  const origQueryAll = env.chatEl.querySelectorAll.bind(env.chatEl);
+  const origQuery = env.chatEl.querySelector.bind(env.chatEl);
+  env.chatEl.querySelectorAll = sel => (loaded ? origQueryAll(sel) : []);
+  env.chatEl.querySelector = sel => (loaded ? origQuery(sel) : null);
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = {
+    getElementById: id => (id === 'chat' ? env.chatEl : null),
+  };
+  globalThis.window = {
+    innerHeight: 800,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+
+  const cleanups = [];
+  try {
+    smartAutoScroll.enable({
+      st: {
+        getContext: () => ({
+          chat,
+          eventTypes: { CHAT_CHANGED: 'CHAT_CHANGED' },
+        }),
+        on: () => () => {},
+      },
+      bus,
+      onCleanup: fn => cleanups.push(fn),
+    });
+
+    // 模拟 printMessages() 渲染完 DOM 并在 CHAT_CHANGED 触发前立刻执行 scrollChatToBottom()
+    chat = fullChat;
+    loaded = true;
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+
+    // 第一下 scrollChatToBottom 即被同步拦截，直接一步到位落到 #2 开头 (1000 - 16 = 984)
+    assert.equal(env.chatEl.scrollTop, 984);
+  } finally {
+    for (const fn of cleanups) fn();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});

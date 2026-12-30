@@ -111,14 +111,29 @@ export default {
     let userInteractingUntil = 0;
     let touchStartY = null;
 
+    const hasRenderedMessages = () => (chatEl.querySelectorAll?.('.mes[mesid]')?.length || 0) > 0;
+
     let chatAlignActive = false;
     let chatAlignUntil = 0;
+    let awaitingChatRender = !(Array.isArray(st.getContext?.()?.chat) && st.getContext().chat.length > 0 && hasRenderedMessages());
     let alignTimers = [];
     let alignRafIds = [];
+    let alignResizeObserver = null;
+
+    const disconnectAlignResizeObserver = () => {
+      if (alignResizeObserver) {
+        try {
+          alignResizeObserver.disconnect();
+        } catch (_) {}
+        alignResizeObserver = null;
+      }
+    };
 
     const cancelChatAlign = () => {
       chatAlignActive = false;
       chatAlignUntil = 0;
+      awaitingChatRender = false;
+      disconnectAlignResizeObserver();
       for (const id of alignTimers) clearTimeout(id);
       alignTimers = [];
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
@@ -160,6 +175,24 @@ export default {
       };
 
       runIfActive();
+
+      if (typeof ResizeObserver === 'function') {
+        try {
+          alignResizeObserver = new ResizeObserver(() => {
+            runIfActive();
+          });
+          alignResizeObserver.observe(chatEl);
+          const curCtx = st.getContext?.();
+          const targetId = findLastAiMessageId(curCtx?.chat, chatEl);
+          const mesEl = targetId >= 0 ? queryMessageEl(chatEl, targetId) : null;
+          if (mesEl && mesEl !== chatEl) {
+            alignResizeObserver.observe(mesEl);
+          }
+        } catch (_) {
+          disconnectAlignResizeObserver();
+        }
+      }
+
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         const id1 = window.requestAnimationFrame(() => {
           runIfActive();
@@ -250,6 +283,15 @@ export default {
         const maxScrollTop = Math.max(0, (chatEl.scrollHeight || 0) - (chatEl.clientHeight || 0));
         const isJumpToBottom = maxScrollTop > 0 && num >= maxScrollTop - 2;
 
+        // 首屏或切卡时 printMessages() 会在 CHAT_CHANGED 之前先调 scrollChatToBottom()：
+        // 同步当场拦截这第一下滚底并直接对齐最后一条 AI 回复，避免首帧先画到底部再跳回开头。
+        if (awaitingChatRender && isJumpToBottom) {
+          scheduleChatAlign();
+          if (chatAlignActive) {
+            return;
+          }
+        }
+
         if (isAligningChat()) {
           if (isJumpToBottom) {
             // 进卡稳定期内拦截 ST 原生 scrollChatToBottom / scrollOnMediaLoad 拉底，改为对齐最后一条 AI 回复
@@ -300,13 +342,53 @@ export default {
       );
     }
 
+    // 仅监听 #chat 直接子节点增删（不开 subtree，零性能开销），在 printMessages() 重建 DOM 时抢在首帧前对齐
+    let chatChildObserver = null;
+    if (typeof MutationObserver === 'function') {
+      try {
+        chatChildObserver = new MutationObserver(mutations => {
+          let sawRemovedMes = false;
+          let sawAddedMes = false;
+          for (const m of mutations) {
+            for (const node of m.removedNodes) {
+              if (node?.classList?.contains?.('mes')) {
+                sawRemovedMes = true;
+                break;
+              }
+            }
+            for (const node of m.addedNodes) {
+              if (node?.classList?.contains?.('mes')) {
+                sawAddedMes = true;
+                break;
+              }
+            }
+          }
+          if (sawRemovedMes && !hasRenderedMessages()) {
+            awaitingChatRender = true;
+          }
+          if (sawAddedMes && awaitingChatRender) {
+            scheduleChatAlign();
+          }
+        });
+        chatChildObserver.observe(chatEl, { childList: true });
+      } catch (_) {
+        chatChildObserver = null;
+      }
+    }
+
     // 刷新重进时若聊天已先于扩展完成渲染，补做一次自动对齐最后一条 AI 回复
-    if (Array.isArray(stCtx?.chat) && stCtx.chat.length > 0) {
+    if (Array.isArray(stCtx?.chat) && stCtx.chat.length > 0 && hasRenderedMessages()) {
       scheduleChatAlign();
     }
 
     onCleanup(() => {
       cancelChatAlign();
+      if (chatChildObserver) {
+        try {
+          chatChildObserver.disconnect();
+        } catch (_) {}
+        chatChildObserver = null;
+      }
       chatEl.removeEventListener('wheel', onWheel);
       chatEl.removeEventListener('touchstart', onTouchStart);
       chatEl.removeEventListener('touchmove', onTouchMove);
