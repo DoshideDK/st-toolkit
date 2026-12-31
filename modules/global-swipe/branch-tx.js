@@ -29,17 +29,42 @@ export { BRANCH_TAIL_KEY, PREFIX_GHOSTS_KEY, PREFIX_HIDDEN_KEY };
 let isSwitching = false;
 let internalSwipeEmitDepth = 0;
 let debouncedSaveTimer = null;
+let debouncedSwipedTimer = null;
+const DEBOUNCED_SWIPE_EVENT_MS = 100;
 const DEBOUNCED_SWIPE_SAVE_MS = 350;
 
 export function cancelDebouncedChatSave() {
+  if (debouncedSwipedTimer !== null) {
+    clearTimeout(debouncedSwipedTimer);
+    debouncedSwipedTimer = null;
+  }
   if (debouncedSaveTimer !== null) {
     clearTimeout(debouncedSaveTimer);
     debouncedSaveTimer = null;
   }
 }
 
+export function scheduleDebouncedMessageSwiped(modCtx, mesId) {
+  if (debouncedSwipedTimer !== null) {
+    clearTimeout(debouncedSwipedTimer);
+    debouncedSwipedTimer = null;
+  }
+  const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
+  debouncedSwipedTimer = setTimeout(async () => {
+    debouncedSwipedTimer = null;
+    if (!modCtx?.st) return;
+    if (originChatKey && modCtx.st.computeCurrentChatKey?.() !== originChatKey) return;
+    const latestCtx = modCtx.st.getContext?.();
+    if (!latestCtx) return;
+    await emitInternalMessageSwiped(latestCtx, mesId);
+  }, DEBOUNCED_SWIPE_EVENT_MS);
+}
+
 export function scheduleDebouncedChatSave(modCtx, saveErrorLabel = '保存聊天失败:') {
-  cancelDebouncedChatSave();
+  if (debouncedSaveTimer !== null) {
+    clearTimeout(debouncedSaveTimer);
+    debouncedSaveTimer = null;
+  }
   const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
   debouncedSaveTimer = setTimeout(async () => {
     debouncedSaveTimer = null;
@@ -444,14 +469,17 @@ export async function commitSwipeMutation(
     modCtx.bus.emit('gs:branch:changed', { mesId });
   }
 
-  await emitInternalMessageSwiped(stCtx, mesId);
-
   if (deferSave && !branchChanged) {
+    // 连续切页不等待外部扩展的 MESSAGE_SWIPED 异步监听与 saveChat 网络 I/O，
+    // 立即释放切换锁保证后续按键零延迟秒切，停手后合并派发一次事件与落盘。
+    scheduleDebouncedMessageSwiped(modCtx, mesId);
     scheduleDebouncedChatSave(modCtx, saveErrorLabel);
     return;
   }
 
   cancelDebouncedChatSave();
+  await emitInternalMessageSwiped(stCtx, mesId);
+
   try {
     await stCtx.saveChat();
   } catch (err) {

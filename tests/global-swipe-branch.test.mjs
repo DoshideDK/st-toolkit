@@ -321,12 +321,11 @@ test('getLastMessageExistingTargetSwipeId：仅在末层 AI 已有 Swipe 范围�
   assert.equal(getLastMessageExistingTargetSwipeId(modCtx, 1, 'left'), -1);
 });
 
-test('stepSwipe：切换锁占用期间快速双击与连按左键累加合并，不吞键且防抖落盘', async () => {
+test('stepSwipe：连续切页不阻塞于 MESSAGE_SWIPED 或 saveChat，且锁占用期间连按累加合并', async () => {
   const restoreDom = installMinimalDomMocks();
   try {
     let saveCalls = 0;
-    let releaseFirstEmit = null;
-    let emitCount = 0;
+    let emitCalls = 0;
     const stCtx = {
       chat: [
         { name: 'User', is_user: true, is_system: false, mes: 'U0', extra: {} },
@@ -345,12 +344,9 @@ test('stepSwipe：切换锁占用期间快速双击与连按左键累加合并�
       eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
       eventSource: {
         emit: async () => {
-          emitCount++;
-          if (emitCount === 1) {
-            await new Promise(resolve => {
-              releaseFirstEmit = resolve;
-            });
-          }
+          emitCalls++;
+          // 模拟外部扩展慢监听器：绝不应阻塞后续按键切换
+          await new Promise(resolve => setTimeout(resolve, 200));
         },
       },
       updateMessageBlock: () => {},
@@ -361,22 +357,17 @@ test('stepSwipe：切换锁占用期间快速双击与连按左键累加合并�
 
     const { modCtx } = createModCtx(stCtx, { branchMode: 'inplace' });
 
-    // 模拟在第一次切换尚未完成时快速再连按 2 次左键（共 3 次左键：4 -> 3 -> 1）
-    const firstProm = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
-    await Promise.resolve();
-    const secondProm = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
-    const thirdProm = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
+    // 连续触发 3 次左键（4 -> 3 -> 2 -> 1），应立刻完成而不等待慢监听器或保存
+    const p1 = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
+    const p2 = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
+    const p3 = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
 
-    assert.equal(await secondProm, true);
-    assert.equal(await thirdProm, true);
-    assert.equal(typeof releaseFirstEmit, 'function');
-
-    releaseFirstEmit();
-    assert.equal(await firstProm, true);
+    await Promise.all([p1, p2, p3]);
 
     assert.equal(stCtx.chat[1].swipe_id, 1);
     assert.equal(stCtx.chat[1].mes, 'A1');
-    // 切换本身走防抖落盘，不阻塞锁
+    // 纯切页防抖延迟派发 MESSAGE_SWIPED 与 saveChat，切页当下零阻塞
+    assert.equal(emitCalls, 0);
     assert.equal(saveCalls, 0);
   } finally {
     resetPendingSwipeSteps();
