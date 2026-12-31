@@ -33,7 +33,7 @@
 ├── .githooks/           # Git 钩子：pre-commit 自动验语法与并行测试，pre-push 自动编译发 dist
 ├── scripts/             # 本地测试与 dist 分支 fast-forward 发布脚本
 ├── index.js             # 极薄入口：初始化 shared、注册模块、挂载设置面板
-├── styles/panel.css     # 总设置面板极薄 Light DOM 外壳微调，内部运行于 Shadow DOM
+├── styles/panel.css     # 全局 Light DOM 宿主样式：总面板外壳微调与 #chat 毛玻璃静态层解耦
 ├── core/                # 基础设施层，不含业务逻辑
 │   ├── meta.js          # 唯一扩展命名与前缀定义
 │   ├── st-bridge.js     # ST 接口适配层：上下文、事件、忙碌检测、宿主脚本按需加载
