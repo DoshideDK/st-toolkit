@@ -86,7 +86,7 @@ export async function jumpToTask(task) {
   const gs = runtime.getService?.('global-swipe');
   if (pathHit) {
     if (gs && typeof gs.revealBranchPath === 'function') {
-      await gs.revealBranchPath(pathHit.steps, { scroll: true, flash: true });
+      await gs.revealBranchPath(pathHit.steps, { scroll: true, flash: false });
     } else if (pathHit.isLive) {
       await fallbackSwitchVisibleSwipe(finalCtx, pathHit.mesId, pathHit.swipeIndex);
     } else {
@@ -100,7 +100,7 @@ export async function jumpToTask(task) {
   } else if (Number.isInteger(task.targetMesId) && task.targetMesId >= 0 && task.targetMesId < (finalCtx.chat?.length || 0)) {
     const fallbackSteps = [{ mesId: task.targetMesId, swipeIndex: Number(task.swipeIndex || 0) }];
     if (gs && typeof gs.revealBranchPath === 'function') {
-      await gs.revealBranchPath(fallbackSteps, { scroll: true, flash: true });
+      await gs.revealBranchPath(fallbackSteps, { scroll: true, flash: false });
     } else {
       await fallbackSwitchVisibleSwipe(finalCtx, task.targetMesId, Number(task.swipeIndex || 0));
     }
