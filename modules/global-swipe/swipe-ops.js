@@ -20,6 +20,7 @@ import {
   captureMessageScrollAnchor,
   commitSwipeMutation,
   hasNativeBusyConflict,
+  isBgPrepping,
   isBranchSwitching,
   isDependencyMode,
   isManagedSwipeMessage,
@@ -99,11 +100,11 @@ async function createBackgroundAiSwipe(modCtx, mesId, { onAfterSwitch, onAfterBr
   return false;
 }
 
-let pendingSwipeStep = null;
+const pendingSwipeSteps = new Map();
 let isDrainingSwipeSteps = false;
 
 export function resetPendingSwipeSteps() {
-  pendingSwipeStep = null;
+  pendingSwipeSteps.clear();
 }
 
 /**
@@ -120,9 +121,22 @@ export function resolveCoalescedSwipeTarget({ cur, total, delta, wrapLeft = fals
   return Math.min(total - 1, safeCur + delta);
 }
 
+function enqueueSwipeStep(modCtx, mesId, delta, allowLast, wrapLeft, opts) {
+  const existing = pendingSwipeSteps.get(mesId);
+  if (existing) {
+    existing.modCtx = modCtx;
+    existing.delta += delta;
+    existing.allowLast = allowLast;
+    existing.wrapLeft = wrapLeft;
+    existing.opts = opts;
+  } else {
+    pendingSwipeSteps.set(mesId, { modCtx, mesId, delta, allowLast, wrapLeft, opts });
+  }
+}
+
 /**
- * 带步数累加合并的 Swipe 切换调度器：
- * 当前切换锁被占用时，同一楼层的连按/长按会累加 delta，待当前切换结束后立刻合并跳到最终目标，绝不吞键。
+ * 按楼层独立累加合并的 Swipe 切换调度器：
+ * 当前切换锁被异步分支重绘占用时，各楼层连按独立累加 delta，锁释放后按序合并直达目标，跨楼层互不覆盖。
  */
 export async function stepSwipe(
   modCtx,
@@ -132,36 +146,16 @@ export async function stepSwipe(
 ) {
   if (!modCtx) return false;
   const delta = direction === 'right' ? 1 : -1;
+  const opts = { onAfterSwitch, onAfterBranchChange };
 
   if (isDrainingSwipeSteps || isBranchSwitching()) {
-    if (pendingSwipeStep && pendingSwipeStep.mesId === mesId) {
-      pendingSwipeStep.delta += delta;
-      pendingSwipeStep.allowLast = allowLast;
-      pendingSwipeStep.wrapLeft = wrapLeft;
-      pendingSwipeStep.opts = { onAfterSwitch, onAfterBranchChange };
-    } else {
-      pendingSwipeStep = {
-        modCtx,
-        mesId,
-        delta,
-        allowLast,
-        wrapLeft,
-        opts: { onAfterSwitch, onAfterBranchChange },
-      };
-    }
+    enqueueSwipeStep(modCtx, mesId, delta, allowLast, wrapLeft, opts);
     return true;
   }
 
   isDrainingSwipeSteps = true;
   let switchedAny = false;
-  let current = {
-    modCtx,
-    mesId,
-    delta,
-    allowLast,
-    wrapLeft,
-    opts: { onAfterSwitch, onAfterBranchChange },
-  };
+  let current = { modCtx, mesId, delta, allowLast, wrapLeft, opts };
 
   try {
     while (current) {
@@ -187,8 +181,14 @@ export async function stepSwipe(
         }
       }
 
-      current = pendingSwipeStep;
-      pendingSwipeStep = null;
+      const nextIter = pendingSwipeSteps.entries().next();
+      if (nextIter.done) {
+        current = null;
+      } else {
+        const [nextKey, nextVal] = nextIter.value;
+        pendingSwipeSteps.delete(nextKey);
+        current = nextVal;
+      }
     }
   } finally {
     isDrainingSwipeSteps = false;
@@ -201,7 +201,7 @@ export async function handleHistoricalSwipeClick(
   modCtx,
   mesId,
   direction,
-  { onAfterSwitch, onAfterBranchChange } = {},
+  { isRepeat = false, onAfterSwitch, onAfterBranchChange } = {},
 ) {
   if (!modCtx) return;
 
@@ -218,14 +218,26 @@ export async function handleHistoricalSwipeClick(
   const isUser = Boolean(msg.is_user);
   const total = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
   const cur = typeof msg.swipe_id === 'number' && msg.swipe_id >= 0 && msg.swipe_id < total ? msg.swipe_id : 0;
+  const isRightAtEnd = direction === 'right' && cur >= total - 1;
+
+  // 长按键盘右键滑到末尾时停住，不误触发新建 Swipe 或打开编辑框
+  if (isRightAtEnd && isRepeat) return;
+
+  // 分支切换进行中只允许累加已有 Swipe 步数，不并发触发新建 Swipe
+  if (isBranchSwitching()) {
+    await stepSwipe(modCtx, mesId, direction, { allowLast: false, wrapLeft: true, onAfterSwitch, onAfterBranchChange });
+    return;
+  }
 
   // 用户消息在末条向右时直接同步映射为打开原生编辑，保持在同步手势栈内以便聚焦光标
-  if (isUser && direction === 'right' && cur >= total - 1) {
+  if (isUser && isRightAtEnd) {
     openMessageEditor(mesId);
     return;
   }
 
-  if (!(await waitIfBgPrepping(modCtx))) return;
+  if (isBgPrepping(modCtx)) {
+    if (!(await waitIfBgPrepping(modCtx))) return;
+  }
 
   const latestCtx = st.getContext();
   if (!isManagedSwipeMessage(latestCtx, mesId)) return;

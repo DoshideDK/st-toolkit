@@ -12,8 +12,6 @@ import {
   BRANCH_TAIL_KEY,
   PREFIX_GHOSTS_KEY,
   PREFIX_HIDDEN_KEY,
-  collectPrefixGhosts,
-  collectPrefixHidden,
   restorePrefixGhosts,
   restorePrefixHidden as restorePrefixHiddenCore,
   savePrefixGhostsSnapshot,
@@ -29,54 +27,105 @@ export { BRANCH_TAIL_KEY, PREFIX_GHOSTS_KEY, PREFIX_HIDDEN_KEY };
 let isSwitching = false;
 let internalSwipeEmitDepth = 0;
 let debouncedSaveTimer = null;
+let pendingSaveState = null;
 let debouncedSwipedTimer = null;
+let pendingSwipedModCtx = null;
+let pendingSwipedOriginKey = '';
+const pendingSwipedMesIds = new Set();
 const DEBOUNCED_SWIPE_EVENT_MS = 100;
 const DEBOUNCED_SWIPE_SAVE_MS = 350;
+
+export function hasPendingDebouncedSave() {
+  return debouncedSaveTimer !== null && pendingSaveState !== null;
+}
+
+export function flushDebouncedChatSave() {
+  if (debouncedSaveTimer !== null) {
+    clearTimeout(debouncedSaveTimer);
+    debouncedSaveTimer = null;
+  }
+  const state = pendingSaveState;
+  pendingSaveState = null;
+  if (!state?.modCtx?.st) return Promise.resolve(false);
+  if (state.originChatKey && state.modCtx.st.computeCurrentChatKey?.() !== state.originChatKey) {
+    return Promise.resolve(false);
+  }
+  const latestCtx = state.modCtx.st.getContext?.();
+  if (typeof latestCtx?.saveChat !== 'function') return Promise.resolve(false);
+  return Promise.resolve()
+    .then(() => latestCtx.saveChat())
+    .then(() => true)
+    .catch(err => {
+      console.warn(LOG, state.saveErrorLabel, err);
+      return false;
+    });
+}
+
+export async function flushPendingMessageSwiped({ excludeMesId = null } = {}) {
+  if (debouncedSwipedTimer !== null) {
+    clearTimeout(debouncedSwipedTimer);
+    debouncedSwipedTimer = null;
+  }
+  if (pendingSwipedMesIds.size === 0) return;
+  const modCtx = pendingSwipedModCtx;
+  const originKey = pendingSwipedOriginKey;
+  const ids = [...pendingSwipedMesIds];
+  pendingSwipedMesIds.clear();
+  pendingSwipedModCtx = null;
+  pendingSwipedOriginKey = '';
+
+  if (!modCtx?.st) return;
+  if (originKey && modCtx.st.computeCurrentChatKey?.() !== originKey) return;
+  const latestCtx = modCtx.st.getContext?.();
+  if (!latestCtx) return;
+  for (const id of ids) {
+    if (excludeMesId !== null && id === excludeMesId) continue;
+    await emitInternalMessageSwiped(latestCtx, id);
+  }
+}
 
 export function cancelDebouncedChatSave() {
   if (debouncedSwipedTimer !== null) {
     clearTimeout(debouncedSwipedTimer);
     debouncedSwipedTimer = null;
   }
+  pendingSwipedMesIds.clear();
+  pendingSwipedModCtx = null;
+  pendingSwipedOriginKey = '';
   if (debouncedSaveTimer !== null) {
     clearTimeout(debouncedSaveTimer);
     debouncedSaveTimer = null;
   }
+  pendingSaveState = null;
 }
 
 export function scheduleDebouncedMessageSwiped(modCtx, mesId) {
+  const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
+  if (pendingSwipedOriginKey && originChatKey && pendingSwipedOriginKey !== originChatKey) {
+    pendingSwipedMesIds.clear();
+  }
+  pendingSwipedModCtx = modCtx;
+  pendingSwipedOriginKey = originChatKey;
+  pendingSwipedMesIds.add(mesId);
+
   if (debouncedSwipedTimer !== null) {
     clearTimeout(debouncedSwipedTimer);
-    debouncedSwipedTimer = null;
   }
-  const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
-  debouncedSwipedTimer = setTimeout(async () => {
+  debouncedSwipedTimer = setTimeout(() => {
     debouncedSwipedTimer = null;
-    if (!modCtx?.st) return;
-    if (originChatKey && modCtx.st.computeCurrentChatKey?.() !== originChatKey) return;
-    const latestCtx = modCtx.st.getContext?.();
-    if (!latestCtx) return;
-    await emitInternalMessageSwiped(latestCtx, mesId);
+    void flushPendingMessageSwiped();
   }, DEBOUNCED_SWIPE_EVENT_MS);
 }
 
 export function scheduleDebouncedChatSave(modCtx, saveErrorLabel = '保存聊天失败:') {
   if (debouncedSaveTimer !== null) {
     clearTimeout(debouncedSaveTimer);
-    debouncedSaveTimer = null;
   }
   const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
-  debouncedSaveTimer = setTimeout(async () => {
+  pendingSaveState = { modCtx, originChatKey, saveErrorLabel };
+  debouncedSaveTimer = setTimeout(() => {
     debouncedSaveTimer = null;
-    if (!modCtx?.st) return;
-    if (originChatKey && modCtx.st.computeCurrentChatKey?.() !== originChatKey) return;
-    const latestCtx = modCtx.st.getContext?.();
-    if (typeof latestCtx?.saveChat !== 'function') return;
-    try {
-      await latestCtx.saveChat();
-    } catch (err) {
-      console.warn(LOG, saveErrorLabel, err);
-    }
+    void flushDebouncedChatSave();
   }, DEBOUNCED_SWIPE_SAVE_MS);
 }
 
@@ -232,39 +281,6 @@ export function getLastMessageExistingTargetSwipeId(modCtx, mesId, direction) {
   return -1;
 }
 
-export function getLastMessageBranchTargetSwipeId(modCtx, mesId, direction) {
-  if (!modCtx || !isDependencyMode(modCtx)) return -1;
-  const stCtx = modCtx.st.getContext();
-  if (!Array.isArray(stCtx?.chat) || mesId !== stCtx.chat.length - 1) return -1;
-  if (!isSwipeableAiMessage(stCtx, mesId)) return -1;
-
-  const msg = stCtx.chat[mesId];
-  if (!Array.isArray(msg.swipes) || msg.swipes.length <= 1) return -1;
-
-  const total = msg.swipes.length;
-  const cur = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
-  let targetId = -1;
-
-  if (direction === 'left') {
-    if (cur <= 0) return -1;
-    targetId = cur - 1;
-  } else if (direction === 'right') {
-    if (cur >= total - 1) return -1;
-    targetId = cur + 1;
-  }
-
-  if (targetId < 0 || targetId >= total) return -1;
-  const targetInfo = msg.swipe_info?.[targetId];
-  const hasBranch = getSwipeBranchCount(msg, targetId) > 0;
-  const hasTargetPrefixHidden = Array.isArray(targetInfo?.[PREFIX_HIDDEN_KEY]);
-  const hasCurrentPrefixHidden = collectPrefixHidden(stCtx.chat, mesId).length > 0;
-  const hasTargetPrefixGhosts = Boolean(targetInfo?.[PREFIX_GHOSTS_KEY] && typeof targetInfo[PREFIX_GHOSTS_KEY] === 'object');
-  const hasCurrentPrefixGhosts = Object.keys(collectPrefixGhosts(stCtx.chat, mesId)).length > 0;
-  return hasBranch || hasTargetPrefixHidden || hasCurrentPrefixHidden || hasTargetPrefixGhosts || hasCurrentPrefixGhosts
-    ? targetId
-    : -1;
-}
-
 export function canCreateHistoricalSwipe(modCtx, mesId) {
   if (!modCtx) return false;
   if (modCtx.settings?.allowCreateOnRight === false) return false;
@@ -281,20 +297,20 @@ export function canCreateHistoricalSwipe(modCtx, mesId) {
   return true;
 }
 
+export function isBgPrepping(modCtx) {
+  return Boolean(modCtx?.getService?.('background-generate')?.isPreppingPrompt?.());
+}
+
 export async function waitIfBgPrepping(modCtx) {
+  if (!isBgPrepping(modCtx)) return true;
   const originChatKey = modCtx.st.computeCurrentChatKey();
   const bg = modCtx.getService('background-generate');
-  if (bg?.isPreppingPrompt?.()) {
-    try {
-      await bg.whenPrepIdle();
-    } catch (_) {
-      // 忽略等待异常
-    }
-    if (modCtx.st.computeCurrentChatKey() !== originChatKey) {
-      return false;
-    }
+  try {
+    await bg.whenPrepIdle();
+  } catch (_) {
+    // 忽略等待异常
   }
-  return true;
+  return modCtx.st.computeCurrentChatKey() === originChatKey;
 }
 
 export function syncAuxiliaryMessageDOM(mesId, msg) {
@@ -470,14 +486,19 @@ export async function commitSwipeMutation(
   }
 
   if (deferSave && !branchChanged) {
-    // 连续切页不等待外部扩展的 MESSAGE_SWIPED 异步监听与 saveChat 网络 I/O，
-    // 立即释放切换锁保证后续按键零延迟秒切，停手后合并派发一次事件与落盘。
+    // 连续切页不阻塞于外部扩展的 MESSAGE_SWIPED 异步监听与 saveChat 网络 I/O，
+    // 按楼层聚合待通知 ID 并在停手或离开交互区时统一落盘。
     scheduleDebouncedMessageSwiped(modCtx, mesId);
     scheduleDebouncedChatSave(modCtx, saveErrorLabel);
     return;
   }
 
-  cancelDebouncedChatSave();
+  if (debouncedSaveTimer !== null) {
+    clearTimeout(debouncedSaveTimer);
+    debouncedSaveTimer = null;
+  }
+  pendingSaveState = null;
+  await flushPendingMessageSwiped({ excludeMesId: mesId });
   await emitInternalMessageSwiped(stCtx, mesId);
 
   try {
@@ -494,7 +515,7 @@ export async function switchHistoricalSwipe(
   { onAfterSwitch, onAfterBranchChange, allowLast = false, deferSave = false } = {},
 ) {
   if (!modCtx || isSwitching) return false;
-  if (!(await waitIfBgPrepping(modCtx))) return false;
+  if (isBgPrepping(modCtx) && !(await waitIfBgPrepping(modCtx))) return false;
 
   const { st } = modCtx;
   const stCtx = st.getContext();

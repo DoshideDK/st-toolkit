@@ -6,8 +6,11 @@ import {
   PREFIX_GHOSTS_KEY,
   PREFIX_HIDDEN_KEY,
   cancelDebouncedChatSave,
+  flushDebouncedChatSave,
+  flushPendingMessageSwiped,
   getLastMessageExistingTargetSwipeId,
   handleNativeSwipeRestore,
+  hasPendingDebouncedSave,
   resetPendingSwipeSteps,
   resolveCoalescedSwipeTarget,
   stepSwipe,
@@ -369,6 +372,27 @@ test('stepSwipe：连续切页不阻塞于 MESSAGE_SWIPED 或 saveChat，且锁�
     // 纯切页防抖延迟派发 MESSAGE_SWIPED 与 saveChat，切页当下零阻塞
     assert.equal(emitCalls, 0);
     assert.equal(saveCalls, 0);
+    assert.equal(hasPendingDebouncedSave(), true);
+
+    // 跨楼层连续切页：#0 楼与 #1 楼的待通知 MESSAGE_SWIPED 按 Set<mesId> 独立保留，绝不互相覆盖吞掉
+    const emittedIds = [];
+    stCtx.eventSource.emit = async (_ev, id) => {
+      emittedIds.push(id);
+    };
+    stCtx.chat[0].swipes = ['U0', 'U1'];
+    stCtx.chat[0].swipe_info = [{ extra: {} }, { extra: {} }];
+    stCtx.chat[0].swipe_id = 0;
+    await stepSwipe(modCtx, 0, 'right', { allowLast: false, wrapLeft: true });
+    assert.equal(stCtx.chat[0].swipe_id, 1);
+
+    await flushPendingMessageSwiped();
+    assert.deepEqual(emittedIds, [1, 0]);
+
+    // 切卡或卸载前主动 flush 立即落盘，避免 350ms 窗口内丢数据
+    const flushed = await flushDebouncedChatSave();
+    assert.equal(flushed, true);
+    assert.equal(saveCalls, 1);
+    assert.equal(hasPendingDebouncedSave(), false);
   } finally {
     resetPendingSwipeSteps();
     cancelDebouncedChatSave();
