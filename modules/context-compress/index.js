@@ -16,7 +16,6 @@ import {
   injectGhostSummariesIntoChat,
   migrateDeletedGhostAnchors,
   renderAllGhostSummaries,
-  syncGhostAnchors,
 } from './ghost.js';
 import { createSettingsSchema } from './settings-ui.js';
 
@@ -219,6 +218,7 @@ export default {
       settingsUi?.refreshCounterDisplay();
     };
     ctx.onCleanup(ctx.bus.on('compress:ghosts:changed', refreshHook));
+    ctx.onCleanup(ctx.bus.on('gs:branch:changed', refreshHook));
 
     // 6. 订阅 ST 生命周期事件与后台生成完成事件
     const stCtx = ctx.st.getContext();
@@ -293,12 +293,10 @@ export default {
     if (ev.CHAT_CHANGED) {
       ctx.onCleanup(
         ctx.st.on(ev.CHAT_CHANGED, () => {
-          syncGhostAnchors(ctx.st.getContext());
-          setTimeout(() => {
-            if (!activeCtx) return;
-            renderAllGhostSummaries(ctx.st.getContext());
-            settingsUi?.refreshCounterDisplay();
-          }, 80);
+          if (!activeCtx) return;
+          const curStCtx = ctx.st.getContext();
+          renderAllGhostSummaries(curStCtx);
+          settingsUi?.refreshCounterDisplay();
         }),
       );
     }

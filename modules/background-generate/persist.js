@@ -15,19 +15,23 @@ import {
 import { applyTaskProgressToLiveChat, renderLiveTaskDom, writeTaskResultToMessage } from './render.js';
 import { withProjectedStreamingProcessor } from './stream-bridge.js';
 
+let activeCrossChatJump = null;
+let jumpSeq = 0;
+
 function scrollMesIntoViewFallback(mesId) {
-  scrollChatToMessage(mesId, { bus, offset: 16 });
+  scrollChatToMessage(mesId, { bus, stabilize: true });
 }
 
 /**
- * 降级切回：未启用 global-swipe 时，在当前可见楼层切换目标 Swipe 并定位。
+ * 降级切回：未启用 global-swipe 时，在当前可见楼层切换目标 Swipe 并先定位再落盘。
  */
-async function fallbackSwitchVisibleSwipe(ctx, mesId, swipeIndex) {
+async function fallbackSwitchVisibleSwipe(ctx, mesId, swipeIndex, { onBeforeScroll, awaitSave = true } = {}) {
   const msg = ctx.chat?.[mesId];
   if (!msg || msg.is_user || msg.extra?.isSmallSys) return false;
   st.ensureMessageSwipesInitialized(msg);
   if (swipeIndex < 0 || swipeIndex >= msg.swipes.length) return false;
 
+  let changed = false;
   if (msg.swipe_id !== swipeIndex) {
     syncSwipeToMessage(msg, swipeIndex, { preserveSendDate: true, preserveGenTimes: true });
     try {
@@ -36,13 +40,150 @@ async function fallbackSwitchVisibleSwipe(ctx, mesId, swipeIndex) {
       // 忽略
     }
     st.refreshSwipeUI(ctx, mesId);
-    try {
-      await ctx.saveChat();
-    } catch (_) {
-      // 忽略
+    changed = true;
+  }
+  onBeforeScroll?.();
+  scrollMesIntoViewFallback(mesId);
+
+  if (changed) {
+    const persist = async () => {
+      try {
+        await ctx.saveChat();
+      } catch (_) {
+        // 忽略
+      }
+    };
+    if (awaitSave) {
+      await persist();
+    } else {
+      void persist();
     }
   }
-  scrollMesIntoViewFallback(mesId);
+  return true;
+}
+
+export function resolveJumpTargetPlan(chat, task) {
+  if (!task) return { kind: 'none', needsReveal: false };
+  const chatLen = Array.isArray(chat) ? chat.length : 0;
+
+  if (task.status === 'error') {
+    if (chatLen === 0) return { kind: 'none', needsReveal: false };
+    const anchorMesId =
+      Number.isInteger(task.targetMesId) && task.targetMesId >= 0
+        ? Math.min(task.targetMesId, chatLen - 1)
+        : chatLen - 1;
+    return { kind: 'error', mesId: anchorMesId, needsReveal: false };
+  }
+
+  const pathHit = findTaskPath(chat, {
+    taskId: task.id,
+    startedIso: task.startedIso || (task.startedAt ? new Date(task.startedAt).toISOString() : ''),
+    finishedIso: task.finishedIso || '',
+  });
+  if (pathHit) {
+    const needsReveal = !pathHit.isLive || pathHit.msg?.swipe_id !== pathHit.swipeIndex;
+    return { kind: 'hit', pathHit, mesId: pathHit.mesId, needsReveal };
+  }
+
+  if (
+    !task.id &&
+    !task.startedIso &&
+    Number.isInteger(task.targetMesId) &&
+    task.targetMesId >= 0 &&
+    task.targetMesId < chatLen
+  ) {
+    const swipeIndex = Number(task.swipeIndex || 0);
+    const msg = chat[task.targetMesId];
+    const needsReveal = !msg || msg.swipe_id !== swipeIndex;
+    return {
+      kind: 'fallback',
+      steps: [{ mesId: task.targetMesId, swipeIndex }],
+      mesId: task.targetMesId,
+      swipeIndex,
+      needsReveal,
+    };
+  }
+
+  if (task.finishedAt) {
+    return { kind: 'deleted', needsReveal: false };
+  }
+  return { kind: 'none', needsReveal: false };
+}
+
+async function applyJumpTargetInCurrentChat(task, { awaitSave = true, notifyMissing = true } = {}) {
+  const finalCtx = st.getContext();
+  const gs = runtime.getService?.('global-swipe');
+  const plan = resolveJumpTargetPlan(finalCtx?.chat, task);
+
+  const hydrateActiveStreamingTask = () => {
+    const activeTask = task.id ? tasks.get(task.id) : null;
+    if (activeTask && activeTask.status === 'streaming') {
+      applyTaskProgressToLiveChat(activeTask, { isFinal: false, autoScroll: false });
+    }
+  };
+
+  if (plan.kind === 'error') {
+    if (gs && typeof gs.scrollToMessage === 'function') {
+      gs.scrollToMessage(plan.mesId, { flash: false });
+    } else {
+      scrollMesIntoViewFallback(plan.mesId);
+    }
+    return true;
+  }
+
+  if (plan.kind === 'hit') {
+    if (gs && typeof gs.revealBranchPath === 'function') {
+      await gs.revealBranchPath(plan.pathHit.steps, {
+        scroll: true,
+        flash: false,
+        awaitSave,
+        onBeforeScroll: hydrateActiveStreamingTask,
+      });
+    } else if (plan.pathHit.isLive) {
+      await fallbackSwitchVisibleSwipe(finalCtx, plan.pathHit.mesId, plan.pathHit.swipeIndex, {
+        onBeforeScroll: hydrateActiveStreamingTask,
+        awaitSave,
+      });
+    } else {
+      toastr.info('目标消息位于隐藏分支中，请启用「全局 Swipe」模块以自动切回', '后台生成');
+    }
+    return true;
+  }
+
+  if (plan.kind === 'fallback') {
+    if (gs && typeof gs.revealBranchPath === 'function') {
+      await gs.revealBranchPath(plan.steps, {
+        scroll: true,
+        flash: false,
+        awaitSave,
+        onBeforeScroll: hydrateActiveStreamingTask,
+      });
+    } else {
+      await fallbackSwitchVisibleSwipe(finalCtx, plan.mesId, plan.swipeIndex, {
+        onBeforeScroll: hydrateActiveStreamingTask,
+        awaitSave,
+      });
+    }
+    return true;
+  }
+
+  if (plan.kind === 'deleted' && notifyMissing) {
+    toastr.info('目标消息或 Swipe 已被删除', '后台生成');
+  }
+  return false;
+}
+
+/**
+ * 跨聊跳转命中 CHAT_CHANGED 时抢在首帧绘制前同步展开目标分支、回填流式文本并定位楼层，
+ * 避免浏览器先画出目标聊天的默认分支或末条消息后再跳动。
+ */
+export async function handlePendingCrossChatJumpOnChatChanged(currentKey) {
+  const pending = activeCrossChatJump;
+  if (!pending || pending.handled) return false;
+  if (pending.chatKey && currentKey && pending.chatKey !== currentKey) return false;
+
+  pending.handled = true;
+  await applyJumpTargetInCurrentChat(pending.task, { awaitSave: false, notifyMissing: true });
   return true;
 }
 
@@ -63,68 +204,62 @@ export async function jumpToTask(task) {
   // 切聊天/切分支前立即通知按失焦策略收纳，避免面板内状态闪动后再收起
   bus.emit('bg:ui:refresh', { closePanel: true, closeOnly: true });
 
-  if (ctx.groupId || String(ctx.characterId) !== String(charIdx)) {
-    await st.selectCharacterById(charIdx, { switchMenu: false });
-  }
-
-  const nowCtx = st.getContext();
-  const nowFile = st.getCurrentChatFileName(nowCtx);
-  const targetFile = st.normalizeFileName(task.fileName);
-  if (targetFile && nowFile !== targetFile) {
-    await nowCtx.openCharacterChat(targetFile);
-  }
-
-  // 在当前聊天整棵分支树中查找目标楼层与 Swipe 路径并一键切回
-  const finalCtx = st.getContext();
+  const mySeq = ++jumpSeq;
   const gs = runtime.getService?.('global-swipe');
+  const targetFile = st.normalizeFileName(task.fileName);
+  const currentFile = st.getCurrentChatFileName(ctx);
+  const needsCharSwitch = Boolean(ctx.groupId || String(ctx.characterId) !== String(charIdx));
+  const needsFileSwitch = Boolean(targetFile && (needsCharSwitch || currentFile !== targetFile));
+  const needsChatSwitch = needsCharSwitch || needsFileSwitch;
 
-  if (task.status === 'error') {
-    const chatLen = Array.isArray(finalCtx?.chat) ? finalCtx.chat.length : 0;
-    if (chatLen > 0) {
-      const anchorMesId =
-        Number.isInteger(task.targetMesId) && task.targetMesId >= 0
-          ? Math.min(task.targetMesId, chatLen - 1)
-          : chatLen - 1;
-      if (gs && typeof gs.scrollToMessage === 'function') {
-        gs.scrollToMessage(anchorMesId, { flash: false });
-      } else {
-        scrollMesIntoViewFallback(anchorMesId);
+  if (needsChatSwitch) {
+    await gs?.flushPendingSave?.();
+    if (mySeq !== jumpSeq) return;
+
+    const targetChatKey = targetFile ? st.makeChatKey(task.avatarUrl, targetFile) : '';
+    const pendingState = {
+      seq: mySeq,
+      chatKey: targetChatKey,
+      task,
+      handled: false,
+    };
+    activeCrossChatJump = pendingState;
+
+    bus.emit('chat:jump-pending', {
+      chatKey: targetChatKey,
+      resolveTarget: curCtx => {
+        const plan = resolveJumpTargetPlan(curCtx?.chat, task);
+        if (plan.kind === 'error') {
+          return { mesId: plan.mesId };
+        }
+        if (plan.kind === 'hit' || plan.kind === 'fallback') {
+          return plan.needsReveal ? { defer: true } : { mesId: plan.mesId };
+        }
+        return null;
+      },
+    });
+
+    try {
+      const switched = await st.selectCharacterChat(charIdx, targetFile, { switchMenu: false });
+      if (mySeq !== jumpSeq || !switched) {
+        return;
+      }
+
+      if (!pendingState.handled) {
+        pendingState.handled = true;
+        await applyJumpTargetInCurrentChat(task, { awaitSave: true, notifyMissing: true });
+      }
+    } finally {
+      if (activeCrossChatJump?.seq === mySeq) {
+        activeCrossChatJump = null;
+      }
+      if (jumpSeq === mySeq) {
+        bus.emit('chat:jump-pending', null);
       }
     }
-    markRecentReadForTask(task.id);
-    bus.emit('bg:ui:refresh', { closePanel: true });
-    return;
-  }
-
-  const activeTask = task.id ? tasks.get(task.id) : null;
-  const pathHit = findTaskPath(finalCtx.chat, {
-    taskId: task.id,
-    startedIso: task.startedIso || (task.startedAt ? new Date(task.startedAt).toISOString() : ''),
-    finishedIso: task.finishedIso || '',
-  });
-
-  if (pathHit) {
-    if (gs && typeof gs.revealBranchPath === 'function') {
-      await gs.revealBranchPath(pathHit.steps, { scroll: true, flash: false });
-    } else if (pathHit.isLive) {
-      await fallbackSwitchVisibleSwipe(finalCtx, pathHit.mesId, pathHit.swipeIndex);
-    } else {
-      toastr.info('目标消息位于隐藏分支中，请启用「全局 Swipe」模块以自动切回', '后台生成');
-    }
-
-    // 若任务仍在流式生成，切回后立即刷新最新已生成文本
-    if (activeTask && activeTask.status === 'streaming') {
-      applyTaskProgressToLiveChat(activeTask, { isFinal: false });
-    }
-  } else if (!task.id && !task.startedIso && Number.isInteger(task.targetMesId) && task.targetMesId >= 0 && task.targetMesId < (finalCtx.chat?.length || 0)) {
-    const fallbackSteps = [{ mesId: task.targetMesId, swipeIndex: Number(task.swipeIndex || 0) }];
-    if (gs && typeof gs.revealBranchPath === 'function') {
-      await gs.revealBranchPath(fallbackSteps, { scroll: true, flash: false });
-    } else {
-      await fallbackSwitchVisibleSwipe(finalCtx, task.targetMesId, Number(task.swipeIndex || 0));
-    }
-  } else if (task.finishedAt) {
-    toastr.info('目标消息或 Swipe 已被删除', '后台生成');
+  } else {
+    await applyJumpTargetInCurrentChat(task, { awaitSave: true, notifyMissing: true });
+    if (mySeq !== jumpSeq) return;
   }
 
   markRecentReadForTask(task.id);

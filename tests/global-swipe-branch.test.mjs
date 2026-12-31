@@ -13,6 +13,7 @@ import {
   hasPendingDebouncedSave,
   resetPendingSwipeSteps,
   resolveCoalescedSwipeTarget,
+  revealBranchPath,
   stepSwipe,
   switchHistoricalSwipe,
 } from '../modules/global-swipe/actions.js';
@@ -393,6 +394,134 @@ test('stepSwipe：连续切页不阻塞于 MESSAGE_SWIPED 或 saveChat，且锁�
     assert.equal(flushed, true);
     assert.equal(saveCalls, 1);
     assert.equal(hasPendingDebouncedSave(), false);
+  } finally {
+    resetPendingSwipeSteps();
+    cancelDebouncedChatSave();
+    restoreDom();
+  }
+});
+
+test('stepSwipe：携带分支尾段快速连按同样走防抖落盘，绝不在切换锁内阻塞于 saveChat/MESSAGE_SWIPED', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    let saveCalls = 0;
+    let emitCalls = 0;
+    let resolvePendingSave = null;
+    const stCtx = {
+      chat: [
+        { is_user: true, mes: 'u0' },
+        {
+          is_user: false,
+          mes: 'A0',
+          swipe_id: 0,
+          swipes: ['A0', 'A1', 'A2'],
+          swipe_info: [
+            { extra: {} },
+            { extra: {}, [BRANCH_TAIL_KEY]: [{ is_user: true, mes: 'u1-b1' }] },
+            { extra: {}, [BRANCH_TAIL_KEY]: [{ is_user: true, mes: 'u1-b2' }, { is_user: false, mes: 'a2-b2' }] },
+          ],
+        },
+        { is_user: true, mes: 'u1-b0' },
+      ],
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: {
+        emit: async () => {
+          emitCalls++;
+        },
+      },
+      updateMessageBlock: () => {},
+      saveChat: async () => {
+        saveCalls++;
+        if (saveCalls === 1) {
+          await new Promise(r => {
+            resolvePendingSave = r;
+          });
+        }
+      },
+    };
+
+    const { modCtx } = createModCtx(stCtx, { branchMode: 'dependency' });
+    modCtx.st.getCachedNativeModules = () => ({ redisplayChat: async () => {} });
+
+    await stepSwipe(modCtx, 1, 'right', { allowLast: false, wrapLeft: true });
+    await stepSwipe(modCtx, 1, 'right', { allowLast: false, wrapLeft: true });
+
+    // 两次切分支均应立刻完成，落到 A2 及其 2 条尾段，且未在按键期间触发任何同步 saveChat / MESSAGE_SWIPED
+    assert.equal(stCtx.chat[1].swipe_id, 2);
+    assert.equal(stCtx.chat.length, 4);
+    assert.equal(stCtx.chat[3].mes, 'a2-b2');
+    assert.equal(emitCalls, 0);
+    assert.equal(saveCalls, 0);
+    assert.equal(hasPendingDebouncedSave(), true);
+
+    // 在途 saveChat 未返回时再次触发 flush，应串行合并并在首次结束后补存一次
+    const firstFlush = flushDebouncedChatSave();
+    await stepSwipe(modCtx, 1, 'left', { allowLast: false, wrapLeft: true });
+    const secondFlush = flushDebouncedChatSave();
+    assert.equal(saveCalls, 1);
+    resolvePendingSave();
+    await Promise.all([firstFlush, secondFlush]);
+    assert.equal(saveCalls, 2);
+    assert.equal(stCtx.chat[1].swipe_id, 1);
+  } finally {
+    resetPendingSwipeSteps();
+    cancelDebouncedChatSave();
+    restoreDom();
+  }
+});
+
+test('revealBranchPath：在 DOM 重绘与控件刷新后、进入 MESSAGE_SWIPED 和 saveChat 前即完成目标定位', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    const timeline = [];
+    const stCtx = {
+      chat: [
+        { is_user: true, mes: 'u0' },
+        {
+          is_user: false,
+          mes: 'A0',
+          swipe_id: 0,
+          swipes: ['A0', 'A1'],
+          swipe_info: [
+            { extra: {} },
+            { extra: {}, [BRANCH_TAIL_KEY]: [{ is_user: true, mes: 'u1-b1' }, { is_user: false, mes: 'a2-b1' }] },
+          ],
+        },
+        { is_user: true, mes: 'u1-b0' },
+      ],
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: {
+        emit: async () => {
+          timeline.push('MESSAGE_SWIPED');
+        },
+      },
+      updateMessageBlock: () => {
+        timeline.push('updateMessageBlock');
+      },
+      saveChat: async () => {
+        timeline.push('saveChat');
+      },
+    };
+
+    const { modCtx } = createModCtx(stCtx, { branchMode: 'dependency' });
+    modCtx.st.getCachedNativeModules = () => ({
+      redisplayChat: async () => {
+        timeline.push('redisplayChat');
+      },
+    });
+
+    const ok = await revealBranchPath(modCtx, [{ mesId: 1, swipeIndex: 1 }], {
+      scroll: false,
+      flash: false,
+      onAfterBranchChange: () => timeline.push('refreshUI'),
+      onBeforeScroll: () => timeline.push('scrollToTarget'),
+    });
+
+    assert.equal(ok, true);
+    assert.ok(timeline.indexOf('redisplayChat') < timeline.indexOf('refreshUI'));
+    assert.ok(timeline.indexOf('refreshUI') < timeline.indexOf('scrollToTarget'));
+    assert.ok(timeline.indexOf('scrollToTarget') < timeline.indexOf('MESSAGE_SWIPED'));
+    assert.ok(timeline.indexOf('MESSAGE_SWIPED') < timeline.indexOf('saveChat'));
   } finally {
     resetPendingSwipeSteps();
     cancelDebouncedChatSave();

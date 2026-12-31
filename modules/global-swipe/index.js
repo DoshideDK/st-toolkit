@@ -158,6 +158,17 @@ function dispatchSwipeInput(modCtx, e, targetMesId, direction, { isRepeat = fals
       });
       return true;
     }
+    if (direction === 'left') {
+      const msg0 = lastMesId === 0 ? stCtx.chat[0] : null;
+      const isPristineMultiGreeting =
+        Boolean(msg0 && !stCtx.chatMetadata?.tainted && Array.isArray(msg0.swipes) && msg0.swipes.length > 1);
+      if (!isPristineMultiGreeting) {
+        // 已在第 1 条 Swipe 时直接吞掉多余向左键，避免穿透触发酒馆原生 800ms 抖动变红动画与 SWIPING 锁
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return true;
+      }
+    }
     if (direction === 'right') {
       if (isRepeat) {
         e.preventDefault();
@@ -441,11 +452,12 @@ const service = {
     if (!activeCtx) return Promise.resolve(false);
     return revealBranchPath(activeCtx, steps, {
       onAfterSwitch: id => refreshMessageSwipeUI(activeCtx, id),
-      onAfterBranchChange: () => scheduleRefreshAll(activeCtx),
+      onAfterBranchChange: () => refreshAllHistoricalSwipes(activeCtx),
       ...opts,
     });
   },
   scrollToMessage: (mesId, opts = {}) => scrollToMessage(mesId, opts),
+  flushPendingSave: () => flushDebouncedChatSave(),
 };
 
 export default {
@@ -587,7 +599,7 @@ export default {
       ctx.st.on('CHAT_CHANGED', () => {
         resetPendingSwipeSteps();
         cancelDebouncedChatSave();
-        scheduleRefreshAll(ctx);
+        refreshAllHistoricalSwipes(ctx);
       }),
     );
 

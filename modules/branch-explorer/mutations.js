@@ -786,18 +786,24 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
     if (!switchToNewChat) return { switched: false };
     if (target.isCrossFolder) {
       if (target.targetCharIndex >= 0 && typeof stCtx.selectCharacterById === 'function') {
-        if (typeof ctx.st.selectCharacterById === 'function') {
-          await ctx.st.selectCharacterById(target.targetCharIndex);
+        if (typeof ctx.st.selectCharacterChat === 'function') {
+          await ctx.st.selectCharacterChat(target.targetCharIndex, target.fileName, { switchMenu: true });
         } else {
-          await stCtx.selectCharacterById(target.targetCharIndex);
+          if (typeof ctx.st.selectCharacterById === 'function') {
+            await ctx.st.selectCharacterById(target.targetCharIndex);
+          } else {
+            await stCtx.selectCharacterById(target.targetCharIndex);
+          }
+          await stCtx.openCharacterChat(target.fileName);
         }
-        await stCtx.openCharacterChat(target.fileName);
         return { switched: true };
       }
       return { switched: false, switchSkippedReason: `已保存到文件夹「${target.targetFolder}/」，未找到对应角色卡，未自动切换` };
     }
     if (info.isGroup) {
       await stCtx.openGroupChat(info.groupId, target.fileName);
+    } else if (typeof ctx.st.selectCharacterChat === 'function' && info?.characterId !== null && info?.characterId !== undefined) {
+      await ctx.st.selectCharacterChat(info.characterId, target.fileName, { switchMenu: false });
     } else {
       await stCtx.openCharacterChat(target.fileName);
     }

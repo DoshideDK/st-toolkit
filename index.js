@@ -27,8 +27,8 @@ const MODULES = [
   quoteFormat,
   tts,
   snapshotManager,
-  smartAutoScroll,
   contextCompress,
+  smartAutoScroll,
 ];
 
 jQuery(() => {

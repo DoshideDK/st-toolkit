@@ -285,6 +285,10 @@ export function refreshMessageSwipeUI(modCtx, mesId, $mesOverride = null) {
  */
 export function refreshAllHistoricalSwipes(modCtx) {
   if (!modCtx) return;
+  if (rafId) {
+    window.cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
   syncBodyClasses(modCtx.settings);
   $('#chat > .mes[mesid]').each(function () {
     const mesId = Number(this.getAttribute('mesid'));

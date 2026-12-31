@@ -116,7 +116,14 @@ export function isTaskVisibleInDom(task) {
   return hit.msg.swipe_id === hit.swipeIndex;
 }
 
-export function renderLiveTaskDom(ctx, mesId, msg, swipeIndex, task, { isFinal = false, displayText = '' } = {}) {
+export function renderLiveTaskDom(
+  ctx,
+  mesId,
+  msg,
+  swipeIndex,
+  task,
+  { isFinal = false, displayText = '', autoScroll = true } = {},
+) {
   // 仅当用户当前正停在该 swipe 槽位上时，刷新 DOM
   if (msg.swipe_id !== swipeIndex) {
     if (isFinal) {
@@ -165,12 +172,12 @@ export function renderLiveTaskDom(ctx, mesId, msg, swipeIndex, task, { isFinal =
     }
   }
 
-  if (mesId === ctx.chat.length - 1) {
+  if (autoScroll && mesId === ctx.chat.length - 1) {
     ctx.scrollChatToBottom?.({ waitForFrame: true });
   }
 }
 
-export function applyTaskProgressToLiveChat(task, { isFinal = false, renderDom = true } = {}) {
+export function applyTaskProgressToLiveChat(task, { isFinal = false, renderDom = true, autoScroll = true } = {}) {
   if (st.computeCurrentChatKey() !== task.chatKey) {
     return { found: false, isLive: false };
   }
@@ -203,7 +210,7 @@ export function applyTaskProgressToLiveChat(task, { isFinal = false, renderDom =
   task.swipeIndex = swipeIndex;
 
   if (renderDom) {
-    renderLiveTaskDom(ctx, mesId, msg, swipeIndex, task, { isFinal, displayText });
+    renderLiveTaskDom(ctx, mesId, msg, swipeIndex, task, { isFinal, displayText, autoScroll });
   }
 
   return { found: true, isLive: true, hit, displayText };

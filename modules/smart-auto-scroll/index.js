@@ -18,6 +18,7 @@ export { computeFocusScrollTop };
 
 // 覆盖 ST 原生 printMessages -> delay(200) -> scrollOnMediaLoad(1000ms) 的完整异步滚底周期
 const CHAT_ALIGN_WINDOW_MS = 1400;
+const JUMP_INTENT_TTL_MS = 10000;
 const SCROLL_NAV_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' ']);
 
 function computeThresholds(chatEl) {
@@ -116,6 +117,11 @@ export default {
 
     let chatAlignActive = false;
     let chatAlignUntil = 0;
+    let alignTargetMesId = null;
+    let alignTargetOffset = null;
+    let alignDeferred = false;
+    let lastAlignedScrollTop = null;
+    let pendingJumpIntent = null;
     let awaitingChatRender = !(Array.isArray(st.getContext?.()?.chat) && st.getContext().chat.length > 0 && hasRenderedMessages());
     let alignExpiryTimer = null;
     let alignRafIds = [];
@@ -133,6 +139,10 @@ export default {
     const cancelChatAlign = () => {
       chatAlignActive = false;
       chatAlignUntil = 0;
+      alignTargetMesId = null;
+      alignTargetOffset = null;
+      alignDeferred = false;
+      lastAlignedScrollTop = null;
       awaitingChatRender = false;
       disconnectAlignResizeObserver();
       if (alignExpiryTimer !== null) {
@@ -147,34 +157,96 @@ export default {
 
     const isAligningChat = () => chatAlignActive && Date.now() < chatAlignUntil;
 
-    const alignToLastAi = () => {
+    const resolvePendingIntent = curCtx => {
+      if (!pendingJumpIntent) return null;
+      if (Date.now() > pendingJumpIntent.expiresAt) {
+        pendingJumpIntent = null;
+        return null;
+      }
+      const curKey = st.computeCurrentChatKey?.() || '';
+      if (pendingJumpIntent.chatKey && curKey && pendingJumpIntent.chatKey !== curKey) {
+        return null;
+      }
+      if (typeof pendingJumpIntent.resolveTarget !== 'function') {
+        return null;
+      }
+      try {
+        return pendingJumpIntent.resolveTarget(curCtx) || null;
+      } catch (_) {
+        return null;
+      }
+    };
+
+    const computeCurrentAlignTarget = () => {
+      if (alignDeferred) return null;
       const curCtx = st.getContext?.();
-      const targetId = findLastAiMessageId(curCtx?.chat, chatEl);
-      if (targetId < 0) return false;
+      const targetId =
+        Number.isInteger(alignTargetMesId) && alignTargetMesId >= 0
+          ? alignTargetMesId
+          : findLastAiMessageId(curCtx?.chat, chatEl);
+      if (targetId < 0) return null;
       const mesEl = queryMessageEl(chatEl, targetId);
-      if (!mesEl) return false;
+      if (!mesEl) return null;
+      const targetTop = computeFocusScrollTop(chatEl, mesEl, nativeGet(), { offset: alignTargetOffset });
+      if (targetTop === null || !Number.isFinite(targetTop)) return null;
+      return { targetId, mesEl, targetTop };
+    };
 
-      const targetTop = computeFocusScrollTop(chatEl, mesEl, nativeGet());
-      if (targetTop === null || !Number.isFinite(targetTop)) return false;
+    const alignToTarget = () => {
+      if (alignDeferred) return true;
+      const target = computeCurrentAlignTarget();
+      if (!target) return false;
 
-      nativeSet(targetTop);
+      nativeSet(target.targetTop);
       lastScrollTop = nativeGet();
+      lastAlignedScrollTop = lastScrollTop;
       const { repinThreshold } = computeThresholds(chatEl);
       pinnedToBottom = getDistanceToBottom() <= repinThreshold;
       return true;
     };
 
-    const scheduleChatAlign = () => {
+    const scheduleChatAlign = ({ mesId = null, offset = null, usePending = false } = {}) => {
+      const curCtx = st.getContext?.();
+      let nextTargetMesId = null;
+      let nextTargetOffset = null;
+      let nextDeferred = false;
+
+      if (Number.isInteger(mesId) && mesId >= 0) {
+        if (!queryMessageEl(chatEl, mesId)) {
+          cancelChatAlign();
+          return false;
+        }
+        nextTargetMesId = mesId;
+        nextTargetOffset = typeof offset === 'number' && Number.isFinite(offset) ? offset : null;
+      } else if (usePending) {
+        const pendingRes = resolvePendingIntent(curCtx);
+        if (pendingRes?.defer) {
+          nextDeferred = true;
+        } else if (Number.isInteger(pendingRes?.mesId) && pendingRes.mesId >= 0) {
+          nextTargetMesId = pendingRes.mesId;
+          nextTargetOffset =
+            typeof pendingRes.offset === 'number' && Number.isFinite(pendingRes.offset) ? pendingRes.offset : null;
+        }
+      }
+
       cancelChatAlign();
       chatAlignActive = true;
       chatAlignUntil = Date.now() + CHAT_ALIGN_WINDOW_MS;
+      alignTargetMesId = nextTargetMesId;
+      alignTargetOffset = nextTargetOffset;
+      alignDeferred = nextDeferred;
+
+      if (alignDeferred) {
+        alignExpiryTimer = setTimeout(cancelChatAlign, CHAT_ALIGN_WINDOW_MS);
+        return true;
+      }
 
       const runIfActive = () => {
         if (!isAligningChat()) {
           cancelChatAlign();
           return;
         }
-        alignToLastAi();
+        alignToTarget();
       };
 
       runIfActive();
@@ -185,8 +257,10 @@ export default {
             runIfActive();
           });
           alignResizeObserver.observe(chatEl);
-          const curCtx = st.getContext?.();
-          const targetId = findLastAiMessageId(curCtx?.chat, chatEl);
+          const targetId =
+            Number.isInteger(alignTargetMesId) && alignTargetMesId >= 0
+              ? alignTargetMesId
+              : findLastAiMessageId(st.getContext?.()?.chat, chatEl);
           const mesEl = targetId >= 0 ? queryMessageEl(chatEl, targetId) : null;
           if (mesEl && mesEl !== chatEl) {
             alignResizeObserver.observe(mesEl);
@@ -205,11 +279,12 @@ export default {
         alignRafIds.push(id1);
       }
       alignExpiryTimer = setTimeout(cancelChatAlign, CHAT_ALIGN_WINDOW_MS);
+      return true;
     };
 
     const onMediaLoad = () => {
-      if (isAligningChat()) {
-        alignToLastAi();
+      if (isAligningChat() && !alignDeferred) {
+        alignToTarget();
       }
     };
 
@@ -297,9 +372,9 @@ export default {
         const isJumpToBottom = maxScrollTop > 0 && num >= maxScrollTop - 2;
 
         // 首屏或切卡时 printMessages() 会在 CHAT_CHANGED 之前先调 scrollChatToBottom()：
-        // 同步当场拦截这第一下滚底并直接对齐最后一条 AI 回复，避免首帧先画到底部再跳回开头。
+        // 同步当场拦截这第一下滚底并直接对齐目标楼层，避免首帧先画到底部再跳回开头。
         if (awaitingChatRender && isJumpToBottom) {
-          scheduleChatAlign();
+          scheduleChatAlign({ usePending: true });
           if (chatAlignActive) {
             return;
           }
@@ -307,13 +382,20 @@ export default {
 
         if (isAligningChat()) {
           if (isJumpToBottom) {
-            // 进卡稳定期内拦截 ST 原生 scrollChatToBottom / scrollOnMediaLoad 拉底，改为对齐最后一条 AI 回复
-            if (alignToLastAi()) {
+            // 进卡与显式跳转稳定期内拦截 ST 原生 scrollChatToBottom / scrollOnMediaLoad 拉底
+            if (alignToTarget()) {
               return;
             }
           } else {
-            // 外部模块（如后台面板 / 分支浏览）执行了显式楼层跳转，立刻交出控制权
-            cancelChatAlign();
+            const expectedTop = !alignDeferred ? computeCurrentAlignTarget()?.targetTop ?? null : null;
+            const matchesCurrentAlign =
+              !alignDeferred &&
+              ((lastAlignedScrollTop !== null && Math.abs(num - lastAlignedScrollTop) <= 2) ||
+                (expectedTop !== null && Math.abs(num - expectedTop) <= 2));
+            if (!matchesCurrentAlign) {
+              // 外部模块执行了偏离当前目标的显式滚动，立刻交出控制权
+              cancelChatAlign();
+            }
           }
         }
 
@@ -326,6 +408,9 @@ export default {
         lastScrollTop = nativeGet();
         if (isJumpToBottom) {
           pinnedToBottom = true;
+        } else {
+          const { repinThreshold } = computeThresholds(chatEl);
+          pinnedToBottom = getDistanceToBottom() <= repinThreshold;
         }
       },
     });
@@ -348,14 +433,38 @@ export default {
     if (ev.CHAT_CHANGED) {
       onCleanup(
         st.on(ev.CHAT_CHANGED, () => {
-          scheduleChatAlign();
+          scheduleChatAlign({ usePending: true });
         }),
       );
     }
 
     if (bus && typeof bus.on === 'function') {
       onCleanup(
-        bus.on('chat:explicit-scroll', () => {
+        bus.on('chat:jump-pending', detail => {
+          if (!detail) {
+            pendingJumpIntent = null;
+            if (alignDeferred) {
+              scheduleChatAlign();
+            }
+            return;
+          }
+          const ttl = Number(detail.ttlMs);
+          pendingJumpIntent = {
+            chatKey: typeof detail.chatKey === 'string' ? detail.chatKey : '',
+            resolveTarget: typeof detail.resolveTarget === 'function' ? detail.resolveTarget : null,
+            expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : JUMP_INTENT_TTL_MS),
+          };
+        }),
+      );
+      onCleanup(
+        bus.on('chat:explicit-scroll', detail => {
+          const mesId = Number(detail?.mesId);
+          const offset =
+            typeof detail?.offset === 'number' && Number.isFinite(detail.offset) ? detail.offset : null;
+          if (detail?.stabilize === true && Number.isInteger(mesId) && mesId >= 0) {
+            scheduleChatAlign({ mesId, offset });
+            return;
+          }
           cancelChatAlign();
         }),
       );
@@ -386,11 +495,12 @@ export default {
             }
           }
           if (sawRemovedMes && !hasRenderedMessages()) {
+            cancelChatAlign();
             awaitingChatRender = true;
           } else if (sawAddedMes && awaitingChatRender) {
-            scheduleChatAlign();
-          } else if (sawOtherChildMutation && isAligningChat()) {
-            alignToLastAi();
+            scheduleChatAlign({ usePending: true });
+          } else if (sawOtherChildMutation && isAligningChat() && !alignDeferred) {
+            alignToTarget();
           }
         });
         chatChildObserver.observe(chatEl, { childList: true });
@@ -401,10 +511,11 @@ export default {
 
     // 刷新重进时若聊天已先于扩展完成渲染，补做一次自动对齐最后一条 AI 回复
     if (Array.isArray(stCtx?.chat) && stCtx.chat.length > 0 && hasRenderedMessages()) {
-      scheduleChatAlign();
+      scheduleChatAlign({ usePending: true });
     }
 
     onCleanup(() => {
+      pendingJumpIntent = null;
       cancelChatAlign();
       if (chatChildObserver) {
         try {

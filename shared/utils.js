@@ -54,7 +54,7 @@ export function scrollChatToMessage(
   mesId,
   { bus = null, offset = null, flashClass = '', flashDurationMs = 1400, stabilize = false } = {},
 ) {
-  bus?.emit?.('chat:explicit-scroll', { mesId });
+  bus?.emit?.('chat:explicit-scroll', { mesId, offset, stabilize });
 
   const apply = () => {
     if (typeof document === 'undefined') return false;

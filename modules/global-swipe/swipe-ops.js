@@ -278,7 +278,7 @@ export async function handleHistoricalSwipeClick(
   }
 
   if (latestTotal > 1) {
-    await switchHistoricalSwipe(modCtx, mesId, 0, { onAfterSwitch, onAfterBranchChange });
+    await switchHistoricalSwipe(modCtx, mesId, 0, { deferSave: true, onAfterSwitch, onAfterBranchChange });
   }
 }
 

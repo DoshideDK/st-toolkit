@@ -385,11 +385,9 @@ export default {
     if (ev.CHARACTER_MESSAGE_RENDERED) {
       ctx.onCleanup(ctx.st.on(ev.CHARACTER_MESSAGE_RENDERED, id => renderBadge(id)));
     }
+    ctx.onCleanup(ctx.st.onMany(['CHAT_CHANGED', 'MORE_MESSAGES_LOADED'], () => renderAllBadges()));
     ctx.onCleanup(
-      ctx.st.onMany(
-        ['CHAT_CHANGED', 'MORE_MESSAGES_LOADED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED'],
-        () => setTimeout(renderAllBadges, 0),
-      ),
+      ctx.st.onMany(['MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED'], () => setTimeout(renderAllBadges, 0)),
     );
 
     renderAllBadges();

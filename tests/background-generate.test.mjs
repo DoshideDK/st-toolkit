@@ -19,7 +19,12 @@ import {
   tasks,
 } from '../modules/background-generate/state.js';
 import { writeTaskResultToMessage } from '../modules/background-generate/render.js';
-import { jumpToTask, persistTaskResult } from '../modules/background-generate/persist.js';
+import {
+  handlePendingCrossChatJumpOnChatChanged,
+  jumpToTask,
+  persistTaskResult,
+  resolveJumpTargetPlan,
+} from '../modules/background-generate/persist.js';
 import { createAndRegisterTask, runNativeBackgroundRequest } from '../modules/background-generate/task-helpers.js';
 import {
   installStreamingProcessorContextHook,
@@ -1324,6 +1329,116 @@ test('describeTaskLocation 与 jumpToTask：拆分已删与失败语义，跨卡
     });
   } finally {
     recentTasks.length = 0;
+    globalThis.document = prevDoc;
+  }
+});
+
+test('jumpToTask：跨角色跳至非默认聊天且目标位于隐藏分支时单步切聊并在 CHAT_CHANGED 首帧前展开定位', async () => {
+  const hiddenChat = [
+    { is_user: true, mes: 'u0' },
+    {
+      is_user: false,
+      mes: 'A0',
+      swipe_id: 0,
+      swipes: ['A0', 'A1'],
+      swipe_info: [
+        { extra: {} },
+        {
+          extra: {},
+          [BRANCH_TAIL_KEY]: [
+            { is_user: true, mes: 'u1-hidden' },
+            {
+              is_user: false,
+              mes: 'target-hidden',
+              swipe_id: 0,
+              swipes: ['target-hidden'],
+              swipe_info: [{ [SWIPE_ORIGIN_KEY]: 'task_hidden_1', extra: {} }],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  // resolveJumpTargetPlan 准确识别隐藏分支需要展开（needsReveal: true）
+  const planBefore = resolveJumpTargetPlan(hiddenChat, { id: 'task_hidden_1' });
+  assert.equal(planBefore.kind, 'hit');
+  assert.equal(planBefore.needsReveal, true);
+
+  const events = [];
+  let selectCalls = 0;
+  let openCalls = 0;
+  let loadedFile = '';
+  const pendingSignals = [];
+  const offPending = bus.on('chat:jump-pending', detail => pendingSignals.push(detail));
+
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_a',
+    characters: [
+      { name: 'Alice', avatar: 'alice.png', chat: 'chat_a' },
+      { name: 'Bob', avatar: 'bob.png', chat: 'bob_old_default' },
+    ],
+    chat: [],
+    getCurrentChatId: () => stCtx.chatId,
+    selectCharacterById: async idx => {
+      selectCalls++;
+      stCtx.characterId = idx;
+      loadedFile = stCtx.characters[idx].chat;
+      stCtx.chatId = loadedFile;
+      stCtx.chat = hiddenChat;
+      // 模拟 CHAT_CHANGED 在首帧前触发 handlePendingCrossChatJumpOnChatChanged
+      await handlePendingCrossChatJumpOnChatChanged(`char:bob.png:${loadedFile}`);
+    },
+    openCharacterChat: async () => {
+      openCalls++;
+    },
+    saveSettingsDebounced: () => {},
+  };
+
+  const prevGetService = runtime.getService;
+  const prevDoc = globalThis.document;
+  globalThis.document = { body: { dataset: {} }, getElementById: () => null };
+  runtime.getService = id => {
+    if (id === 'global-swipe') {
+      return {
+        flushPendingSave: async () => {
+          events.push('flushPendingSave');
+        },
+        revealBranchPath: async (steps, opts) => {
+          events.push({ type: 'reveal', steps, awaitSave: opts.awaitSave });
+          return true;
+        },
+      };
+    }
+    return null;
+  };
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      await jumpToTask({
+        id: 'task_hidden_1',
+        status: 'done',
+        avatarUrl: 'bob.png',
+        chName: 'Bob',
+        fileName: 'bob_target_chat',
+        chatKey: 'char:bob.png:bob_target_chat',
+      });
+
+      assert.equal(selectCalls, 1);
+      assert.equal(openCalls, 0);
+      assert.equal(loadedFile, 'bob_target_chat');
+      assert.equal(events[0], 'flushPendingSave');
+      assert.equal(events[1]?.type, 'reveal');
+      assert.equal(events[1]?.awaitSave, false);
+      assert.equal(pendingSignals[0]?.chatKey, 'char:bob.png:bob_target_chat');
+      assert.deepEqual(pendingSignals[0]?.resolveTarget(stCtx), { defer: true });
+      assert.equal(pendingSignals[pendingSignals.length - 1], null);
+    });
+  } finally {
+    offPending();
+    runtime.getService = prevGetService;
     globalThis.document = prevDoc;
   }
 });

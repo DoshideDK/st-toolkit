@@ -648,45 +648,69 @@ async function jumpToEntry(entry) {
 
   emit('close');
 
-  if (!entry.isCurrentChat && entry.chatFile) {
+  const needsChatSwitch = Boolean(!entry.isCurrentChat && entry.chatFile);
+  if (needsChatSwitch) {
+    await gs?.flushPendingSave?.();
     const info = getActiveChatContext(props.ctx);
     const stCtx = props.ctx.st.getContext();
+    const targetChatKey =
+      !info?.isGroup && info?.avatarUrl ? props.ctx.st.makeChatKey(info.avatarUrl, entry.chatFile) : '';
+    bus.emit('chat:jump-pending', {
+      chatKey: targetChatKey,
+      resolveTarget: () => (entry.isOnCurrentMainline ? { mesId: entry.mesId } : { defer: true }),
+    });
     try {
-      if (info?.isGroup) await stCtx.openGroupChat(info.groupId, entry.chatFile);
-      else await stCtx.openCharacterChat(entry.chatFile);
-      await new Promise(r => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+      if (info?.isGroup) {
+        await stCtx.openGroupChat(info.groupId, entry.chatFile);
+      } else if (typeof props.ctx.st.selectCharacterChat === 'function' && info?.characterId !== null && info?.characterId !== undefined) {
+        await props.ctx.st.selectCharacterChat(info.characterId, entry.chatFile, { switchMenu: false });
+      } else {
+        await stCtx.openCharacterChat(entry.chatFile);
+      }
     } catch (err) {
+      bus.emit('chat:jump-pending', null);
       console.warn('[分支搜索器] 切换聊天文件失败:', entry.chatFile, err);
       toastr.error(`切换聊天「${entry.chatFile}」失败`, '分支搜索器');
       return;
     }
   }
 
-  if (entry.isOnCurrentMainline) {
-    const ok = gs?.scrollToMessage
-      ? gs.scrollToMessage(entry.mesId, { flash: true })
-      : scrollChatToMessage(entry.mesId, { bus });
-    if (!ok) {
-      toastr.info(`目标楼层 #${entry.mesId} 当前未加载到视口，可能已被懒加载折叠`, '分支搜索器');
-    }
-    return;
-  }
-
-  if (!entry.swipeable) {
-    if (entry.ancestorSteps.length > 0) {
-      const ok = await gs.revealBranchPath(entry.ancestorSteps, { scroll: false, flash: false });
+  try {
+    if (entry.isOnCurrentMainline) {
+      const ok = gs?.scrollToMessage
+        ? gs.scrollToMessage(entry.mesId, { flash: true })
+        : scrollChatToMessage(entry.mesId, { bus, stabilize: true });
       if (!ok) {
-        toastr.warning('展开目标分支失败，请检查当前是否处于生成状态', '分支搜索器');
-        return;
+        toastr.info(`目标楼层 #${entry.mesId} 当前未加载到视口，可能已被懒加载折叠`, '分支搜索器');
       }
+      return;
     }
-    gs.scrollToMessage?.(entry.mesId, { flash: true });
-    return;
-  }
 
-  const ok = await gs.revealBranchPath(entry.steps, { scroll: true, flash: true });
-  if (!ok) {
-    toastr.warning('切换分支失败，请确认当前未处于生成或编辑状态', '分支搜索器');
+    if (!entry.swipeable) {
+      if (entry.ancestorSteps.length > 0) {
+        const ok = await gs.revealBranchPath(entry.ancestorSteps, {
+          scroll: false,
+          flash: false,
+          onBeforeScroll: () => gs.scrollToMessage?.(entry.mesId, { flash: true }),
+        });
+        if (!ok) {
+          toastr.warning('展开目标分支失败，请检查当前是否处于生成状态', '分支搜索器');
+          return;
+        }
+      } else {
+        gs.scrollToMessage?.(entry.mesId, { flash: true });
+      }
+      return;
+    }
+
+    const ok = await gs.revealBranchPath(entry.steps, { scroll: true, flash: true });
+    if (!ok) {
+      toastr.warning('切换分支失败，请确认当前未处于生成或编辑状态', '分支搜索器');
+    }
+  } finally {
+    if (needsChatSwitch) {
+      bus.emit('chat:jump-pending', null);
+    }
   }
 }
 

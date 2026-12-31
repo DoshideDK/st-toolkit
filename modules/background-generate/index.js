@@ -28,6 +28,7 @@ import {
   whenPrepIdle,
 } from './state.js';
 import { applyTaskProgressToLiveChat } from './render.js';
+import { handlePendingCrossChatJumpOnChatChanged } from './persist.js';
 import {
   launchBackgroundRegenerate,
   launchBackgroundSend,
@@ -195,22 +196,22 @@ export default {
 
     if (ev.CHAT_CHANGED) {
       onCleanup(
-        st.on(ev.CHAT_CHANGED, () => {
+        st.on(ev.CHAT_CHANGED, async () => {
           const currentKey = st.computeCurrentChatKey();
-          markRecentReadForChat(currentKey);
-          notifyState(currentKey);
+          await handlePendingCrossChatJumpOnChatChanged(currentKey);
 
           const activeHere = getActiveTasksForChat(currentKey);
           if (activeHere.length > 0) {
-            window.setTimeout(() => {
-              for (const task of activeHere) {
-                if (task.status === 'streaming') {
-                  applyTaskProgressToLiveChat(task, { isFinal: false });
-                }
+            for (const task of activeHere) {
+              if (task.status === 'streaming') {
+                applyTaskProgressToLiveChat(task, { isFinal: false, autoScroll: false });
               }
-              st.refreshSwipeUI(st.getContext());
-            }, 80);
+            }
+            st.refreshSwipeUI(st.getContext(), undefined, { fast: true });
           }
+
+          markRecentReadForChat(currentKey);
+          notifyState(currentKey);
         }),
       );
     }

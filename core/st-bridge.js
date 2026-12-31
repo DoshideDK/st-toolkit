@@ -54,7 +54,12 @@ export function onMany(eventKeys, handler) {
 }
 
 let nativeModulesPromise = null;
+let cachedNativeModules = null;
 let chatBackupsModulePromise = null;
+
+export function getCachedNativeModules() {
+  return cachedNativeModules;
+}
 
 /**
  * 按需加载并缓存 SillyTavern 原生聊天备份浏览器模块。
@@ -107,7 +112,7 @@ export function loadNativeModules() {
         import(/* @vite-ignore */ resolveUrl('./scripts/group-chats.js')),
       ]);
 
-      return {
+      const nativeModules = {
         // script.js
         sendMessageAsUser: scriptMod.sendMessageAsUser,
         cleanUpMessage: scriptMod.cleanUpMessage,
@@ -124,6 +129,7 @@ export function loadNativeModules() {
         setActiveCharacter: scriptMod.setActiveCharacter,
         setActiveGroup: scriptMod.setActiveGroup,
         updateChatMetadata: scriptMod.updateChatMetadata,
+        createOrEditCharacter: scriptMod.createOrEditCharacter,
         // openai.js
         setOpenAIMessages: openaiMod.setOpenAIMessages,
         setOpenAIMessageExamples: openaiMod.setOpenAIMessageExamples,
@@ -155,8 +161,11 @@ export function loadNativeModules() {
         branchChat: bookmarksMod.branchChat,
         saveGroupBookmarkChat: groupChatsMod.saveGroupBookmarkChat,
       };
+      cachedNativeModules = nativeModules;
+      return nativeModules;
     })().catch(err => {
       nativeModulesPromise = null;
+      cachedNativeModules = null;
       throw err;
     });
   }
@@ -316,19 +325,27 @@ export function refreshMessage(mesId) {
   ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
 }
 
-export function refreshSwipeUI(ctx = getContext(), mesId = undefined) {
-  try {
-    ctx.swipe?.show?.();
-  } catch (_) {
-    // 忽略
+export function refreshSwipeUI(ctx = getContext(), mesId = undefined, { fast = false } = {}) {
+  const hiddenByBody =
+    typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('hideAllSwipeButtons'));
+  if (!fast || hiddenByBody) {
+    if (hiddenByBody) {
+      try {
+        ctx.swipe?.show?.();
+      } catch (_) {
+        // 忽略
+      }
+    }
+    try {
+      ctx.swipe?.refresh?.(true);
+    } catch (_) {
+      // 忽略
+    }
   }
   try {
-    ctx.swipe?.refresh?.(true);
-  } catch (_) {
-    // 忽略
-  }
-  try {
-    $(document.body).removeClass('hideAllSwipeButtons');
+    if (hiddenByBody) {
+      $(document.body).removeClass('hideAllSwipeButtons');
+    }
     const targetId = typeof mesId === 'number' ? mesId : (Array.isArray(ctx.chat) ? ctx.chat.length - 1 : -1);
     if (targetId >= 0 && ctx.chat?.[targetId]) {
       const msg = ctx.chat[targetId];
@@ -364,7 +381,8 @@ export async function selectCharacterById(id, options = {}, { loadNative = loadN
     return false;
   }
   try {
-    const native = await loadNative();
+    const native =
+      loadNative === loadNativeModules && cachedNativeModules ? cachedNativeModules : await loadNative();
     if (typeof native?.setActiveCharacter === 'function') {
       native.setActiveCharacter(ch.avatar ?? id);
       native.setActiveGroup?.(null);
@@ -376,13 +394,135 @@ export async function selectCharacterById(id, options = {}, { loadNative = loadN
   return true;
 }
 
+async function openChatFileFast(targetId, targetFile, { waitForCharacterSync = false } = {}) {
+  const ctx = getContext();
+  if (typeof ctx?.openCharacterChat !== 'function') return false;
+
+  const openPromise = Promise.resolve()
+    .then(() => ctx.openCharacterChat(targetFile))
+    .catch(err => {
+      console.warn('[st-bridge] openCharacterChat 异常:', err);
+    });
+
+  if (waitForCharacterSync) {
+    await openPromise;
+    return getCurrentChatFileName(getContext()) === targetFile;
+  }
+
+  const loadedEvent = ctx?.eventTypes?.CHAT_LOADED || ctx?.event_types?.CHAT_LOADED;
+  if (!loadedEvent || !ctx?.eventSource?.on) {
+    await openPromise;
+    return getCurrentChatFileName(getContext()) === targetFile;
+  }
+
+  let offLoaded = () => {};
+  const loadedPromise = new Promise(resolve => {
+    offLoaded = on(loadedEvent, () => {
+      const cur = getContext();
+      if (!cur?.groupId && String(cur?.characterId) === String(targetId) && getCurrentChatFileName(cur) === targetFile) {
+        resolve();
+      }
+    });
+  });
+
+  try {
+    await Promise.race([openPromise, loadedPromise]);
+  } finally {
+    offLoaded();
+  }
+  return getCurrentChatFileName(getContext()) === targetFile;
+}
+
+async function syncCharacterCardSelectedChat(id, avatar, targetFile, { loadNative = loadNativeModules } = {}) {
+  try {
+    const cur = getContext();
+    if (!cur || cur.groupId || String(cur.characterId) !== String(id) || getCurrentChatFileName(cur) !== targetFile) {
+      return;
+    }
+    if (typeof $ === 'function') {
+      if ($('#form_create').attr('actiontype') !== 'editcharacter') return;
+      const formAvatar = String($('#avatar_url_pole').val() ?? '');
+      if (avatar && formAvatar && formAvatar !== String(avatar)) return;
+      $('#selected_chat_pole').val(targetFile);
+    }
+    const native =
+      loadNative === loadNativeModules && cachedNativeModules ? cachedNativeModules : await loadNative();
+    if (typeof native?.createOrEditCharacter === 'function' && typeof CustomEvent === 'function') {
+      await native.createOrEditCharacter(new CustomEvent('newChat'));
+    }
+  } catch (_) {
+    // 忽略角色卡默认聊天同步异常
+  }
+}
+
+/**
+ * 一步直达指定角色卡的指定聊天文件：
+ * - 跨角色切到非默认聊天时先同步目标 ch.chat，避免 ST 先加载并渲染旧默认聊天再切目标文件；
+ * - 同角色切聊天时在 CHAT_LOADED 立即返回，不再等待尾随的 createOrEditCharacter 网络请求阻塞界面定位。
+ */
+export async function selectCharacterChat(
+  id,
+  fileName = '',
+  { switchMenu = false, waitForCharacterSync = false, loadNative = loadNativeModules } = {},
+) {
+  const ctx = getContext();
+  if (!ctx) return false;
+  const normalizedTarget = normalizeFileName(fileName);
+  const isSameChar = !ctx.groupId && String(ctx.characterId) === String(id);
+
+  if (isSameChar) {
+    if (!normalizedTarget || getCurrentChatFileName(ctx) === normalizedTarget) {
+      return true;
+    }
+    return await openChatFileFast(id, normalizedTarget, { waitForCharacterSync });
+  }
+
+  const ch = ctx.characters?.[id];
+  if (!ch) return false;
+
+  const hadPrevChat = Object.hasOwn(ch, 'chat');
+  const prevChat = ch.chat;
+  const prevNormChat = normalizeFileName(prevChat);
+  const preAppliedTarget = Boolean(normalizedTarget && (ch.shallow || prevNormChat !== normalizedTarget));
+  if (normalizedTarget) {
+    ch.chat = normalizedTarget;
+  }
+
+  const selected = await selectCharacterById(id, { switchMenu }, { loadNative });
+  const afterCtx = getContext();
+  if (!selected || afterCtx?.groupId || String(afterCtx?.characterId) !== String(id)) {
+    if (preAppliedTarget) {
+      if (hadPrevChat) ch.chat = prevChat;
+      else delete ch.chat;
+    }
+    return false;
+  }
+
+  if (normalizedTarget && getCurrentChatFileName(afterCtx) !== normalizedTarget) {
+    return await openChatFileFast(id, normalizedTarget, { waitForCharacterSync });
+  }
+
+  if (preAppliedTarget) {
+    const syncTask = syncCharacterCardSelectedChat(id, ch.avatar, normalizedTarget, { loadNative });
+    if (waitForCharacterSync) {
+      await syncTask;
+    } else {
+      void syncTask;
+    }
+  }
+
+  return true;
+}
+
 export const st = {
   getContext,
   on,
   onMany,
   loadNativeModules,
+  getCachedNativeModules,
   loadChatBackupsModule,
   selectCharacterById,
+  selectCharacterChat,
   normalizeFileName,
   getCurrentChatId,
   getCurrentChatFileName,

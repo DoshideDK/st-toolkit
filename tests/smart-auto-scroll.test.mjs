@@ -297,3 +297,96 @@ test('smart-auto-scroll：首屏 printMessages 在 CHAT_CHANGED 前先滚底时�
     globalThis.window = prevWin;
   }
 });
+
+test('smart-auto-scroll：chat:jump-pending 直达目标楼层、defer 抑制误停末楼且非底部写入同步更新 pinnedToBottom', () => {
+  const fullChat = [
+    { is_user: false, is_system: false, mes: 'greeting' },
+    { is_user: true, is_system: false, mes: 'u1' },
+    { is_user: false, is_system: false, mes: 'target reply' },
+    { is_user: true, is_system: false, mes: 'u2' },
+    { is_user: false, is_system: false, mes: 'last ai reply' },
+  ];
+  const env = createMockChatDom({
+    messages: fullChat,
+    heights: [400, 200, 900, 200, 700],
+    viewportHeight: 800,
+    initialScrollTop: 0,
+  });
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = {
+    getElementById: id => (id === 'chat' ? env.chatEl : null),
+  };
+  globalThis.window = {
+    innerHeight: 800,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+
+  let onChatChanged = null;
+  const cleanups = [];
+  try {
+    smartAutoScroll.enable({
+      st: {
+        getContext: () => ({
+          chat: fullChat,
+          eventTypes: { CHAT_CHANGED: 'CHAT_CHANGED' },
+        }),
+        computeCurrentChatKey: () => 'char:alice:chat2',
+        on: (_ev, fn) => {
+          onChatChanged = fn;
+          return () => {
+            onChatChanged = null;
+          };
+        },
+      },
+      bus,
+      onCleanup: fn => cleanups.push(fn),
+    });
+
+    // 1. 显式跳转意图命中当前激活分支中的历史楼层 #2（高度 900 >= 75% 视口 -> 顶部偏移 16 -> 600 - 16 = 584）
+    bus.emit('chat:jump-pending', {
+      chatKey: 'char:alice:chat2',
+      resolveTarget: () => ({ mesId: 2 }),
+    });
+    onChatChanged();
+    assert.equal(env.chatEl.scrollTop, 584);
+
+    // 跳转稳定期内 ST 异步滚底（scrollOnMediaLoad）必须继续被拦截并停在 #2，绝不拉底
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 584);
+    bus.emit('chat:jump-pending', null);
+
+    // 2. 分支尚待展开时返回 { defer: true }，CHAT_CHANGED 绝不提前跳去末条 AI (#4)
+    env.chatEl.scrollTop = 100;
+    bus.emit('chat:jump-pending', {
+      chatKey: 'char:alice:chat2',
+      resolveTarget: () => ({ defer: true }),
+    });
+    onChatChanged();
+    assert.equal(env.chatEl.scrollTop, 100);
+    // defer 期间依然拦住 ST 滚底
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 100);
+
+    // 分支展开后发出带 stabilize:true 的 chat:explicit-scroll，立刻锁到 #2 并继续拦截滚底
+    bus.emit('chat:explicit-scroll', { mesId: 2, offset: null, stabilize: true });
+    assert.equal(env.chatEl.scrollTop, 584);
+    env.chatEl.scrollTop = 584;
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 584);
+    bus.emit('chat:jump-pending', null);
+
+    // 3. 取消对齐后执行非底部 scrollTop 写入，必须同步将 pinnedToBottom 置为 false，防止后续拉底
+    bus.emit('chat:explicit-scroll', { mesId: 0 });
+    env.chatEl.scrollTop = 0;
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 0);
+  } finally {
+    bus.emit('chat:jump-pending', null);
+    for (const fn of cleanups) fn();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});

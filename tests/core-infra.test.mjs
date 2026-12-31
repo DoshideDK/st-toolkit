@@ -6,7 +6,7 @@ import { INTERCEPTOR_NAME, SETTINGS_KEY } from '../core/meta.js';
 import { registerGenerateInterceptor } from '../core/interceptor.js';
 import { getModuleSettings, saveSettings } from '../core/settings.js';
 import { registry } from '../core/registry.js';
-import { getActiveChatContext, getCurrentChatId, onMany } from '../core/st-bridge.js';
+import { getActiveChatContext, getCurrentChatId, onMany, selectCharacterChat } from '../core/st-bridge.js';
 import {
   fetchCharacterChatList,
   fetchChatFile,
@@ -532,4 +532,84 @@ test('shared/utils：isEditableElement、createKeyedQueue、runConcurrencyPool �
   assert.deepEqual(structuredClone(plain), plain);
   assert.equal(clonePlainData(null), null);
   assert.equal(clonePlainData(undefined), undefined);
+});
+
+test('st-bridge selectCharacterChat：跨角色非默认聊天单步直达，同角色切聊于 CHAT_LOADED 即刻返回不被慢保存阻塞', async () => {
+  const listeners = new Map();
+  let openCalls = 0;
+  let selectCalls = 0;
+  let loadedChatName = '';
+  let charEditCalls = 0;
+
+  const ctx = {
+    characterId: 0,
+    groupId: null,
+    characters: [
+      { name: 'Alice', avatar: 'alice.png', chat: 'a_chat1' },
+      { name: 'Bob', avatar: 'bob.png', chat: 'b_default' },
+    ],
+    eventTypes: { CHAT_LOADED: 'chatLoaded' },
+    eventSource: {
+      on(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev).add(fn);
+      },
+      removeListener(ev, fn) {
+        listeners.get(ev)?.delete(fn);
+      },
+      emit(ev) {
+        for (const fn of [...(listeners.get(ev) || [])]) fn();
+      },
+    },
+    getCurrentChatId: () => ctx.characters[ctx.characterId]?.chat || '',
+    selectCharacterById: async id => {
+      selectCalls++;
+      ctx.characterId = id;
+      loadedChatName = ctx.characters[id].chat;
+    },
+    openCharacterChat: async fileName => {
+      openCalls++;
+      ctx.characters[ctx.characterId].chat = fileName;
+      ctx.eventSource.emit('chatLoaded');
+      // 模拟酒馆尾部慢速 createOrEditCharacter 网络请求，不应阻塞 selectCharacterChat 返回
+      await new Promise(r => setTimeout(r, 80));
+    },
+    saveSettingsDebounced: () => {},
+  };
+
+  const prevST = globalThis.SillyTavern;
+  const prevDoc = globalThis.document;
+  globalThis.SillyTavern = { getContext: () => ctx };
+  globalThis.document = { body: { classList: { contains: () => false } } };
+  try {
+    // 1. 跨角色切到 Bob 的非默认聊天 b_target：提前写入 ch.chat，单次 selectCharacterById 直达，零 openCharacterChat
+    const okCross = await selectCharacterChat(1, 'b_target', {
+      switchMenu: false,
+      waitForCharacterSync: true,
+      loadNative: async () => ({
+        setActiveCharacter: () => {},
+        setActiveGroup: () => {},
+        createOrEditCharacter: async () => {
+          charEditCalls++;
+        },
+      }),
+    });
+    assert.equal(okCross, true);
+    assert.equal(selectCalls, 1);
+    assert.equal(openCalls, 0);
+    assert.equal(loadedChatName, 'b_target');
+    assert.equal(charEditCalls, 1);
+
+    // 2. 同角色切到 b_other：收到 CHAT_LOADED 立即返回，不等 80ms 尾部慢请求
+    const t0 = Date.now();
+    const okSame = await selectCharacterChat(1, 'b_other', { switchMenu: false });
+    const elapsed = Date.now() - t0;
+    assert.equal(okSame, true);
+    assert.equal(openCalls, 1);
+    assert.equal(ctx.characters[1].chat, 'b_other');
+    assert.equal(elapsed < 60, true);
+  } finally {
+    globalThis.SillyTavern = prevST;
+    globalThis.document = prevDoc;
+  }
 });
