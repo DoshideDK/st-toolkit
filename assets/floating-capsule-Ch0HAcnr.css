@@ -88,51 +88,34 @@
   50% { opacity: 0.4; transform: scale(0.8); }
 }
 
-/* 独立顶层浮层面板（直接挂在 document.body，支持时进入 Top Layer 彻底脱离宿主 html 3D 透视与 #chat 模糊滚动树） */
+/* 独立浮层面板：直接挂在 document.body，层级高于 #top-bar 与胶囊底座，低于独立工作台与模态框 */
 .stk-cap-panel {
-  --stk-cap-bg: #1a1a22;
   position: fixed;
   inset: auto;
   margin: 0;
-  z-index: 2147482000;
+  z-index: 9991;
   display: none;
   flex-direction: column;
   gap: 6px;
   padding: 10px;
   border-radius: 10px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
-  background-color: var(--stk-cap-bg);
-  background-image: linear-gradient(
-    var(--SmartThemeBlurTintColor, #1a1a22),
-    var(--SmartThemeBlurTintColor, #1a1a22)
-  );
+  background-color: var(--SmartThemeBlurTintColor, rgba(22, 24, 30, 0.96));
   color: var(--SmartThemeBodyColor, #eee);
   font-family: inherit;
   font-size: 12px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   box-sizing: border-box;
   overflow: hidden;
-  isolation: isolate;
-  contain: layout style paint;
-  transform: translateZ(0);
-  backface-visibility: hidden;
 }
 
-@supports (color: rgb(from red calc(r * alpha + 20 * (1 - alpha)) g b / 1)) {
+@supports (color: rgb(from red r g b / max(alpha, 0.96))) {
   .stk-cap-panel {
-    --stk-cap-bg: rgb(
-      from var(--SmartThemeBlurTintColor, #1a1a22)
-      calc(r * alpha + 20 * (1 - alpha))
-      calc(g * alpha + 22 * (1 - alpha))
-      calc(b * alpha + 28 * (1 - alpha))
-      / 1
-    );
-    background-image: none;
+    background-color: rgb(from var(--SmartThemeBlurTintColor, #1a1a22) r g b / max(alpha, 0.96));
   }
 }
 
-.stk-cap-panel.is-open,
-.stk-cap-panel.is-open:popover-open {
+.stk-cap-panel.is-open {
   display: flex;
 }
 
