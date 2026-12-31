@@ -90,7 +90,8 @@
    - **挂载与隔离**：独立工作台与浮层统一经 `shared/vue-host.js` 挂入 Shadow DOM；按需打开的弹窗与独立工作台优先使用 `createLazyShadowController`，直接挂载场景使用 `mountShadowApp`。Portal 统一落入 `PORTAL_TARGET_KEY`，嵌套在滚动抽屉内的组件启用 `bodyPortal: true` 防止弹层被裁切；浮窗与弹窗阻断向 ST 宿主的指针与编辑态按键冒泡，独立色板通过 `hostVars` 覆盖 `--stk-*` 变量同步主窗与子弹窗。
    - **模块化边界**：大型工作台与复杂模块按职责拆分纯逻辑 `.js`、窗口交互 composable 与子视图/子弹窗 `.vue`，让状态机与数据编排脱离 Vue 运行时并可直接接受 `node:test` 单测，同时避免单文件膨胀。
    - **样式与交互选型**：Shadow DOM 样式使用 UnoCSS `presetWind3` 配合 `shared/shadow-base.css` 语义色变量，下拉统一使用基于非阻塞 `PopoverRoot` 的 `StkSelect`，交互原语优先复用 `shared/ui/`，长列表用 `@tanstack/vue-virtual`，拖拽排序用 `SortableJS`。
-   - **门禁固化**：零 FOUC 同步注样式、非阻塞弹层、禁用原生 `<select>` 与阻塞性 `SelectRoot`、虚拟列表测高防重绑及 UnoCSS 变量透明度约束均由 `tests/vue-ui-modules.spec.mjs` 与 `vite.config.mjs` 自动化门禁固化。
+   - **非模态浮层合成层防闪烁**：SillyTavern 在 `html` 上设置了 `-webkit-transform: translateZ(0)` 与 `-webkit-perspective: 1000`，且模糊强度为 0 时仍给 `#chat` 输出 `backdrop-filter: blur(0px)`。任何悬停在 `#chat` 上方且允许底层并发滚动的非模态浮层须走 Top Layer `popover="manual"` 脱离宿主 3D 透视树，外框与内部滚动区采用纯不透明 `background-color`、`overflow: hidden`、`contain: layout style paint` 与独立合成层隔离，禁止在内部卡片与控件上使用 `opacity < 1` 制造嵌套透明子合成组，亦禁止在紧邻区域叠加嵌套 `backdrop-filter`；置灰效果一律改用直接透明色或低对比度实色。
+   - **门禁固化**：零 FOUC 同步注样式、非阻塞弹层、禁用原生 `<select>` 与阻塞性 `SelectRoot`、虚拟列表测高防重绑、UnoCSS 变量透明度约束及非模态浮层防闪烁合成约束均由 `tests/vue-ui-modules.spec.mjs` 与 `vite.config.mjs` 自动化门禁固化。
 
 ---
 
