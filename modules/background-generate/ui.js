@@ -1,12 +1,12 @@
 import { bus } from '../../core/bus.js';
 import { st } from '../../core/st-bridge.js';
 import { createFloatingCapsule, isCapsuleMobileViewport } from '../../shared/floating-capsule.js';
-import { findTaskPath } from '../../shared/swipe-branch.js';
 import { mountShadowApp } from '../../shared/vue-host.js';
 import BackgroundPanel from './BackgroundPanel.vue';
 import {
   MOD_VERSION,
   clearRecentTasks,
+  describeTaskLocation,
   ensureCapsuleSettings,
   formatCapsuleBadge,
   getActiveTasks,
@@ -19,7 +19,7 @@ import {
 import { stopAllTasks, stopTaskById, stopTasksForChat } from './runner.js';
 import { jumpToTask } from './persist.js';
 
-export { formatCapsuleBadge, reconcileQueueWithActive };
+export { describeTaskLocation, formatCapsuleBadge, reconcileQueueWithActive };
 
 const STOP_BTN_ID = 'bg_stop_btn';
 const CAPSULE_TICK_INTERVAL_MS = 1000;
@@ -31,54 +31,25 @@ let panelResetNonce = 0;
 let capsuleTickTimer = null;
 let renderRafId = null;
 let handoffHoldTimer = null;
+let pendingSnapshot = null;
 
-function formatElapsed(ms) {
-  const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  const min = Math.floor(sec / 60);
-  const rem = sec % 60;
-  return `${min}m${rem < 10 ? '0' : ''}${rem}s`;
-}
-
-function syncCapsuleTimer(hasActive) {
-  if (hasActive && capsuleTickTimer === null) {
+/**
+ * 秒表定时器仅在「面板处于展开态且存在活跃任务」时运行，
+ * 每秒仅向已挂载的 Vue 组件推送轻量时间戳，绝不在后台重复扫描整棵对话树。
+ */
+function syncCapsuleTimer(shouldRun) {
+  if (shouldRun && capsuleTickTimer === null) {
     capsuleTickTimer = window.setInterval(() => {
-      if (runtime.destroyed) return;
-      renderCapsule();
+      if (runtime.destroyed || !capsuleInstance?.isOpen()) {
+        syncCapsuleTimer(false);
+        return;
+      }
+      panelHost?.updateProps({ now: Date.now() });
     }, CAPSULE_TICK_INTERVAL_MS);
-  } else if (!hasActive && capsuleTickTimer !== null) {
+  } else if (!shouldRun && capsuleTickTimer !== null) {
     window.clearInterval(capsuleTickTimer);
     capsuleTickTimer = null;
   }
-}
-
-export function describeTaskLocation(t, currentKey, currentChat) {
-  if (t.status === 'error') {
-    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
-    return { isVisibleHere: false, missing: true, prefix: floorHint };
-  }
-  if (t.chatKey !== currentKey) {
-    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼` : '';
-    return { isVisibleHere: false, missing: false, prefix: floorHint ? `${floorHint} · ` : '' };
-  }
-  const hit = findTaskPath(currentChat, {
-    taskId: t.id,
-    startedIso: t.startedIso || (t.startedAt ? new Date(t.startedAt).toISOString() : ''),
-    finishedIso: t.finishedIso || '',
-  });
-  if (!hit) {
-    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
-    if (t.status === 'preparing') {
-      return { isVisibleHere: true, missing: false, prefix: `当前 · ${floorHint}` };
-    }
-    return { isVisibleHere: false, missing: true, prefix: `已不存在 · ${floorHint}` };
-  }
-  const floorTag = `#${hit.absMesId + 1}楼`;
-  if (!hit.isLive) return { isVisibleHere: false, missing: false, prefix: `其他分支 · ${floorTag} · ` };
-  if (hit.msg?.swipe_id !== hit.swipeIndex) {
-    return { isVisibleHere: false, missing: false, prefix: `其他Swipe · ${floorTag} · ` };
-  }
-  return { isVisibleHere: true, missing: false, prefix: `当前 · ${floorTag} · ` };
 }
 
 function getQueueSnapshotSafe() {
@@ -116,8 +87,8 @@ function computeSnapshot() {
   return { active, currentKey, currentChat, activeLocations, currentPos, unreadCount, queueSnap, hasPendingHandoff };
 }
 
-function buildPanelViewModel() {
-  const { active, currentKey, currentChat, activeLocations, unreadCount, queueSnap } = computeSnapshot();
+function buildPanelViewModel(snap = computeSnapshot()) {
+  const { active, currentKey, currentChat, activeLocations, unreadCount, queueSnap } = snap;
   const now = Date.now();
 
   const activeItems = [...active]
@@ -129,7 +100,8 @@ function buildPanelViewModel() {
         id: t.id,
         chName: t.chName,
         fileName: t.fileName || '',
-        sub: `${loc?.prefix || ''}${tag} · ${t.text.length}字 · ${formatElapsed(now - t.startedAt)}`,
+        subBase: `${loc?.prefix || ''}${tag} · ${t.text.length}字`,
+        startedAt: t.startedAt,
       };
     });
 
@@ -162,19 +134,28 @@ function buildPanelViewModel() {
   const recentItems = recentTasks.map(t => {
     const loc = describeTaskLocation(t, currentKey, currentChat);
     const tag = t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : t.mode === 'regenerate' ? '重生成' : '发送';
+    const titleParts = [
+      t.fileName || '',
+      t.status === 'error' && t.errorMessage ? `失败原因：${t.errorMessage}` : '',
+    ].filter(Boolean);
     return {
       id: t.id,
       chName: t.chName,
       fileName: t.fileName || '',
-      sub: `${loc.prefix}${tag} · ${t.chars}字 · ${formatElapsed(now - t.finishedAt)}前`,
+      title: titleParts.join('\n'),
+      subBase: `${loc.prefix}${tag} · ${t.chars}字`,
+      finishedAt: t.finishedAt,
       status: t.status,
       unread: Boolean(t.unread),
       missing: Boolean(loc.missing),
+      dimmed: Boolean(loc.dimmed),
+      canJump: Boolean(loc.canJump),
     };
   });
 
   return {
     version: MOD_VERSION,
+    now,
     activeItems,
     queueItems,
     queuePausedCount: queueSnap.pausedCount || 0,
@@ -234,8 +215,8 @@ export function applyCapsuleSettings({ resetPanelState = false } = {}) {
 export function renderCapsule() {
   if (!capsuleInstance) return;
   clearScheduledRender();
-  const { active, currentPos, unreadCount, queueSnap } = computeSnapshot();
-  syncCapsuleTimer(active.length > 0);
+  const snap = computeSnapshot();
+  const { active, currentPos, unreadCount, queueSnap } = snap;
 
   capsuleInstance.setBadge(
     formatCapsuleBadge({
@@ -245,7 +226,13 @@ export function renderCapsule() {
       unreadCount,
     }),
   );
-  capsuleInstance.render();
+  pendingSnapshot = snap;
+  try {
+    capsuleInstance.render();
+  } finally {
+    pendingSnapshot = null;
+  }
+  syncCapsuleTimer(active.length > 0 && Boolean(capsuleInstance?.isOpen()));
 }
 
 export function mountUI() {
@@ -280,10 +267,14 @@ export function mountUI() {
     },
     onOpen: () => {
       panelResetNonce += 1;
+      syncCapsuleTimer(getActiveTasks().length > 0);
+    },
+    onClose: () => {
+      syncCapsuleTimer(false);
     },
     renderPanel: ({ panelEl, close, isMobile, hasCustomSize, resetSize }) => {
       const vm = {
-        ...buildPanelViewModel(),
+        ...buildPanelViewModel(pendingSnapshot || computeSnapshot()),
         canResetSize: !isMobile,
         hasCustomSize: Boolean(hasCustomSize),
       };
@@ -327,12 +318,13 @@ export function mountUI() {
               const item = recentTasks.find(x => x.id === id);
               if (!item) return;
               const loc = describeTaskLocation(item, st.computeCurrentChatKey(), st.getContext()?.chat);
-              if (loc.missing) return;
-              closeIfCollapseOnBlur();
               if (item.unread) {
                 item.unread = false;
                 persistRecentTasks();
+                renderCapsule();
               }
+              if (!loc.canJump) return;
+              closeIfCollapseOnBlur();
               jumpToTask(item);
             },
             onTogglePauseQueue: slotKey => {

@@ -76,6 +76,26 @@ export async function jumpToTask(task) {
 
   // 在当前聊天整棵分支树中查找目标楼层与 Swipe 路径并一键切回
   const finalCtx = st.getContext();
+  const gs = runtime.getService?.('global-swipe');
+
+  if (task.status === 'error') {
+    const chatLen = Array.isArray(finalCtx?.chat) ? finalCtx.chat.length : 0;
+    if (chatLen > 0) {
+      const anchorMesId =
+        Number.isInteger(task.targetMesId) && task.targetMesId >= 0
+          ? Math.min(task.targetMesId, chatLen - 1)
+          : chatLen - 1;
+      if (gs && typeof gs.scrollToMessage === 'function') {
+        gs.scrollToMessage(anchorMesId, { flash: false });
+      } else {
+        scrollMesIntoViewFallback(anchorMesId);
+      }
+    }
+    markRecentReadForTask(task.id);
+    bus.emit('bg:ui:refresh', { closePanel: true });
+    return;
+  }
+
   const activeTask = task.id ? tasks.get(task.id) : null;
   const pathHit = findTaskPath(finalCtx.chat, {
     taskId: task.id,
@@ -83,7 +103,6 @@ export async function jumpToTask(task) {
     finishedIso: task.finishedIso || '',
   });
 
-  const gs = runtime.getService?.('global-swipe');
   if (pathHit) {
     if (gs && typeof gs.revealBranchPath === 'function') {
       await gs.revealBranchPath(pathHit.steps, { scroll: true, flash: false });
@@ -104,6 +123,8 @@ export async function jumpToTask(task) {
     } else {
       await fallbackSwitchVisibleSwipe(finalCtx, task.targetMesId, Number(task.swipeIndex || 0));
     }
+  } else if (task.finishedAt) {
+    toastr.info('目标消息或 Swipe 已被删除', '后台生成');
   }
 
   markRecentReadForTask(task.id);

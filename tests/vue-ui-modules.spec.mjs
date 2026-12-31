@@ -1093,15 +1093,17 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     handle.unmount();
   });
 
-  it('BackgroundPanel 置灰历史条目使用直接透明色且浮层具备合成层隔离，避免覆盖 #chat 滚动时闪烁', async () => {
+  it('BackgroundPanel 区分已删/当前失败/跨卡失败与未读消点，且浮层满足层级与解耦约束', async () => {
     const onJumpRecent = vi.fn();
     const handle = mountShadowApp(
       BackgroundPanel,
       {
         recentItems: [
-          { id: 'r-ok', chName: 'Alice', fileName: 'c-ok', sub: '当前 · #2楼 · 发送 · 100字 · 10s前', status: 'done', unread: false, missing: false },
-          { id: 'r-missing', chName: 'Bob', fileName: 'c-missing', sub: '已不存在 · #3楼 · 发送 · 80字 · 20s前', status: 'done', unread: false, missing: true },
-          { id: 'r-err', chName: 'Cara', fileName: 'c-err', sub: '#4楼 · 发送 · 0字 · 30s前', status: 'error', unread: false, missing: true },
+          { id: 'r-ok', chName: 'Alice', fileName: 'c-ok', sub: '当前 · #2楼 · 发送 · 100字 · 10s前', status: 'done', unread: false, dimmed: false, canJump: true },
+          { id: 'r-missing-read', chName: 'Bob', fileName: 'c-missing-read', sub: '已不存在 · #3楼 · 发送 · 80字 · 20s前', status: 'done', unread: false, dimmed: true, canJump: false },
+          { id: 'r-missing-unread', chName: 'Bob2', fileName: 'c-missing-unread', sub: '已不存在 · #3楼 · 发送 · 80字 · 20s前', status: 'done', unread: true, dimmed: true, canJump: false },
+          { id: 'r-err-here', chName: 'Cara', fileName: 'c-err-here', title: 'c-err-here\n失败原因：502', sub: '#4楼 · 发送 · 0字 · 30s前', status: 'error', unread: false, dimmed: true, canJump: false },
+          { id: 'r-err-other', chName: 'Dave', fileName: 'c-err-other', title: 'c-err-other\n失败原因：Timeout', sub: '#5楼 · 发送 · 0字 · 40s前', status: 'error', unread: false, dimmed: true, canJump: true },
         ],
         onJumpRecent,
       },
@@ -1110,19 +1112,32 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
 
     await flushTicks(2);
     const okRow = handle.shadowRoot.querySelector('[title="c-ok"]');
-    const missingRow = handle.shadowRoot.querySelector('[title="c-missing"]');
-    const errRow = handle.shadowRoot.querySelector('[title="c-err"]');
+    const missingReadRow = handle.shadowRoot.querySelector('[title="c-missing-read"]');
+    const missingUnreadRow = handle.shadowRoot.querySelector('[title="c-missing-unread"]');
+    const errHereRow = handle.shadowRoot.querySelector('[title*="失败原因：502"]');
+    const errOtherRow = handle.shadowRoot.querySelector('[title*="失败原因：Timeout"]');
     expect(okRow).toBeTruthy();
-    expect(missingRow).toBeTruthy();
-    expect(errRow).toBeTruthy();
+    expect(missingReadRow).toBeTruthy();
+    expect(missingUnreadRow).toBeTruthy();
+    expect(errHereRow).toBeTruthy();
+    expect(errOtherRow).toBeTruthy();
 
-    expect(missingRow.classList.contains('bg-white/[0.03]')).toBe(true);
-    expect(missingRow.classList.contains('cursor-default')).toBe(true);
-    expect(errRow.classList.contains('bg-white/[0.03]')).toBe(true);
+    expect(missingReadRow.classList.contains('cursor-default')).toBe(true);
+    expect(errHereRow.classList.contains('cursor-default')).toBe(true);
+    expect(errOtherRow.classList.contains('cursor-pointer')).toBe(true);
 
-    missingRow.click();
-    errRow.click();
+    // 已读且当前聊天不可跳转条目静默忽略点击
+    missingReadRow.click();
+    errHereRow.click();
     expect(onJumpRecent).not.toHaveBeenCalled();
+
+    // 已删但仍带未读的条目允许点击触发消点回调，防止未读计数永久卡死
+    missingUnreadRow.click();
+    expect(onJumpRecent).toHaveBeenCalledWith('r-missing-unread');
+
+    // 跨聊天的失败记录允许点击跳回目标聊天重试
+    errOtherRow.click();
+    expect(onJumpRecent).toHaveBeenCalledWith('r-err-other');
 
     okRow.click();
     expect(onJumpRecent).toHaveBeenCalledWith('r-ok');

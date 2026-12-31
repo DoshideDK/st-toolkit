@@ -1257,3 +1257,73 @@ test('原生 ToolManager 闭环：常规工具多轮递归与 stealth 隐身工�
     globalThis.window = prevWindow;
   }
 });
+
+test('describeTaskLocation 与 jumpToTask：拆分已删与失败语义，跨卡失败可回跳且跨卡已删给出明确提示', async () => {
+  const { describeTaskLocation } = await import('../modules/background-generate/state.js');
+  const chatA = [{ name: 'User', is_user: true, mes: 'hi' }];
+  const keyA = 'char:alice.png:chatA';
+  const keyB = 'char:bob.png:chatB';
+
+  // 1. 当前聊天的失败记录：置灰且不可重复跳转；跨聊天的失败记录：置灰但允许点击切回该聊天
+  const errTask = { id: 't_err', status: 'error', chatKey: keyA, targetMesId: 0 };
+  const errHere = describeTaskLocation(errTask, keyA, chatA);
+  assert.equal(errHere.dimmed, true);
+  assert.equal(errHere.missing, false);
+  assert.equal(errHere.canJump, false);
+
+  const errCross = describeTaskLocation(errTask, keyB, []);
+  assert.equal(errCross.dimmed, true);
+  assert.equal(errCross.canJump, true);
+
+  // 2. 当前聊天已删的完成记录：标记 missing + dimmed + 不可跳
+  const deletedTask = {
+    id: 't_del',
+    status: 'done',
+    chatKey: keyA,
+    avatarUrl: 'alice.png',
+    chName: 'Alice',
+    fileName: 'chatA',
+    targetMesId: 2,
+    finishedAt: Date.now(),
+  };
+  const delHere = describeTaskLocation(deletedTask, keyA, chatA);
+  assert.equal(delHere.missing, true);
+  assert.equal(delHere.dimmed, true);
+  assert.equal(delHere.canJump, false);
+
+  // 3. 从其他聊天点击已删历史记录切回目标聊天落地后，应提示消息已删除并清除未读
+  recentTasks.length = 0;
+  recentTasks.push({ ...deletedTask, unread: true });
+  let switchedChar = -1;
+  const stCtx = {
+    characterId: 1,
+    groupId: null,
+    chatId: 'chatB',
+    characters: [
+      { name: 'Alice', avatar: 'alice.png', chat: 'chatA' },
+      { name: 'Bob', avatar: 'bob.png', chat: 'chatB' },
+    ],
+    chat: chatA,
+    selectCharacterById: async idx => {
+      switchedChar = idx;
+      stCtx.characterId = idx;
+      stCtx.chatId = 'chatA';
+    },
+    openCharacterChat: async () => {},
+    saveSettingsDebounced: () => {},
+  };
+
+  const prevDoc = globalThis.document;
+  globalThis.document = { body: { dataset: {} }, getElementById: () => null };
+  try {
+    await withMockEnv(stCtx, async ({ toasts }) => {
+      await jumpToTask(recentTasks[0]);
+      assert.equal(switchedChar, 0);
+      assert.equal(recentTasks[0].unread, false);
+      assert.equal(toasts.info.some(m => m.includes('已被删除')), true);
+    });
+  } finally {
+    recentTasks.length = 0;
+    globalThis.document = prevDoc;
+  }
+});

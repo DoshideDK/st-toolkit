@@ -165,6 +165,7 @@ export function createFloatingCapsule({
   panelWidth = 292,
   getProfile = null,
   onOpen = null,
+  onClose = null,
   renderPanel = null,
 }) {
   if (!id) {
@@ -369,8 +370,10 @@ export function createFloatingCapsule({
     }
     syncMobileDockState();
     if (disabled) {
+      const wasOpen = opened;
       opened = false;
       setPanelVisible(false);
+      if (wasOpen) onClose?.();
     }
     return disabled;
   }
@@ -426,6 +429,7 @@ export function createFloatingCapsule({
     if (destroyed || !opened) return;
     opened = false;
     setPanelVisible(false);
+    onClose?.();
   }
 
   function toggle() {
@@ -436,13 +440,17 @@ export function createFloatingCapsule({
   function applySettings({ resetPanelState = false } = {}) {
     if (destroyed) return;
     const profile = resolveProfile();
+    const wasOpen = opened;
     if (profile.defaultState === 'disabled') {
       opened = false;
     } else if (resetPanelState) {
       opened = profile.defaultState === 'expanded';
-      if (opened) {
+      if (opened && !wasOpen) {
         onOpen?.();
       }
+    }
+    if (wasOpen && !opened) {
+      onClose?.();
     }
     render();
   }

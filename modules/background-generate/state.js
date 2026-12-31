@@ -403,3 +403,52 @@ export function formatCapsuleBadge({ activeCount = 0, currentPos = 0, queueCount
   }
   return { label: '后台', state: 'idle' };
 }
+
+/**
+ * 解析任务或历史记录相对于当前打开聊天的位置、置灰态与可跳转态：
+ * - error：生成失败无目标 Swipe，视觉置灰；跨聊天时仍允许点击切回对应聊天重试，当前聊天内静默不可点
+ * - 当前聊天已找不到对应节点：标记 missing + dimmed 且不再跳转
+ */
+export function describeTaskLocation(t, currentKey, currentChat) {
+  if (t.status === 'error') {
+    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
+    const isOtherChat = Boolean(t.chatKey && t.chatKey !== currentKey);
+    return {
+      isVisibleHere: false,
+      missing: false,
+      dimmed: true,
+      canJump: isOtherChat,
+      prefix: floorHint,
+    };
+  }
+  if (t.chatKey !== currentKey) {
+    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼` : '';
+    return {
+      isVisibleHere: false,
+      missing: false,
+      dimmed: false,
+      canJump: true,
+      prefix: floorHint ? `${floorHint} · ` : '',
+    };
+  }
+  const hit = findTaskPath(currentChat, {
+    taskId: t.id,
+    startedIso: t.startedIso || (t.startedAt ? new Date(t.startedAt).toISOString() : ''),
+    finishedIso: t.finishedIso || '',
+  });
+  if (!hit) {
+    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
+    if (t.status === 'preparing') {
+      return { isVisibleHere: true, missing: false, dimmed: false, canJump: true, prefix: `当前 · ${floorHint}` };
+    }
+    return { isVisibleHere: false, missing: true, dimmed: true, canJump: false, prefix: `已不存在 · ${floorHint}` };
+  }
+  const floorTag = `#${hit.absMesId + 1}楼`;
+  if (!hit.isLive) {
+    return { isVisibleHere: false, missing: false, dimmed: false, canJump: true, prefix: `其他分支 · ${floorTag} · ` };
+  }
+  if (hit.msg?.swipe_id !== hit.swipeIndex) {
+    return { isVisibleHere: false, missing: false, dimmed: false, canJump: true, prefix: `其他Swipe · ${floorTag} · ` };
+  }
+  return { isVisibleHere: true, missing: false, dimmed: false, canJump: true, prefix: `当前 · ${floorTag} · ` };
+}
