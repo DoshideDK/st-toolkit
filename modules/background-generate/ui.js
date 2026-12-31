@@ -52,10 +52,10 @@ function syncCapsuleTimer(hasActive) {
   }
 }
 
-function describeTaskLocation(t, currentKey, currentChat) {
+export function describeTaskLocation(t, currentKey, currentChat) {
   if (t.chatKey !== currentKey) {
     const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼` : '';
-    return { isVisibleHere: false, prefix: floorHint ? `${floorHint} · ` : '' };
+    return { isVisibleHere: false, missing: false, prefix: floorHint ? `${floorHint} · ` : '' };
   }
   const hit = findTaskPath(currentChat, {
     taskId: t.id,
@@ -65,12 +65,17 @@ function describeTaskLocation(t, currentKey, currentChat) {
   if (!hit) {
     const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
     const isPreparingHere = t.status === 'preparing';
-    return { isVisibleHere: isPreparingHere, prefix: `当前 · ${floorHint}` };
+    if (isPreparingHere || t.status === 'error') {
+      return { isVisibleHere: isPreparingHere, missing: false, prefix: `当前 · ${floorHint}` };
+    }
+    return { isVisibleHere: false, missing: true, prefix: `已不存在 · ${floorHint}` };
   }
   const floorTag = `#${hit.absMesId + 1}楼`;
-  if (!hit.isLive) return { isVisibleHere: false, prefix: `其他分支 · ${floorTag} · ` };
-  if (hit.msg?.swipe_id !== hit.swipeIndex) return { isVisibleHere: false, prefix: `其他Swipe · ${floorTag} · ` };
-  return { isVisibleHere: true, prefix: `当前 · ${floorTag} · ` };
+  if (!hit.isLive) return { isVisibleHere: false, missing: false, prefix: `其他分支 · ${floorTag} · ` };
+  if (hit.msg?.swipe_id !== hit.swipeIndex) {
+    return { isVisibleHere: false, missing: false, prefix: `其他Swipe · ${floorTag} · ` };
+  }
+  return { isVisibleHere: true, missing: false, prefix: `当前 · ${floorTag} · ` };
 }
 
 function getQueueSnapshotSafe() {
@@ -161,6 +166,7 @@ function buildPanelViewModel() {
       sub: `${loc.prefix}${tag} · ${t.chars}字 · ${formatElapsed(now - t.finishedAt)}前`,
       status: t.status,
       unread: Boolean(t.unread),
+      missing: Boolean(loc.missing),
     };
   });
 
