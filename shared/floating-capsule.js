@@ -336,10 +336,15 @@ export function createFloatingCapsule({
         maxHeight: `${maxHeight}px`,
       });
     } else {
+      const viewport = getViewportSize();
       const bounds = getDesktopPanelBounds();
       const clamped = preferredSize ? clampAnchoredPanelSize(preferredSize, bounds) : {};
       const width = typeof clamped.width === 'number' ? clamped.width : Math.min(panelWidth, bounds.maxWidth);
       const hasCustomHeight = typeof clamped.height === 'number';
+      const defaultMaxHeight = Math.max(
+        bounds.minHeight,
+        Math.min(520, Math.floor(viewport.height * 0.7), bounds.maxHeight),
+      );
       Object.assign(panelEl.style, {
         left: 'auto',
         top: 'auto',
@@ -347,7 +352,7 @@ export function createFloatingCapsule({
         bottom: `${bounds.bottomPx}px`,
         width: `${width}px`,
         height: hasCustomHeight ? `${clamped.height}px` : '',
-        maxHeight: hasCustomHeight ? `${bounds.maxHeight}px` : `min(70vh, 520px, ${bounds.maxHeight}px)`,
+        maxHeight: `${hasCustomHeight ? bounds.maxHeight : defaultMaxHeight}px`,
       });
     }
   }

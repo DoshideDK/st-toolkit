@@ -129,7 +129,10 @@ function handleClearRecent() {
       </div>
     </div>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
+    <div
+      class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain"
+      style="background: var(--stk-cap-bg, transparent); contain: layout style paint;"
+    >
       <div v-if="isAllEmpty" class="px-1 py-2 text-[11px] leading-[1.45] text-fg-muted">
         当前无后台任务。单角色卡正常发送或末尾新建 Swipe 将自动在后台运行，可随时切分支或切卡。
       </div>

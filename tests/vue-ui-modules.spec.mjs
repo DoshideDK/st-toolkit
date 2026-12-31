@@ -1139,9 +1139,16 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
       'utf8',
     );
     const panelRule = capsuleCss.match(/\.stk-cap-panel\s*\{[^}]*\}/)?.[0] || '';
+    expect(panelRule).toContain('overflow: hidden');
     expect(panelRule).toContain('isolation: isolate');
+    expect(panelRule).toContain('contain: layout style paint');
     expect(panelRule).toContain('transform: translateZ(0)');
     expect(panelRule).toContain('backface-visibility: hidden');
+    expect(panelRule).toContain('--stk-cap-bg');
+    const resizeAfterRule = capsuleCss.match(/\.stk-cap-resize-nw::after\s*\{[^}]*\}/)?.[0] || '';
+    expect(resizeAfterRule).not.toMatch(/\bopacity\s*:/);
+    const desktopPillRule = capsuleCss.match(/#stk_capsule_dock_desktop\s+\.stk-cap-pill\s*\{[^}]*\}/)?.[0] || '';
+    expect(desktopPillRule).not.toMatch(/backdrop-filter/);
 
     handle.unmount();
   });
