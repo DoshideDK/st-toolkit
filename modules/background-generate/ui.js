@@ -53,6 +53,10 @@ function syncCapsuleTimer(hasActive) {
 }
 
 export function describeTaskLocation(t, currentKey, currentChat) {
+  if (t.status === 'error') {
+    const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
+    return { isVisibleHere: false, missing: true, prefix: floorHint };
+  }
   if (t.chatKey !== currentKey) {
     const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼` : '';
     return { isVisibleHere: false, missing: false, prefix: floorHint ? `${floorHint} · ` : '' };
@@ -64,9 +68,8 @@ export function describeTaskLocation(t, currentKey, currentChat) {
   });
   if (!hit) {
     const floorHint = Number.isInteger(t.targetMesId) && t.targetMesId >= 0 ? `#${t.targetMesId + 1}楼 · ` : '';
-    const isPreparingHere = t.status === 'preparing';
-    if (isPreparingHere || t.status === 'error') {
-      return { isVisibleHere: isPreparingHere, missing: false, prefix: `当前 · ${floorHint}` };
+    if (t.status === 'preparing') {
+      return { isVisibleHere: true, missing: false, prefix: `当前 · ${floorHint}` };
     }
     return { isVisibleHere: false, missing: true, prefix: `已不存在 · ${floorHint}` };
   }
@@ -322,14 +325,15 @@ export function mountUI() {
             },
             onJumpRecent: id => {
               const item = recentTasks.find(x => x.id === id);
-              if (item) {
-                closeIfCollapseOnBlur();
-                if (item.unread) {
-                  item.unread = false;
-                  persistRecentTasks();
-                }
-                jumpToTask(item);
+              if (!item) return;
+              const loc = describeTaskLocation(item, st.computeCurrentChatKey(), st.getContext()?.chat);
+              if (loc.missing) return;
+              closeIfCollapseOnBlur();
+              if (item.unread) {
+                item.unread = false;
+                persistRecentTasks();
               }
+              jumpToTask(item);
             },
             onTogglePauseQueue: slotKey => {
               runtime.getService?.('message-queue')?.togglePauseSlot?.(slotKey);

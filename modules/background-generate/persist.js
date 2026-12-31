@@ -97,9 +97,7 @@ export async function jumpToTask(task) {
     if (activeTask && activeTask.status === 'streaming') {
       applyTaskProgressToLiveChat(activeTask, { isFinal: false });
     }
-  } else if (task.id || task.startedIso) {
-    toastr.info('该消息已被重生成覆盖或删除', '后台生成');
-  } else if (Number.isInteger(task.targetMesId) && task.targetMesId >= 0 && task.targetMesId < (finalCtx.chat?.length || 0)) {
+  } else if (!task.id && !task.startedIso && Number.isInteger(task.targetMesId) && task.targetMesId >= 0 && task.targetMesId < (finalCtx.chat?.length || 0)) {
     const fallbackSteps = [{ mesId: task.targetMesId, swipeIndex: Number(task.swipeIndex || 0) }];
     if (gs && typeof gs.revealBranchPath === 'function') {
       await gs.revealBranchPath(fallbackSteps, { scroll: true, flash: false });

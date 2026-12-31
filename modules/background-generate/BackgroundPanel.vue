@@ -211,10 +211,13 @@ function handleClearRecent() {
                   <div
                     v-for="r in sec.items"
                     :key="r.id"
-                    class="flex items-center gap-1.5 rounded-[6px] bg-white/[0.06] px-[7px] py-[5px] transition-colors cursor-pointer hover:bg-white/[0.11]"
-                    :class="[r.unread ? 'border-l-2 border-l-[#4a90e2]' : '', r.missing ? 'opacity-50' : '']"
+                    class="flex items-center gap-1.5 rounded-[6px] bg-white/[0.06] px-[7px] py-[5px] transition-colors"
+                    :class="[
+                      r.unread ? 'border-l-2 border-l-[#4a90e2]' : '',
+                      r.missing ? 'opacity-50 cursor-default' : 'cursor-pointer hover:bg-white/[0.11]',
+                    ]"
                     :title="r.fileName"
-                    @click="onJumpRecent?.(r.id)"
+                    @click="!r.missing && onJumpRecent?.(r.id)"
                   >
                     <div class="flex min-w-0 flex-1 flex-col gap-0.5">
                       <div class="truncate font-semibold">{{ r.chName }}</div>
