@@ -99,6 +99,104 @@ async function createBackgroundAiSwipe(modCtx, mesId, { onAfterSwitch, onAfterBr
   return false;
 }
 
+let pendingSwipeStep = null;
+let isDrainingSwipeSteps = false;
+
+export function resetPendingSwipeSteps() {
+  pendingSwipeStep = null;
+}
+
+/**
+ * 纯函数：根据当前位置、总数、累积偏移量与边界策略计算合并后的目标 Swipe 索引。
+ * 向右始终钳制在 total - 1，避免快速连按或长按右键越界误触发新建 Swipe 或打开编辑框。
+ */
+export function resolveCoalescedSwipeTarget({ cur, total, delta, wrapLeft = false }) {
+  if (!Number.isInteger(total) || total <= 1) return cur;
+  const safeCur = Number.isInteger(cur) && cur >= 0 && cur < total ? cur : 0;
+  if (!Number.isInteger(delta) || delta === 0) return safeCur;
+  if (delta < 0) {
+    return wrapLeft ? (((safeCur + delta) % total) + total) % total : Math.max(0, safeCur + delta);
+  }
+  return Math.min(total - 1, safeCur + delta);
+}
+
+/**
+ * 带步数累加合并的 Swipe 切换调度器：
+ * 当前切换锁被占用时，同一楼层的连按/长按会累加 delta，待当前切换结束后立刻合并跳到最终目标，绝不吞键。
+ */
+export async function stepSwipe(
+  modCtx,
+  mesId,
+  direction,
+  { allowLast = false, wrapLeft = !allowLast, onAfterSwitch, onAfterBranchChange } = {},
+) {
+  if (!modCtx) return false;
+  const delta = direction === 'right' ? 1 : -1;
+
+  if (isDrainingSwipeSteps || isBranchSwitching()) {
+    if (pendingSwipeStep && pendingSwipeStep.mesId === mesId) {
+      pendingSwipeStep.delta += delta;
+      pendingSwipeStep.allowLast = allowLast;
+      pendingSwipeStep.wrapLeft = wrapLeft;
+      pendingSwipeStep.opts = { onAfterSwitch, onAfterBranchChange };
+    } else {
+      pendingSwipeStep = {
+        modCtx,
+        mesId,
+        delta,
+        allowLast,
+        wrapLeft,
+        opts: { onAfterSwitch, onAfterBranchChange },
+      };
+    }
+    return true;
+  }
+
+  isDrainingSwipeSteps = true;
+  let switchedAny = false;
+  let current = {
+    modCtx,
+    mesId,
+    delta,
+    allowLast,
+    wrapLeft,
+    opts: { onAfterSwitch, onAfterBranchChange },
+  };
+
+  try {
+    while (current) {
+      const ctx = current.modCtx;
+      const stCtx = ctx?.st?.getContext?.();
+      const msg = stCtx?.chat?.[current.mesId];
+      if (msg) {
+        const total = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
+        const cur = typeof msg.swipe_id === 'number' && msg.swipe_id >= 0 && msg.swipe_id < total ? msg.swipe_id : 0;
+        const targetId = resolveCoalescedSwipeTarget({
+          cur,
+          total,
+          delta: current.delta,
+          wrapLeft: current.wrapLeft,
+        });
+        if (targetId !== cur) {
+          const ok = await switchHistoricalSwipe(ctx, current.mesId, targetId, {
+            allowLast: current.allowLast,
+            deferSave: true,
+            ...current.opts,
+          });
+          if (ok) switchedAny = true;
+        }
+      }
+
+      current = pendingSwipeStep;
+      pendingSwipeStep = null;
+    }
+  } finally {
+    isDrainingSwipeSteps = false;
+  }
+
+  return switchedAny;
+}
+
 export async function handleHistoricalSwipeClick(
   modCtx,
   mesId,
@@ -147,13 +245,12 @@ export async function handleHistoricalSwipeClick(
 
   if (direction === 'left') {
     if (latestTotal <= 1) return;
-    const prevId = latestCur > 0 ? latestCur - 1 : latestTotal - 1;
-    await switchHistoricalSwipe(modCtx, mesId, prevId, { onAfterSwitch, onAfterBranchChange });
+    await stepSwipe(modCtx, mesId, 'left', { allowLast: false, wrapLeft: true, onAfterSwitch, onAfterBranchChange });
     return;
   }
 
   if (latestCur < latestTotal - 1) {
-    await switchHistoricalSwipe(modCtx, mesId, latestCur + 1, { onAfterSwitch, onAfterBranchChange });
+    await stepSwipe(modCtx, mesId, 'right', { allowLast: false, wrapLeft: true, onAfterSwitch, onAfterBranchChange });
     return;
   }
 

@@ -5,7 +5,12 @@ import {
   BRANCH_TAIL_KEY,
   PREFIX_GHOSTS_KEY,
   PREFIX_HIDDEN_KEY,
+  cancelDebouncedChatSave,
+  getLastMessageExistingTargetSwipeId,
   handleNativeSwipeRestore,
+  resetPendingSwipeSteps,
+  resolveCoalescedSwipeTarget,
+  stepSwipe,
   switchHistoricalSwipe,
 } from '../modules/global-swipe/actions.js';
 
@@ -260,6 +265,122 @@ test('handleNativeSwipeRestore：末层原生 Swipe 切回有后续分支的槽�
     assert.equal(saveCalls, 1);
     assert.equal(busEvents.some(e => e.type === 'gs:branch:changed'), true);
   } finally {
+    restoreDom();
+  }
+});
+
+test('resolveCoalescedSwipeTarget：正确合并连按步数并钳制右边界防误触发新建', () => {
+  // 末层不循环：向左连按 2 次精确左移 2 格，越界停在 0
+  assert.equal(resolveCoalescedSwipeTarget({ cur: 3, total: 5, delta: -2, wrapLeft: false }), 1);
+  assert.equal(resolveCoalescedSwipeTarget({ cur: 1, total: 5, delta: -4, wrapLeft: false }), 0);
+
+  // 历史楼层允许向左循环
+  assert.equal(resolveCoalescedSwipeTarget({ cur: 0, total: 5, delta: -1, wrapLeft: true }), 4);
+  assert.equal(resolveCoalescedSwipeTarget({ cur: 1, total: 5, delta: -3, wrapLeft: true }), 3);
+
+  // 向右始终钳制在 total - 1，绝不越界
+  assert.equal(resolveCoalescedSwipeTarget({ cur: 1, total: 5, delta: 2, wrapLeft: false }), 3);
+  assert.equal(resolveCoalescedSwipeTarget({ cur: 2, total: 5, delta: 9, wrapLeft: true }), 4);
+});
+
+test('getLastMessageExistingTargetSwipeId：仅在末层 AI 已有 Swipe 范围内接管，边界与忙碌态放行原生', () => {
+  const stCtx = {
+    chat: [
+      { name: 'User', is_user: true, is_system: false, mes: 'U0', extra: {} },
+      {
+        name: 'Alice',
+        is_user: false,
+        is_system: false,
+        mes: 'A1',
+        swipe_id: 1,
+        swipes: ['A0', 'A1', 'A2'],
+        swipe_info: [{ extra: {} }, { extra: {} }, { extra: {} }],
+        extra: {},
+      },
+    ],
+  };
+  let busy = false;
+  const modCtx = {
+    st: {
+      getContext: () => stCtx,
+      isNativeBusy: () => busy,
+    },
+  };
+
+  assert.equal(getLastMessageExistingTargetSwipeId(modCtx, 1, 'left'), 0);
+  assert.equal(getLastMessageExistingTargetSwipeId(modCtx, 1, 'right'), 2);
+
+  stCtx.chat[1].swipe_id = 0;
+  assert.equal(getLastMessageExistingTargetSwipeId(modCtx, 1, 'left'), -1);
+
+  stCtx.chat[1].swipe_id = 2;
+  assert.equal(getLastMessageExistingTargetSwipeId(modCtx, 1, 'right'), -1);
+
+  stCtx.chat[1].swipe_id = 1;
+  busy = true;
+  assert.equal(getLastMessageExistingTargetSwipeId(modCtx, 1, 'left'), -1);
+});
+
+test('stepSwipe：切换锁占用期间快速双击与连按左键累加合并，不吞键且防抖落盘', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    let saveCalls = 0;
+    let releaseFirstEmit = null;
+    let emitCount = 0;
+    const stCtx = {
+      chat: [
+        { name: 'User', is_user: true, is_system: false, mes: 'U0', extra: {} },
+        {
+          name: 'Alice',
+          is_user: false,
+          is_system: false,
+          mes: 'A4',
+          swipe_id: 4,
+          swipes: ['A0', 'A1', 'A2', 'A3', 'A4'],
+          swipe_info: [{ extra: {} }, { extra: {} }, { extra: {} }, { extra: {} }, { extra: {} }],
+          extra: {},
+        },
+      ],
+      chatMetadata: {},
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: {
+        emit: async () => {
+          emitCount++;
+          if (emitCount === 1) {
+            await new Promise(resolve => {
+              releaseFirstEmit = resolve;
+            });
+          }
+        },
+      },
+      updateMessageBlock: () => {},
+      saveChat: async () => {
+        saveCalls++;
+      },
+    };
+
+    const { modCtx } = createModCtx(stCtx, { branchMode: 'inplace' });
+
+    // 模拟在第一次切换尚未完成时快速再连按 2 次左键（共 3 次左键：4 -> 3 -> 1）
+    const firstProm = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
+    await Promise.resolve();
+    const secondProm = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
+    const thirdProm = stepSwipe(modCtx, 1, 'left', { allowLast: true, wrapLeft: false });
+
+    assert.equal(await secondProm, true);
+    assert.equal(await thirdProm, true);
+    assert.equal(typeof releaseFirstEmit, 'function');
+
+    releaseFirstEmit();
+    assert.equal(await firstProm, true);
+
+    assert.equal(stCtx.chat[1].swipe_id, 1);
+    assert.equal(stCtx.chat[1].mes, 'A1');
+    // 切换本身走防抖落盘，不阻塞锁
+    assert.equal(saveCalls, 0);
+  } finally {
+    resetPendingSwipeSteps();
+    cancelDebouncedChatSave();
     restoreDom();
   }
 });

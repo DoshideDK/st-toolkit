@@ -12,17 +12,23 @@ import { shouldBlockHostInteraction } from '../../shared/overlay-guard.js';
 import { savePrefixGhostsSnapshot, savePrefixHiddenSnapshot } from '../../shared/swipe-branch.js';
 import { isInputElementFocused, promoteJQueryEventHandlers } from '../../shared/utils.js';
 import {
+  cancelDebouncedChatSave,
   deleteChatMessage,
   duplicateMessageAsNewSwipe,
   getLastMessageBranchTargetSwipeId,
+  getLastMessageExistingTargetSwipeId,
   handleHistoricalSwipeClick,
   handleNativeSwipeRestore,
+  isBranchSwitching,
   isManagedSwipeMessage,
+  isSwipeableAiMessage,
   isSwipeableMessage,
+  resetPendingSwipeSteps,
   retryMessageAsNewSwipe,
   revealBranchPath,
   saveEditedMessageAsNewSwipe,
   scrollToMessage,
+  stepSwipe,
   switchHistoricalSwipe,
 } from './actions.js';
 import { enhanceHideUnhideSlashCommands } from './visibility-cmd.js';
@@ -117,33 +123,32 @@ function bindHistoricalSwipeClicks(modCtx) {
 
       const stCtx = modCtx.st.getContext();
 
-      // 未被全局 Swipe 接管的末层 AI 仅在切往带有后续分支/隐藏状态的 Swipe 时接管，其余放行给 ST 原生；
-      // 其余受管楼层（历史 AI、被隐藏末层 AI、任意用户消息）始终由本模块接管
+      // 末层 AI 已有 Swipe 间切页统一走无动画直切与步数合并；仅最左越界或最右新建 Swipe 时放行 ST 原生
       if (mesEl.classList.contains('last_mes') && !isManagedSwipeMessage(stCtx, mesId)) {
-        const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, mesId, direction);
-        if (branchTargetId === -1) {
-          // 放行原生末层新建 Swipe 前，先为原槽位快照当前前缀隐藏状态
-          if (direction === 'right') {
-            const curMsg = stCtx.chat?.[mesId];
-            if (curMsg) {
-              modCtx.st.ensureMessageSwipesInitialized(curMsg);
-              const curId = typeof curMsg.swipe_id === 'number' ? curMsg.swipe_id : 0;
-              const curInfo = curMsg.swipe_info?.[curId] || (curMsg.swipe_info[curId] = { extra: {} });
-              savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
-              savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
-            }
-          }
+        const existingTargetId = getLastMessageExistingTargetSwipeId(modCtx, mesId, direction);
+        if (existingTargetId !== -1 || isBranchSwitching()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          stepSwipe(modCtx, mesId, direction, {
+            allowLast: true,
+            wrapLeft: false,
+            onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+            onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+          });
           return;
         }
 
-        e.preventDefault();
-        e.stopImmediatePropagation();
-
-        switchHistoricalSwipe(modCtx, mesId, branchTargetId, {
-          allowLast: true,
-          onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
-          onAfterBranchChange: () => scheduleRefreshAll(modCtx),
-        });
+        // 放行原生末层新建 Swipe 前，先为原槽位快照当前前缀隐藏状态
+        if (direction === 'right') {
+          const curMsg = stCtx.chat?.[mesId];
+          if (curMsg) {
+            modCtx.st.ensureMessageSwipesInitialized(curMsg);
+            const curId = typeof curMsg.swipe_id === 'number' ? curMsg.swipe_id : 0;
+            const curInfo = curMsg.swipe_info?.[curId] || (curMsg.swipe_info[curId] = { extra: {} });
+            savePrefixHiddenSnapshot(stCtx.chat, mesId, curInfo);
+            savePrefixGhostsSnapshot(stCtx.chat, mesId, curInfo);
+          }
+        }
         return;
       }
 
@@ -305,29 +310,67 @@ function bindHoverKeyboardSwipe(modCtx) {
     const lastMesId = stCtx.chat.length - 1;
     const hoveredMesId = resolveHoveredSwipeTargetMesId(stCtx, lastPointerX, lastPointerY);
 
-    // 1. 鼠标悬浮在受管楼层（历史 AI 楼层 + 任意用户楼层，含末层用户消息）上 -> 接管切换该楼层
-    if (hoveredMesId >= 0 && isManagedSwipeMessage(stCtx, hoveredMesId)) {
+    const dispatchManagedKeyboardSwipe = targetMesId => {
       e.preventDefault();
       e.stopImmediatePropagation();
-      handleHistoricalSwipeClick(modCtx, hoveredMesId, direction, {
+      const targetMsg = stCtx.chat?.[targetMesId];
+      const total = Array.isArray(targetMsg?.swipes) && targetMsg.swipes.length > 0 ? targetMsg.swipes.length : 1;
+      const cur =
+        typeof targetMsg?.swipe_id === 'number' && targetMsg.swipe_id >= 0 && targetMsg.swipe_id < total
+          ? targetMsg.swipe_id
+          : 0;
+      const isRightAtEnd = direction === 'right' && cur >= total - 1;
+      // 长按右键滑到最右端时停住，避免重复事件误触发新建 Swipe 或打开编辑框
+      if (isRightAtEnd && e.repeat) return;
+      if (isRightAtEnd && !isBranchSwitching()) {
+        handleHistoricalSwipeClick(modCtx, targetMesId, direction, {
+          onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+          onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+        });
+        return;
+      }
+      stepSwipe(modCtx, targetMesId, direction, {
+        allowLast: false,
+        wrapLeft: true,
         onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
         onAfterBranchChange: () => scheduleRefreshAll(modCtx),
       });
+    };
+
+    // 1. 鼠标悬浮在受管楼层（历史 AI 楼层 + 任意用户楼层，含末层用户消息）上 -> 接管切换该楼层
+    if (hoveredMesId >= 0 && isManagedSwipeMessage(stCtx, hoveredMesId)) {
+      dispatchManagedKeyboardSwipe(hoveredMesId);
       return;
     }
 
     // 2. 鼠标不在消息内且末层为受管楼层（用户消息或被隐藏的末层 AI）-> 接管末层
     if (hoveredMesId === -1 && isManagedSwipeMessage(stCtx, lastMesId)) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      handleHistoricalSwipeClick(modCtx, lastMesId, direction, {
-        onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
-        onAfterBranchChange: () => scheduleRefreshAll(modCtx),
-      });
+      dispatchManagedKeyboardSwipe(lastMesId);
       return;
     }
 
-    // 3. 鼠标在末层 AI 或不在消息内 -> 若目标为末层 AI 且将切往含后续分支的 Swipe，无动画接管；否则放行原生/后台生成
+    // 3. 鼠标在末层 AI 或不在消息内 -> 已有 Swipe 间切页统一走无动画直切与步数合并；仅最右新建 Swipe 或边界时放行原生
+    if (isSwipeableAiMessage(stCtx, lastMesId) && !modCtx.st.isNativeBusy?.()) {
+      const existingTargetId = getLastMessageExistingTargetSwipeId(modCtx, lastMesId, direction);
+      if (existingTargetId !== -1 || isBranchSwitching()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        stepSwipe(modCtx, lastMesId, direction, {
+          allowLast: true,
+          wrapLeft: false,
+          onAfterSwitch: id => refreshMessageSwipeUI(modCtx, id),
+          onAfterBranchChange: () => scheduleRefreshAll(modCtx),
+        });
+        return;
+      }
+      // 长按右键到达末尾时停住，避免 repeat 事件误触发原生新建 Swipe
+      if (direction === 'right' && e.repeat) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+    }
+
     const branchTargetId = getLastMessageBranchTargetSwipeId(modCtx, lastMesId, direction);
     if (branchTargetId !== -1) {
       e.preventDefault();
@@ -576,6 +619,8 @@ export default {
     }
 
     ctx.onCleanup(() => {
+      resetPendingSwipeSteps();
+      cancelDebouncedChatSave();
       cleanupAllUI();
       activeCtx = null;
     });
@@ -583,11 +628,18 @@ export default {
     const stCtx = ctx.st.getContext();
     const ev = stCtx.eventTypes || {};
 
+    ctx.onCleanup(
+      ctx.st.on('CHAT_CHANGED', () => {
+        resetPendingSwipeSteps();
+        cancelDebouncedChatSave();
+        scheduleRefreshAll(ctx);
+      }),
+    );
+
     // 监听 ST 聊天与消息生命周期事件，自动同步楼层 Swipe 状态
     ctx.onCleanup(
       ctx.st.onMany(
         [
-          'CHAT_CHANGED',
           'MORE_MESSAGES_LOADED',
           'MESSAGE_EDITED',
           'MESSAGE_UPDATED',

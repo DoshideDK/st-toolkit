@@ -28,6 +28,32 @@ export { BRANCH_TAIL_KEY, PREFIX_GHOSTS_KEY, PREFIX_HIDDEN_KEY };
 
 let isSwitching = false;
 let internalSwipeEmitDepth = 0;
+let debouncedSaveTimer = null;
+const DEBOUNCED_SWIPE_SAVE_MS = 350;
+
+export function cancelDebouncedChatSave() {
+  if (debouncedSaveTimer !== null) {
+    clearTimeout(debouncedSaveTimer);
+    debouncedSaveTimer = null;
+  }
+}
+
+export function scheduleDebouncedChatSave(modCtx, saveErrorLabel = '保存聊天失败:') {
+  cancelDebouncedChatSave();
+  const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
+  debouncedSaveTimer = setTimeout(async () => {
+    debouncedSaveTimer = null;
+    if (!modCtx?.st) return;
+    if (originChatKey && modCtx.st.computeCurrentChatKey?.() !== originChatKey) return;
+    const latestCtx = modCtx.st.getContext?.();
+    if (typeof latestCtx?.saveChat !== 'function') return;
+    try {
+      await latestCtx.saveChat();
+    } catch (err) {
+      console.warn(LOG, saveErrorLabel, err);
+    }
+  }, DEBOUNCED_SWIPE_SAVE_MS);
+}
 
 export function isBranchSwitching() {
   return isSwitching;
@@ -157,6 +183,28 @@ export function openMessageEditor(mesId) {
   $editBtn.trigger('click');
   focusMessageEditorTextarea($mes);
   return true;
+}
+
+export function getLastMessageExistingTargetSwipeId(modCtx, mesId, direction) {
+  if (!modCtx) return -1;
+  const stCtx = modCtx.st.getContext();
+  if (!Array.isArray(stCtx?.chat) || mesId !== stCtx.chat.length - 1) return -1;
+  if (!isSwipeableAiMessage(stCtx, mesId)) return -1;
+  if (modCtx.st.isNativeBusy?.()) return -1;
+
+  const msg = stCtx.chat[mesId];
+  if (!Array.isArray(msg.swipes) || msg.swipes.length <= 1) return -1;
+
+  const total = msg.swipes.length;
+  const cur = typeof msg.swipe_id === 'number' && msg.swipe_id >= 0 && msg.swipe_id < total ? msg.swipe_id : 0;
+
+  if (direction === 'left') {
+    return cur > 0 ? cur - 1 : -1;
+  }
+  if (direction === 'right') {
+    return cur < total - 1 ? cur + 1 : -1;
+  }
+  return -1;
 }
 
 export function getLastMessageBranchTargetSwipeId(modCtx, mesId, direction) {
@@ -361,6 +409,7 @@ export async function commitSwipeMutation(
     branchChanged = false,
     refreshLastIfNoBranch = false,
     alwaysRefreshSwipeUI = false,
+    deferSave = false,
     onAfterSwitch,
     onAfterBranchChange,
     tailErrorLabel = `重渲染楼层 #${redrawTailFromMesId} 后续分支失败:`,
@@ -397,6 +446,12 @@ export async function commitSwipeMutation(
 
   await emitInternalMessageSwiped(stCtx, mesId);
 
+  if (deferSave && !branchChanged) {
+    scheduleDebouncedChatSave(modCtx, saveErrorLabel);
+    return;
+  }
+
+  cancelDebouncedChatSave();
   try {
     await stCtx.saveChat();
   } catch (err) {
@@ -408,7 +463,7 @@ export async function switchHistoricalSwipe(
   modCtx,
   mesId,
   targetSwipeId,
-  { onAfterSwitch, onAfterBranchChange, allowLast = false } = {},
+  { onAfterSwitch, onAfterBranchChange, allowLast = false, deferSave = false } = {},
 ) {
   if (!modCtx || isSwitching) return false;
   if (!(await waitIfBgPrepping(modCtx))) return false;
@@ -478,6 +533,7 @@ export async function switchHistoricalSwipe(
       restoreAnchor: true,
       branchChanged,
       refreshLastIfNoBranch: mesId === stCtx.chat.length - 1 && !msg.is_user && !msg.is_system,
+      deferSave,
       onAfterSwitch,
       onAfterBranchChange,
       tailErrorLabel: `重渲染楼层 #${mesId} 后续分支失败:`,
