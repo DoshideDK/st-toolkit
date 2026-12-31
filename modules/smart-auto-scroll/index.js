@@ -12,12 +12,13 @@
  * 避免污染 settings.json 持久化配置，禁用模块时可完全无痕还原。
  */
 
-import { computeFocusScrollTop } from '../../shared/utils.js';
+import { computeFocusScrollTop, isEditableElement } from '../../shared/utils.js';
 
 export { computeFocusScrollTop };
 
-const CHAT_ALIGN_WINDOW_MS = 900;
-const CHAT_ALIGN_CHECKPOINTS_MS = [80, 180, 380, 650];
+// 覆盖 ST 原生 printMessages -> delay(200) -> scrollOnMediaLoad(1000ms) 的完整异步滚底周期
+const CHAT_ALIGN_WINDOW_MS = 1400;
+const SCROLL_NAV_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' ']);
 
 function computeThresholds(chatEl) {
   const vh = chatEl?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0) || 700;
@@ -116,7 +117,7 @@ export default {
     let chatAlignActive = false;
     let chatAlignUntil = 0;
     let awaitingChatRender = !(Array.isArray(st.getContext?.()?.chat) && st.getContext().chat.length > 0 && hasRenderedMessages());
-    let alignTimers = [];
+    let alignExpiryTimer = null;
     let alignRafIds = [];
     let alignResizeObserver = null;
 
@@ -134,8 +135,10 @@ export default {
       chatAlignUntil = 0;
       awaitingChatRender = false;
       disconnectAlignResizeObserver();
-      for (const id of alignTimers) clearTimeout(id);
-      alignTimers = [];
+      if (alignExpiryTimer !== null) {
+        clearTimeout(alignExpiryTimer);
+        alignExpiryTimer = null;
+      }
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         for (const id of alignRafIds) window.cancelAnimationFrame(id);
       }
@@ -201,10 +204,13 @@ export default {
         });
         alignRafIds.push(id1);
       }
-      for (const delay of CHAT_ALIGN_CHECKPOINTS_MS) {
-        alignTimers.push(setTimeout(runIfActive, delay));
+      alignExpiryTimer = setTimeout(cancelChatAlign, CHAT_ALIGN_WINDOW_MS);
+    };
+
+    const onMediaLoad = () => {
+      if (isAligningChat()) {
+        alignToLastAi();
       }
-      alignTimers.push(setTimeout(cancelChatAlign, CHAT_ALIGN_WINDOW_MS));
     };
 
     const markUserInteracting = (ms = 600) => {
@@ -248,6 +254,13 @@ export default {
     const onPointerDown = () => {
       // 兼容 PC 拖动滚动条
       markUserInteracting(1000);
+    };
+
+    const onKeyDown = e => {
+      if (!e || e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!SCROLL_NAV_KEYS.has(e.key)) return;
+      if (isEditableElement(e.target)) return;
+      markUserInteracting(700);
     };
 
     const onScroll = () => {
@@ -323,6 +336,12 @@ export default {
     chatEl.addEventListener('touchend', onTouchEnd, { passive: true });
     chatEl.addEventListener('pointerdown', onPointerDown, { passive: true });
     chatEl.addEventListener('scroll', onScroll, { passive: true });
+    // 捕获阶段监听 #chat 内任意子孙媒体节点解码完成，零轮询修正上方历史楼层图片撑高造成的偏移
+    chatEl.addEventListener('load', onMediaLoad, true);
+    chatEl.addEventListener('loadedmetadata', onMediaLoad, true);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', onKeyDown, { passive: true });
+    }
 
     const stCtx = st.getContext();
     const ev = stCtx.eventTypes || {};
@@ -349,25 +368,29 @@ export default {
         chatChildObserver = new MutationObserver(mutations => {
           let sawRemovedMes = false;
           let sawAddedMes = false;
+          let sawOtherChildMutation = false;
           for (const m of mutations) {
             for (const node of m.removedNodes) {
               if (node?.classList?.contains?.('mes')) {
                 sawRemovedMes = true;
-                break;
+              } else {
+                sawOtherChildMutation = true;
               }
             }
             for (const node of m.addedNodes) {
               if (node?.classList?.contains?.('mes')) {
                 sawAddedMes = true;
-                break;
+              } else {
+                sawOtherChildMutation = true;
               }
             }
           }
           if (sawRemovedMes && !hasRenderedMessages()) {
             awaitingChatRender = true;
-          }
-          if (sawAddedMes && awaitingChatRender) {
+          } else if (sawAddedMes && awaitingChatRender) {
             scheduleChatAlign();
+          } else if (sawOtherChildMutation && isAligningChat()) {
+            alignToLastAi();
           }
         });
         chatChildObserver.observe(chatEl, { childList: true });
@@ -395,6 +418,11 @@ export default {
       chatEl.removeEventListener('touchend', onTouchEnd);
       chatEl.removeEventListener('pointerdown', onPointerDown);
       chatEl.removeEventListener('scroll', onScroll);
+      chatEl.removeEventListener('load', onMediaLoad, true);
+      chatEl.removeEventListener('loadedmetadata', onMediaLoad, true);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('keydown', onKeyDown);
+      }
       if (ownDesc) {
         Object.defineProperty(chatEl, 'scrollTop', ownDesc);
       } else {

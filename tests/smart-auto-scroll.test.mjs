@@ -159,14 +159,25 @@ test('刷新重进与切换角色卡：自动对齐最后一条 AI 回复，拦�
   globalThis.document = {
     getElementById: id => (id === 'chat' ? env.chatEl : null),
   };
-  globalThis.window = {
-    innerHeight: 800,
-    requestAnimationFrame(fn) {
-      rafQueue.push(fn);
-      return rafQueue.length;
-    },
-    cancelAnimationFrame() {},
-  };
+    const winListeners = new Map();
+    globalThis.window = {
+      innerHeight: 800,
+      requestAnimationFrame(fn) {
+        rafQueue.push(fn);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame() {},
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatch(type, evt = {}) {
+        for (const fn of winListeners.get(type) || []) fn(evt);
+      },
+    };
 
   const cleanups = [];
   try {
@@ -203,12 +214,22 @@ test('刷新重进与切换角色卡：自动对齐最后一条 AI 回复，拦�
     env.chatEl.scrollTop = 10;
     assert.equal(env.chatEl.scrollTop, 10);
 
-    // 5. 再次切卡后，一旦用户主动滚轮介入，立即放手不抢滚轮
+    // 5. 再次切卡后：上方历史楼层图片异步解码触发捕获阶段 load 事件时，无需轮询立即重算对齐；
+    //    随后一旦用户主动滚轮或按翻页键介入，立即交还控制权不再强拉回底部
     for (const fn of chatChangedHandlers) fn();
     assert.equal(env.chatEl.scrollTop, 1080 - 16);
-    env.chatEl.dispatch('wheel', { deltaY: -120 });
-    env.chatEl.scrollTop = 300;
     while (rafQueue.length > 0) rafQueue.shift()();
+
+    // 历史楼层 #0 的图片加载完成撑高 200px（#2 起始变为 1280）
+    env.setHeights([940, 340, 1540]);
+    env.chatEl.dispatch('load', {});
+    assert.equal(env.chatEl.scrollTop, 1280 - 16);
+
+    // 用户按 PageUp 向上翻页 -> 立即取消初始对齐锁，后续 ST 延迟 scrollOnMediaLoad 拉底被拦截
+    globalThis.window.dispatch('keydown', { key: 'PageUp', target: { tagName: 'BODY' } });
+    env.chatEl.scrollTop = 300;
+    env.chatEl.dispatch('scroll', {});
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
     assert.equal(env.chatEl.scrollTop, 300);
   } finally {
     for (const fn of cleanups) fn();
