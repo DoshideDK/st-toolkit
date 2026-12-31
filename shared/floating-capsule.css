@@ -88,14 +88,12 @@
   50% { opacity: 0.4; transform: scale(0.8); }
 }
 
-/* 独立顶层浮层面板（直接挂在 document.body，移动端由 JS 计算显式 left/top/width） */
+/* 独立顶层浮层面板（直接挂在 document.body，支持时进入 Top Layer 彻底脱离宿主 html 3D 透视与 #chat 模糊滚动树） */
 .stk-cap-panel {
-  --stk-cap-bg: linear-gradient(
-      var(--SmartThemeBlurTintColor, #1a1a22),
-      var(--SmartThemeBlurTintColor, #1a1a22)
-    ),
-    #14161c;
+  --stk-cap-bg: #1a1a22;
   position: fixed;
+  inset: auto;
+  margin: 0;
   z-index: 2147482000;
   display: none;
   flex-direction: column;
@@ -103,7 +101,11 @@
   padding: 10px;
   border-radius: 10px;
   border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
-  background: var(--stk-cap-bg);
+  background-color: var(--stk-cap-bg);
+  background-image: linear-gradient(
+    var(--SmartThemeBlurTintColor, #1a1a22),
+    var(--SmartThemeBlurTintColor, #1a1a22)
+  );
   color: var(--SmartThemeBodyColor, #eee);
   font-family: inherit;
   font-size: 12px;
@@ -116,7 +118,21 @@
   backface-visibility: hidden;
 }
 
-.stk-cap-panel.is-open {
+@supports (color: rgb(from red calc(r * alpha + 20 * (1 - alpha)) g b / 1)) {
+  .stk-cap-panel {
+    --stk-cap-bg: rgb(
+      from var(--SmartThemeBlurTintColor, #1a1a22)
+      calc(r * alpha + 20 * (1 - alpha))
+      calc(g * alpha + 22 * (1 - alpha))
+      calc(b * alpha + 28 * (1 - alpha))
+      / 1
+    );
+    background-image: none;
+  }
+}
+
+.stk-cap-panel.is-open,
+.stk-cap-panel.is-open:popover-open {
   display: flex;
 }
 

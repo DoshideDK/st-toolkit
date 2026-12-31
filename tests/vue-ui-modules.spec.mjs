@@ -1144,11 +1144,58 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     expect(panelRule).toContain('contain: layout style paint');
     expect(panelRule).toContain('transform: translateZ(0)');
     expect(panelRule).toContain('backface-visibility: hidden');
-    expect(panelRule).toContain('--stk-cap-bg');
+    expect(panelRule).toContain('background-color: var(--stk-cap-bg)');
+    expect(panelRule).toContain('inset: auto');
+    expect(panelRule).toContain('margin: 0');
+    expect(capsuleCss).toContain('background-image: none');
+    expect(capsuleCss).toContain(':popover-open');
     const resizeAfterRule = capsuleCss.match(/\.stk-cap-resize-nw::after\s*\{[^}]*\}/)?.[0] || '';
     expect(resizeAfterRule).not.toMatch(/\bopacity\s*:/);
     const desktopPillRule = capsuleCss.match(/#stk_capsule_dock_desktop\s+\.stk-cap-pill\s*\{[^}]*\}/)?.[0] || '';
     expect(desktopPillRule).not.toMatch(/backdrop-filter/);
+
+    // 支持 Popover API 时通过 Top Layer 脱离宿主 html 3D 透视树
+    const origShowPopover = HTMLElement.prototype.showPopover;
+    const origHidePopover = HTMLElement.prototype.hidePopover;
+    let popoverOpen = false;
+    const origMatches = HTMLElement.prototype.matches;
+    const showSpy = vi.fn(() => {
+      popoverOpen = true;
+    });
+    const hideSpy = vi.fn(() => {
+      popoverOpen = false;
+    });
+    HTMLElement.prototype.showPopover = showSpy;
+    HTMLElement.prototype.hidePopover = hideSpy;
+    HTMLElement.prototype.matches = function matches(sel) {
+      if (sel === ':popover-open') return popoverOpen;
+      return origMatches.call(this, sel);
+    };
+    try {
+      const cap = createFloatingCapsule({
+        id: 'top-layer-test',
+        getProfile: () => ({ defaultState: 'collapsed', onBlur: 'expanded' }),
+      });
+      const popPanel = document.querySelector('.stk-cap-panel[data-cap-id="top-layer-test"]');
+      expect(popPanel.getAttribute('popover')).toBe('manual');
+      expect(showSpy).not.toHaveBeenCalled();
+
+      cap.open();
+      expect(showSpy).toHaveBeenCalledTimes(1);
+      expect(popPanel.classList.contains('is-open')).toBe(true);
+
+      cap.close();
+      expect(hideSpy).toHaveBeenCalledTimes(1);
+      expect(popPanel.classList.contains('is-open')).toBe(false);
+
+      cap.destroy();
+    } finally {
+      if (origShowPopover === undefined) delete HTMLElement.prototype.showPopover;
+      else HTMLElement.prototype.showPopover = origShowPopover;
+      if (origHidePopover === undefined) delete HTMLElement.prototype.hidePopover;
+      else HTMLElement.prototype.hidePopover = origHidePopover;
+      HTMLElement.prototype.matches = origMatches;
+    }
 
     handle.unmount();
   });

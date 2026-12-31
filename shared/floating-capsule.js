@@ -228,7 +228,27 @@ export function createFloatingCapsule({
   panelEl.dataset.capId = id;
   panelEl.tabIndex = -1;
   panelEl.style.overscrollBehavior = 'contain';
+  const supportsPopover =
+    typeof panelEl.showPopover === 'function' && typeof panelEl.hidePopover === 'function';
+  if (supportsPopover) {
+    panelEl.setAttribute('popover', 'manual');
+  }
   document.body.appendChild(panelEl);
+
+  function setPanelVisible(visible) {
+    panelEl.classList.toggle('is-open', visible);
+    if (!supportsPopover) return;
+    try {
+      const isPopoverOpen = typeof panelEl.matches === 'function' && panelEl.matches(':popover-open');
+      if (visible && !isPopoverOpen && panelEl.isConnected) {
+        panelEl.showPopover();
+      } else if (!visible && isPopoverOpen) {
+        panelEl.hidePopover();
+      }
+    } catch {
+      // 忽略节点未连接或环境不支持 Top Layer 状态切换时的异常
+    }
+  }
 
   const stopBubble = e => e.stopPropagation();
   panelEl.addEventListener('mousedown', stopBubble);
@@ -366,7 +386,7 @@ export function createFloatingCapsule({
     syncMobileDockState();
     if (disabled) {
       opened = false;
-      panelEl.classList.remove('is-open');
+      setPanelVisible(false);
     }
     return disabled;
   }
@@ -390,7 +410,7 @@ export function createFloatingCapsule({
     if (syncVisibility(profile)) return;
 
     if (!opened) {
-      panelEl.classList.remove('is-open');
+      setPanelVisible(false);
       return;
     }
 
@@ -404,8 +424,8 @@ export function createFloatingCapsule({
         resetSize: resetPanelSize,
       });
     }
-    panelEl.classList.add('is-open');
     positionPanel();
+    setPanelVisible(true);
   }
 
   function open() {
@@ -421,7 +441,7 @@ export function createFloatingCapsule({
   function close() {
     if (destroyed || !opened) return;
     opened = false;
-    panelEl.classList.remove('is-open');
+    setPanelVisible(false);
   }
 
   function toggle() {
@@ -494,6 +514,7 @@ export function createFloatingCapsule({
     if (destroyed) return;
     destroyed = true;
     opened = false;
+    setPanelVisible(false);
     activeResizeCleanup?.(false);
     if (suppressOutsideClickTimer !== null) {
       window.clearTimeout(suppressOutsideClickTimer);
