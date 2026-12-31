@@ -3,8 +3,8 @@
  *
  * 特性：
  * - 桌面端右下角统一槽位堆叠、移动端 #send_form 顶部右侧统一槽位（独立于 QR 栏），多模块共存不重叠。
- * - 浮层面板直接挂载于 document.body（z-index: 2147482000），移动端使用显式像素 left/top/width 定位，
- *   规避 iOS Safari 下 bottom 锚定与 0x0 嵌套容器的渲染坑。
+ * - 浮层面板直接挂载于 document.body（z-index: 9991），位于主界面之上、独立工作台与模态框之下；
+ *   移动端使用显式像素 left/top/width 定位，规避 iOS Safari 下 bottom 锚定与 0x0 嵌套容器的渲染坑。
  * - 内置 PC/移动分端配置归一化与统一紧凑设置面板渲染器（默认形态 / 失焦行为 / 业务自定义扩展行）。
  * - 引用计数管理共享 CSS 与槽位容器，所有实例销毁后无痕清理。
  */
@@ -228,26 +228,10 @@ export function createFloatingCapsule({
   panelEl.dataset.capId = id;
   panelEl.tabIndex = -1;
   panelEl.style.overscrollBehavior = 'contain';
-  const supportsPopover =
-    typeof panelEl.showPopover === 'function' && typeof panelEl.hidePopover === 'function';
-  if (supportsPopover) {
-    panelEl.setAttribute('popover', 'manual');
-  }
   document.body.appendChild(panelEl);
 
   function setPanelVisible(visible) {
     panelEl.classList.toggle('is-open', visible);
-    if (!supportsPopover) return;
-    try {
-      const isPopoverOpen = typeof panelEl.matches === 'function' && panelEl.matches(':popover-open');
-      if (visible && !isPopoverOpen && panelEl.isConnected) {
-        panelEl.showPopover();
-      } else if (!visible && isPopoverOpen) {
-        panelEl.hidePopover();
-      }
-    } catch {
-      // 忽略节点未连接或环境不支持 Top Layer 状态切换时的异常
-    }
   }
 
   const stopBubble = e => e.stopPropagation();

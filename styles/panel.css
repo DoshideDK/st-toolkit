@@ -1,4 +1,4 @@
-/* 扩展总面板 Light DOM 外壳微调（内部设置表单全部运行于 Shadow DOM） */
+/* 扩展总面板 Light DOM 外壳微调 */
 
 .stk-version {
   font-size: 0.78em;
@@ -10,4 +10,50 @@
 
 .stk-body {
   padding: 2px 0;
+}
+
+/* ==================== 宿主 #chat 滚动层与毛玻璃静态层解耦 ==================== */
+/* 将毛玻璃模糊从滚动容器 #chat 下沉至静态非滚动伪元素 #sheld::before，
+   保留主题毛玻璃视觉的同时消除 macOS 触控板滚动时的 Backdrop RenderSurface 回读闪烁。 */
+#sheld::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 0 0 10px 10px;
+  backdrop-filter: blur(var(--SmartThemeBlurStrength));
+  -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength));
+}
+
+body.waifuMode #sheld::before {
+  border-radius: 20px 20px 10px 10px;
+}
+
+@media only screen and (min-width: 1024px) and (-webkit-min-device-pixel-ratio: 2) and (pointer: fine) {
+  #sheld::before {
+    bottom: 4px;
+  }
+}
+
+@media screen and (max-width: 1000px) {
+  body.PWA #sheld::before {
+    left: max(env(safe-area-inset-left), 2px);
+    right: max(env(safe-area-inset-right), 2px);
+    bottom: max(env(safe-area-inset-bottom), 15px);
+  }
+}
+
+body.no-blur #sheld::before,
+html[style*="--blurStrength: 0;"] #sheld::before,
+html[style*="--blurStrength:0;"] #sheld::before {
+  display: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+#chat,
+#send_form {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }

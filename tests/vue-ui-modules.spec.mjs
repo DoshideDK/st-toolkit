@@ -1127,12 +1127,10 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     okRow.click();
     expect(onJumpRecent).toHaveBeenCalledWith('r-ok');
 
-    // 浮层内部不引入 opacity-* 子合成组，避免叠加在 ST #chat backdrop-filter 滚动层上引发闪烁
-    const panelSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'modules/background-generate/BackgroundPanel.vue'),
-      'utf8',
-    );
-    expect(panelSrc).not.toMatch(/\bopacity-\d+/);
+    // 宿主 #chat 滚动层与毛玻璃静态层在 styles/panel.css 解耦，胶囊面板不进入 Top Layer 且层级低于工作台与模态框
+    const panelCss = fs.readFileSync(path.resolve(process.cwd(), 'styles/panel.css'), 'utf8');
+    expect(panelCss).toContain('#sheld::before');
+    expect(panelCss).toMatch(/#chat,\s*#send_form\s*\{[^}]*backdrop-filter:\s*none\s*!important/);
 
     const capsuleCss = fs.readFileSync(
       path.resolve(process.cwd(), 'shared/floating-capsule.css'),
@@ -1140,61 +1138,26 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     );
     const panelRule = capsuleCss.match(/\.stk-cap-panel\s*\{[^}]*\}/)?.[0] || '';
     expect(panelRule).toContain('overflow: hidden');
-    expect(panelRule).toContain('isolation: isolate');
-    expect(panelRule).toContain('contain: layout style paint');
-    expect(panelRule).toContain('transform: translateZ(0)');
-    expect(panelRule).toContain('backface-visibility: hidden');
-    expect(panelRule).toContain('background-color: var(--stk-cap-bg)');
-    expect(panelRule).toContain('inset: auto');
-    expect(panelRule).toContain('margin: 0');
-    expect(capsuleCss).toContain('background-image: none');
-    expect(capsuleCss).toContain(':popover-open');
-    const resizeAfterRule = capsuleCss.match(/\.stk-cap-resize-nw::after\s*\{[^}]*\}/)?.[0] || '';
-    expect(resizeAfterRule).not.toMatch(/\bopacity\s*:/);
-    const desktopPillRule = capsuleCss.match(/#stk_capsule_dock_desktop\s+\.stk-cap-pill\s*\{[^}]*\}/)?.[0] || '';
-    expect(desktopPillRule).not.toMatch(/backdrop-filter/);
+    const zMatch = panelRule.match(/z-index:\s*(\d+)/);
+    expect(zMatch).toBeTruthy();
+    const capZ = Number(zMatch[1]);
+    expect(capZ).toBeGreaterThan(3005);
+    expect(capZ).toBeLessThan(10020);
+    expect(capsuleCss).not.toContain(':popover-open');
 
-    // 支持 Popover API 时通过 Top Layer 脱离宿主 html 3D 透视树
-    const origShowPopover = HTMLElement.prototype.showPopover;
-    const origHidePopover = HTMLElement.prototype.hidePopover;
-    let popoverOpen = false;
-    const origMatches = HTMLElement.prototype.matches;
-    const showSpy = vi.fn(() => {
-      popoverOpen = true;
+    const cap = createFloatingCapsule({
+      id: 'layer-order-test',
+      getProfile: () => ({ defaultState: 'collapsed', onBlur: 'expanded' }),
     });
-    const hideSpy = vi.fn(() => {
-      popoverOpen = false;
-    });
-    HTMLElement.prototype.showPopover = showSpy;
-    HTMLElement.prototype.hidePopover = hideSpy;
-    HTMLElement.prototype.matches = function matches(sel) {
-      if (sel === ':popover-open') return popoverOpen;
-      return origMatches.call(this, sel);
-    };
     try {
-      const cap = createFloatingCapsule({
-        id: 'top-layer-test',
-        getProfile: () => ({ defaultState: 'collapsed', onBlur: 'expanded' }),
-      });
-      const popPanel = document.querySelector('.stk-cap-panel[data-cap-id="top-layer-test"]');
-      expect(popPanel.getAttribute('popover')).toBe('manual');
-      expect(showSpy).not.toHaveBeenCalled();
-
+      const capPanel = document.querySelector('.stk-cap-panel[data-cap-id="layer-order-test"]');
+      expect(capPanel.hasAttribute('popover')).toBe(false);
       cap.open();
-      expect(showSpy).toHaveBeenCalledTimes(1);
-      expect(popPanel.classList.contains('is-open')).toBe(true);
-
+      expect(capPanel.classList.contains('is-open')).toBe(true);
       cap.close();
-      expect(hideSpy).toHaveBeenCalledTimes(1);
-      expect(popPanel.classList.contains('is-open')).toBe(false);
-
-      cap.destroy();
+      expect(capPanel.classList.contains('is-open')).toBe(false);
     } finally {
-      if (origShowPopover === undefined) delete HTMLElement.prototype.showPopover;
-      else HTMLElement.prototype.showPopover = origShowPopover;
-      if (origHidePopover === undefined) delete HTMLElement.prototype.hidePopover;
-      else HTMLElement.prototype.hidePopover = origHidePopover;
-      HTMLElement.prototype.matches = origMatches;
+      cap.destroy();
     }
 
     handle.unmount();
