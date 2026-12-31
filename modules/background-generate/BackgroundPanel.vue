@@ -62,10 +62,14 @@ const sections = computed(() => [
   },
 ]);
 
-function badgeClass(status) {
-  if (status === 'done') return 'bg-emerald-400/16 text-[#6ee787]';
-  if (status === 'stopped') return 'bg-amber-400/18 text-[#f0ad4e]';
-  return 'bg-red-400/18 text-[#ff7b7b]';
+function badgeClass(status, dimmed = false) {
+  if (status === 'done') {
+    return dimmed ? 'bg-emerald-400/8 text-[#6ee78780]' : 'bg-emerald-400/16 text-[#6ee787]';
+  }
+  if (status === 'stopped') {
+    return dimmed ? 'bg-amber-400/9 text-[#f0ad4e80]' : 'bg-amber-400/18 text-[#f0ad4e]';
+  }
+  return dimmed ? 'bg-red-400/9 text-[#ff7b7b80]' : 'bg-red-400/18 text-[#ff7b7b]';
 }
 
 function badgeLabel(status) {
@@ -156,7 +160,7 @@ function handleClearRecent() {
                   >
                     <div
                       class="flex min-w-0 flex-1 flex-col gap-0.5"
-                      :class="q.paused ? 'opacity-85' : ''"
+                      :class="q.paused ? 'text-fg-muted' : ''"
                     >
                       <div class="truncate font-semibold">{{ q.title }}</div>
                       <div class="truncate text-[11px] text-fg-muted">{{ q.sub }}</div>
@@ -165,7 +169,7 @@ function handleClearRecent() {
                       <button
                         v-if="q.showPause"
                         type="button"
-                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-fg-muted opacity-80 outline-none transition-colors cursor-pointer hover:bg-white/[0.06] hover:text-fg hover:opacity-100"
+                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-fg-muted outline-none transition-colors cursor-pointer hover:bg-white/[0.06] hover:text-fg"
                         :title="q.paused ? '继续该队列' : '暂停该队列'"
                         @click.stop="onTogglePauseQueue?.(q.slotKey)"
                       >
@@ -174,7 +178,7 @@ function handleClearRecent() {
                       </button>
                       <button
                         type="button"
-                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-[#ff7b7b] opacity-80 outline-none transition-colors cursor-pointer hover:bg-danger-soft hover:opacity-100"
+                        class="inline-flex h-[22px] w-[22px] items-center justify-center rounded text-[#ff7b7bcc] outline-none transition-colors cursor-pointer hover:bg-danger-soft hover:text-[#ff7b7b]"
                         title="移出队列"
                         @click.stop="onRemoveQueueItem?.(q.slotKey, q.itemId)"
                       >
@@ -198,7 +202,7 @@ function handleClearRecent() {
                     </div>
                     <button
                       type="button"
-                      class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded text-[#ff7b7b] opacity-80 outline-none transition-colors cursor-pointer hover:bg-danger-soft hover:opacity-100"
+                      class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded text-[#ff7b7bcc] outline-none transition-colors cursor-pointer hover:bg-danger-soft hover:text-[#ff7b7b]"
                       title="中止该任务"
                       @click.stop="onStopTask?.(t.id)"
                     >
@@ -211,19 +215,28 @@ function handleClearRecent() {
                   <div
                     v-for="r in sec.items"
                     :key="r.id"
-                    class="flex items-center gap-1.5 rounded-[6px] bg-white/[0.06] px-[7px] py-[5px] transition-colors"
+                    class="flex items-center gap-1.5 rounded-[6px] px-[7px] py-[5px] transition-colors"
                     :class="[
-                      r.unread ? 'border-l-2 border-l-[#4a90e2]' : '',
-                      r.missing ? 'opacity-50 cursor-default' : 'cursor-pointer hover:bg-white/[0.11]',
+                      r.unread ? (r.missing ? 'border-l-2 border-l-[#4a90e280]' : 'border-l-2 border-l-[#4a90e2]') : '',
+                      r.missing ? 'bg-white/[0.03] cursor-default' : 'bg-white/[0.06] cursor-pointer hover:bg-white/[0.11]',
                     ]"
                     :title="r.fileName"
                     @click="!r.missing && onJumpRecent?.(r.id)"
                   >
                     <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div class="truncate font-semibold">{{ r.chName }}</div>
-                      <div class="truncate text-[11px] text-fg-muted">{{ r.sub }}</div>
+                      <div class="truncate font-semibold" :class="r.missing ? 'text-fg-dim' : ''">{{ r.chName }}</div>
+                      <div
+                        class="truncate text-[11px]"
+                        :class="r.missing ? 'text-fg-dim' : 'text-fg-muted'"
+                        :style="r.missing ? { color: 'color-mix(in srgb, var(--stk-fg) 35%, transparent)' } : null"
+                      >
+                        {{ r.sub }}
+                      </div>
                     </div>
-                    <span class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold" :class="badgeClass(r.status)">
+                    <span
+                      class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      :class="badgeClass(r.status, r.missing)"
+                    >
                       {{ badgeLabel(r.status) }}
                     </span>
                   </div>

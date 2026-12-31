@@ -1093,6 +1093,59 @@ describe('声明式设置引擎与非阻塞 StkSelect / Entry Slots', () => {
     handle.unmount();
   });
 
+  it('BackgroundPanel 置灰历史条目使用直接透明色且浮层具备合成层隔离，避免覆盖 #chat 滚动时闪烁', async () => {
+    const onJumpRecent = vi.fn();
+    const handle = mountShadowApp(
+      BackgroundPanel,
+      {
+        recentItems: [
+          { id: 'r-ok', chName: 'Alice', fileName: 'c-ok', sub: '当前 · #2楼 · 发送 · 100字 · 10s前', status: 'done', unread: false, missing: false },
+          { id: 'r-missing', chName: 'Bob', fileName: 'c-missing', sub: '已不存在 · #3楼 · 发送 · 80字 · 20s前', status: 'done', unread: false, missing: true },
+          { id: 'r-err', chName: 'Cara', fileName: 'c-err', sub: '#4楼 · 发送 · 0字 · 30s前', status: 'error', unread: false, missing: true },
+        ],
+        onJumpRecent,
+      },
+      { injectCss: false, layout: 'flex-col' },
+    );
+
+    await flushTicks(2);
+    const okRow = handle.shadowRoot.querySelector('[title="c-ok"]');
+    const missingRow = handle.shadowRoot.querySelector('[title="c-missing"]');
+    const errRow = handle.shadowRoot.querySelector('[title="c-err"]');
+    expect(okRow).toBeTruthy();
+    expect(missingRow).toBeTruthy();
+    expect(errRow).toBeTruthy();
+
+    expect(missingRow.classList.contains('bg-white/[0.03]')).toBe(true);
+    expect(missingRow.classList.contains('cursor-default')).toBe(true);
+    expect(errRow.classList.contains('bg-white/[0.03]')).toBe(true);
+
+    missingRow.click();
+    errRow.click();
+    expect(onJumpRecent).not.toHaveBeenCalled();
+
+    okRow.click();
+    expect(onJumpRecent).toHaveBeenCalledWith('r-ok');
+
+    // 浮层内部不引入 opacity-* 子合成组，避免叠加在 ST #chat backdrop-filter 滚动层上引发闪烁
+    const panelSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'modules/background-generate/BackgroundPanel.vue'),
+      'utf8',
+    );
+    expect(panelSrc).not.toMatch(/\bopacity-\d+/);
+
+    const capsuleCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'shared/floating-capsule.css'),
+      'utf8',
+    );
+    const panelRule = capsuleCss.match(/\.stk-cap-panel\s*\{[^}]*\}/)?.[0] || '';
+    expect(panelRule).toContain('isolation: isolate');
+    expect(panelRule).toContain('transform: translateZ(0)');
+    expect(panelRule).toContain('backface-visibility: hidden');
+
+    handle.unmount();
+  });
+
   it('QueueBar 渲染待发队列条目、状态文案并派发排序/编辑/清空动作', async () => {
     const onAction = vi.fn();
     const handle = mountShadowApp(
