@@ -12,7 +12,8 @@
  * 避免污染 settings.json 持久化配置，禁用模块时可完全无痕还原。
  */
 
-import { computeFocusScrollTop, isEditableElement } from '../../shared/utils.js';
+import { shouldBlockHostInteraction } from '../../shared/overlay-guard.js';
+import { computeFocusScrollTop, isEditableElement, isInputElementFocused } from '../../shared/utils.js';
 
 export { computeFocusScrollTop };
 
@@ -334,7 +335,8 @@ export default {
     const onKeyDown = e => {
       if (!e || e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       if (!SCROLL_NAV_KEYS.has(e.key)) return;
-      if (isEditableElement(e.target)) return;
+      if (shouldBlockHostInteraction(e) || st.isPopupOpen?.()) return;
+      if (isEditableElement(e.target) || isInputElementFocused({ event: e })) return;
       markUserInteracting(700);
     };
 
