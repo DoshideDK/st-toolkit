@@ -784,10 +784,18 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
 
   async function maybeSwitchToDetached() {
     if (!switchToNewChat) return { switched: false };
+    const normalizedTarget =
+      typeof ctx.st.normalizeFileName === 'function'
+        ? ctx.st.normalizeFileName(target.fileName)
+        : String(target.fileName ?? '').replace(/\.jsonl$/i, '');
+
     if (target.isCrossFolder) {
       if (target.targetCharIndex >= 0 && typeof stCtx.selectCharacterById === 'function') {
+        let switched = false;
         if (typeof ctx.st.selectCharacterChat === 'function') {
-          await ctx.st.selectCharacterChat(target.targetCharIndex, target.fileName, { switchMenu: true });
+          switched = Boolean(
+            await ctx.st.selectCharacterChat(target.targetCharIndex, target.fileName, { switchMenu: true }),
+          );
         } else {
           if (typeof ctx.st.selectCharacterById === 'function') {
             await ctx.st.selectCharacterById(target.targetCharIndex);
@@ -795,19 +803,34 @@ export async function executeDetachAsNewChat(ctx, entry, { newChatName, switchTo
             await stCtx.selectCharacterById(target.targetCharIndex);
           }
           await stCtx.openCharacterChat(target.fileName);
+          switched = ctx.st.getCurrentChatFileName?.(ctx.st.getContext()) === normalizedTarget;
         }
-        return { switched: true };
+        return switched
+          ? { switched: true }
+          : { switched: false, switchSkippedReason: `已保存到文件夹「${target.targetFolder}/」，但自动切换聊天失败` };
       }
       return { switched: false, switchSkippedReason: `已保存到文件夹「${target.targetFolder}/」，未找到对应角色卡，未自动切换` };
     }
+    let switched = false;
     if (info.isGroup) {
       await stCtx.openGroupChat(info.groupId, target.fileName);
+      const curInfo = getActiveChatContext(ctx);
+      switched = Boolean(
+        curInfo?.isGroup &&
+          String(curInfo.groupId) === String(info.groupId) &&
+          curInfo.currentFile === normalizedTarget,
+      );
     } else if (typeof ctx.st.selectCharacterChat === 'function' && info?.characterId !== null && info?.characterId !== undefined) {
-      await ctx.st.selectCharacterChat(info.characterId, target.fileName, { switchMenu: false });
+      switched = Boolean(
+        await ctx.st.selectCharacterChat(info.characterId, target.fileName, { switchMenu: false }),
+      );
     } else {
       await stCtx.openCharacterChat(target.fileName);
+      switched = ctx.st.getCurrentChatFileName?.(ctx.st.getContext()) === normalizedTarget;
     }
-    return { switched: true };
+    return switched
+      ? { switched: true }
+      : { switched: false, switchSkippedReason: `已独立保存新聊天「${target.fileName}」，但自动切换聊天失败` };
   }
 
   if (entry.isCurrentChat) {

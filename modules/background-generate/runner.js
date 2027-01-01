@@ -95,6 +95,7 @@ export async function startBackgroundTask({
   if (isPreppingPrompt()) {
     await whenPrepIdle();
   }
+  await runtime.getService?.('global-swipe')?.flushPendingSave?.();
   if (!st.isSingleCharChatReady()) return null;
 
   let native;

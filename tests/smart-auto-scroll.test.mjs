@@ -390,3 +390,98 @@ test('smart-auto-scroll：chat:jump-pending 直达目标楼层、defer 抑制误
     globalThis.window = prevWin;
   }
 });
+
+test('smart-auto-scroll：Shadow DOM 输入框或弹窗激活时的按键不误取消对齐稳定期', () => {
+  const fullChat = [
+    { is_user: false, is_system: false, mes: 'greeting' },
+    { is_user: true, is_system: false, mes: 'u1' },
+    { is_user: false, is_system: false, mes: 'long reply' },
+  ];
+  const env = createMockChatDom({
+    messages: fullChat,
+    heights: [600, 300, 1200],
+    viewportHeight: 800,
+    initialScrollTop: 0,
+  });
+
+  const winListeners = new Map();
+  let popupOpen = false;
+  let onChatChanged = null;
+  const cleanups = [];
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = {
+    getElementById: id => (id === 'chat' ? env.chatEl : null),
+  };
+  globalThis.window = {
+    innerHeight: 800,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatch(type, evt = {}) {
+      for (const fn of winListeners.get(type) || []) fn(evt);
+    },
+  };
+
+  try {
+    smartAutoScroll.enable({
+      st: {
+        getContext: () => ({
+          chat: fullChat,
+          eventTypes: { CHAT_CHANGED: 'CHAT_CHANGED' },
+        }),
+        isPopupOpen: () => popupOpen,
+        on: (_ev, fn) => {
+          onChatChanged = fn;
+          return () => {
+            onChatChanged = null;
+          };
+        },
+      },
+      bus,
+      onCleanup: fn => cleanups.push(fn),
+    });
+
+    onChatChanged();
+    assert.equal(env.chatEl.scrollTop, 900 - 16);
+
+    // 1. Shadow DOM 输入框内按空格：e.target 为 Shadow Host div，但 composedPath 含 INPUT，应忽略
+    globalThis.window.dispatch('keydown', {
+      key: ' ',
+      target: { tagName: 'DIV' },
+      composedPath: () => [{ tagName: 'INPUT' }, { tagName: 'DIV' }],
+    });
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 900 - 16);
+
+    // 2. 弹窗开启时按 PageUp：应忽略，不取消对齐锁
+    popupOpen = true;
+    globalThis.window.dispatch('keydown', {
+      key: 'PageUp',
+      target: { tagName: 'BODY' },
+    });
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 900 - 16);
+
+    // 3. 关闭弹窗后在正文区按 PageUp：正常交出控制权
+    popupOpen = false;
+    globalThis.window.dispatch('keydown', {
+      key: 'PageUp',
+      target: { tagName: 'BODY' },
+    });
+    env.chatEl.scrollTop = 200;
+    env.chatEl.scrollTop = env.chatEl.scrollHeight;
+    assert.equal(env.chatEl.scrollTop, 200);
+  } finally {
+    for (const fn of cleanups) fn();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});

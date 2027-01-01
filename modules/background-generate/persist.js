@@ -110,7 +110,10 @@ export function resolveJumpTargetPlan(chat, task) {
   return { kind: 'none', needsReveal: false };
 }
 
-async function applyJumpTargetInCurrentChat(task, { awaitSave = true, notifyMissing = true } = {}) {
+async function applyJumpTargetInCurrentChat(
+  task,
+  { awaitSave = true, notifyMissing = true, hydratedTaskIds = null } = {},
+) {
   const finalCtx = st.getContext();
   const gs = runtime.getService?.('global-swipe');
   const plan = resolveJumpTargetPlan(finalCtx?.chat, task);
@@ -119,6 +122,7 @@ async function applyJumpTargetInCurrentChat(task, { awaitSave = true, notifyMiss
     const activeTask = task.id ? tasks.get(task.id) : null;
     if (activeTask && activeTask.status === 'streaming') {
       applyTaskProgressToLiveChat(activeTask, { isFinal: false, autoScroll: false });
+      hydratedTaskIds?.add?.(activeTask.id);
     }
   };
 
@@ -177,13 +181,13 @@ async function applyJumpTargetInCurrentChat(task, { awaitSave = true, notifyMiss
  * 跨聊跳转命中 CHAT_CHANGED 时抢在首帧绘制前同步展开目标分支、回填流式文本并定位楼层，
  * 避免浏览器先画出目标聊天的默认分支或末条消息后再跳动。
  */
-export async function handlePendingCrossChatJumpOnChatChanged(currentKey) {
+export async function handlePendingCrossChatJumpOnChatChanged(currentKey, hydratedTaskIds = null) {
   const pending = activeCrossChatJump;
   if (!pending || pending.handled) return false;
   if (pending.chatKey && currentKey && pending.chatKey !== currentKey) return false;
 
   pending.handled = true;
-  await applyJumpTargetInCurrentChat(pending.task, { awaitSave: false, notifyMissing: true });
+  await applyJumpTargetInCurrentChat(pending.task, { awaitSave: false, notifyMissing: true, hydratedTaskIds });
   return true;
 }
 
@@ -258,6 +262,10 @@ export async function jumpToTask(task) {
       }
     }
   } else {
+    if (activeCrossChatJump) {
+      activeCrossChatJump = null;
+      bus.emit('chat:jump-pending', null);
+    }
     await applyJumpTargetInCurrentChat(task, { awaitSave: true, notifyMissing: true });
     if (mySeq !== jumpSeq) return;
   }

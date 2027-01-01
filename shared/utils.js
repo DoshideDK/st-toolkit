@@ -47,6 +47,8 @@ export function computeFocusScrollTop(chatEl, mesEl, currentScrollTop, { offset 
   return maxScrollTop > 0 ? Math.min(maxScrollTop, Math.max(0, nextScrollTop)) : Math.max(0, nextScrollTop);
 }
 
+let pendingScrollStabilizeRafId = null;
+
 /**
  * 将聊天视口滚动定位到指定楼层，支持显式滚动事件通知、可选闪烁高亮与次帧稳态对齐。
  */
@@ -54,33 +56,57 @@ export function scrollChatToMessage(
   mesId,
   { bus = null, offset = null, flashClass = '', flashDurationMs = 1400, stabilize = false } = {},
 ) {
+  if (
+    pendingScrollStabilizeRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(pendingScrollStabilizeRafId);
+    pendingScrollStabilizeRafId = null;
+  }
+
   bus?.emit?.('chat:explicit-scroll', { mesId, offset, stabilize });
 
-  const apply = () => {
-    if (typeof document === 'undefined') return false;
+  let appliedScrollTop = null;
+  const applyScroll = () => {
+    if (typeof document === 'undefined') return null;
     const chatEl = document.getElementById('chat');
     const mesEl = document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
-    if (!chatEl || !mesEl) return false;
+    if (!chatEl || !mesEl) return null;
 
     const target = computeFocusScrollTop(chatEl, mesEl, chatEl.scrollTop, { offset });
     if (target !== null) {
       chatEl.scrollTop = target;
+      appliedScrollTop = chatEl.scrollTop;
     }
-
-    if (flashClass) {
-      mesEl.classList.remove(flashClass);
-      void mesEl.offsetWidth;
-      mesEl.classList.add(flashClass);
-      window.setTimeout(() => mesEl.classList.remove(flashClass), flashDurationMs);
-    }
-    return true;
+    return { chatEl, mesEl };
   };
 
-  const ok = apply();
-  if (stabilize && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-    window.requestAnimationFrame(() => apply());
+  const first = applyScroll();
+  if (!first) return false;
+
+  if (flashClass) {
+    const { mesEl } = first;
+    mesEl.classList.remove(flashClass);
+    void mesEl.offsetWidth;
+    mesEl.classList.add(flashClass);
+    window.setTimeout(() => mesEl.classList.remove(flashClass), flashDurationMs);
   }
-  return ok;
+
+  if (stabilize && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    pendingScrollStabilizeRafId = window.requestAnimationFrame(() => {
+      pendingScrollStabilizeRafId = null;
+      if (typeof document === 'undefined') return;
+      const chatEl = document.getElementById('chat');
+      if (!chatEl) return;
+      // 若用户在首帧与次帧之间已手动滑离目标位置，次帧不再强拉回原楼层
+      if (appliedScrollTop !== null && Math.abs(chatEl.scrollTop - appliedScrollTop) > 2) {
+        return;
+      }
+      applyScroll();
+    });
+  }
+  return true;
 }
 
 /**

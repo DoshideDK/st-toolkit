@@ -554,11 +554,16 @@ export default {
       ctx.onCleanup(() => hiddenObserver.disconnect());
     }
 
-    // 存在尚未落盘的防抖切页时，在用户点击其他 UI（如切卡、发消息）或页面隐藏/卸载前立即刷盘，杜绝丢数据
+    // 存在尚未落盘的防抖切页时，在用户点击其他 UI、回车提交或页面隐藏/卸载前立即刷盘，杜绝丢数据
     const onPointerFlush = e => {
       if (!hasPendingDebouncedSave()) return;
       const el = e.target instanceof Element ? e.target : null;
       if (el?.closest?.('#chat .mes .swipe_left, #chat .mes .swipe_right')) return;
+      void flushDebouncedChatSave();
+    };
+    const onKeyCommitFlush = e => {
+      if (!hasPendingDebouncedSave()) return;
+      if (!e || e.isComposing || e.key !== 'Enter') return;
       void flushDebouncedChatSave();
     };
     const onPageHideFlush = () => {
@@ -570,16 +575,18 @@ export default {
       }
     };
     window.addEventListener('pointerdown', onPointerFlush, { capture: true, passive: true });
+    window.addEventListener('keydown', onKeyCommitFlush, { capture: true, passive: true });
     window.addEventListener('pagehide', onPageHideFlush);
     document.addEventListener('visibilitychange', onVisibilityFlush);
 
     ctx.onCleanup(() => {
       window.removeEventListener('pointerdown', onPointerFlush, true);
+      window.removeEventListener('keydown', onKeyCommitFlush, true);
       window.removeEventListener('pagehide', onPageHideFlush);
       document.removeEventListener('visibilitychange', onVisibilityFlush);
       resetPendingSwipeSteps();
       void flushDebouncedChatSave();
-      cancelDebouncedChatSave();
+      cancelDebouncedChatSave({ preserveQueuedSave: true });
       cleanupAllUI();
       activeCtx = null;
     });
@@ -595,13 +602,15 @@ export default {
       );
     }
 
-    ctx.onCleanup(
-      ctx.st.on('CHAT_CHANGED', () => {
-        resetPendingSwipeSteps();
-        cancelDebouncedChatSave();
-        refreshAllHistoricalSwipes(ctx);
-      }),
-    );
+    if (ev.CHAT_CHANGED) {
+      ctx.onCleanup(
+        ctx.st.on(ev.CHAT_CHANGED, () => {
+          resetPendingSwipeSteps();
+          cancelDebouncedChatSave();
+          refreshAllHistoricalSwipes(ctx);
+        }),
+      );
+    }
 
     // 监听 ST 聊天与消息生命周期事件，自动同步楼层 Swipe 状态
     ctx.onCleanup(

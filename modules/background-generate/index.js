@@ -198,12 +198,15 @@ export default {
       onCleanup(
         st.on(ev.CHAT_CHANGED, async () => {
           const currentKey = st.computeCurrentChatKey();
-          await handlePendingCrossChatJumpOnChatChanged(currentKey);
+          const hydratedTaskIds = new Set();
+          await handlePendingCrossChatJumpOnChatChanged(currentKey, hydratedTaskIds);
+
+          if (st.computeCurrentChatKey() !== currentKey) return;
 
           const activeHere = getActiveTasksForChat(currentKey);
           if (activeHere.length > 0) {
             for (const task of activeHere) {
-              if (task.status === 'streaming') {
+              if (task.status === 'streaming' && !hydratedTaskIds.has(task.id)) {
                 applyTaskProgressToLiveChat(task, { isFinal: false, autoScroll: false });
               }
             }

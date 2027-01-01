@@ -1442,3 +1442,79 @@ test('jumpToTask：跨角色跳至非默认聊天且目标位于隐藏分支时�
     globalThis.document = prevDoc;
   }
 });
+
+test('jumpToTask：跨聊跳转进行中被同聊跳转抢占时立即清空 chat:jump-pending 防止过期意图残留', async () => {
+  const pendingSignals = [];
+  const offPending = bus.on('chat:jump-pending', detail => pendingSignals.push(detail));
+  let releaseSelect = null;
+
+  const stCtx = {
+    characterId: 0,
+    groupId: null,
+    chatId: 'chat_a',
+    characters: [
+      { name: 'Alice', avatar: 'alice.png', chat: 'chat_a' },
+      { name: 'Bob', avatar: 'bob.png', chat: 'bob_chat' },
+    ],
+    chat: [
+      {
+        is_user: false,
+        mes: 'here',
+        swipe_id: 0,
+        swipes: ['here'],
+        swipe_info: [{ [SWIPE_ORIGIN_KEY]: 'task_same', extra: {} }],
+      },
+    ],
+    getCurrentChatId: () => stCtx.chatId,
+    selectCharacterById: async () => {
+      await new Promise(r => {
+        releaseSelect = r;
+      });
+    },
+    openCharacterChat: async () => {},
+    saveSettingsDebounced: () => {},
+  };
+
+  const prevGetService = runtime.getService;
+  const prevDoc = globalThis.document;
+  globalThis.document = { body: { dataset: {} }, getElementById: () => null };
+  runtime.getService = () => ({
+    flushPendingSave: async () => {},
+    revealBranchPath: async () => true,
+  });
+
+  try {
+    await withMockEnv(stCtx, async () => {
+      const crossPromise = jumpToTask({
+        id: 'task_cross',
+        status: 'done',
+        avatarUrl: 'bob.png',
+        chName: 'Bob',
+        fileName: 'bob_chat',
+        chatKey: 'char:bob.png:bob_chat',
+      });
+      await Promise.resolve();
+      assert.equal(pendingSignals.length, 1);
+      assert.equal(pendingSignals[0]?.chatKey, 'char:bob.png:bob_chat');
+
+      // 跨聊尚未返回时发起同聊跳转抢占，必须立即清除 chat:jump-pending
+      await jumpToTask({
+        id: 'task_same',
+        status: 'done',
+        avatarUrl: 'alice.png',
+        chName: 'Alice',
+        fileName: 'chat_a',
+        chatKey: 'char:alice.png:chat_a',
+      });
+      assert.equal(pendingSignals[pendingSignals.length - 1], null);
+
+      releaseSelect();
+      await crossPromise;
+      assert.equal(pendingSignals[pendingSignals.length - 1], null);
+    });
+  } finally {
+    offPending();
+    runtime.getService = prevGetService;
+    globalThis.document = prevDoc;
+  }
+});

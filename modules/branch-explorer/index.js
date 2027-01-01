@@ -7,6 +7,7 @@
  */
 
 import { CSS_PREFIX } from '../../core/meta.js';
+import { handlePendingBranchExplorerJumpOnChatChanged } from './jump.js';
 import { createBranchExplorerUI } from './ui.js';
 
 let uiController = null;
@@ -82,10 +83,19 @@ export default {
   enable(ctx) {
     uiController = createBranchExplorerUI(ctx);
 
+    const ev = ctx.st.getContext()?.eventTypes || {};
+    if (ev.CHAT_CHANGED) {
+      ctx.onCleanup(
+        ctx.st.on(ev.CHAT_CHANGED, async () => {
+          await handlePendingBranchExplorerJumpOnChatChanged(ctx);
+          uiController?.refreshIfOpen();
+        }),
+      );
+    }
+
     ctx.onCleanup(
       ctx.st.onMany(
         [
-          'CHAT_CHANGED',
           'MESSAGE_SWIPED',
           'MESSAGE_UPDATED',
           'MESSAGE_DELETED',

@@ -6,7 +6,7 @@ import { INTERCEPTOR_NAME, SETTINGS_KEY } from '../core/meta.js';
 import { registerGenerateInterceptor } from '../core/interceptor.js';
 import { getModuleSettings, saveSettings } from '../core/settings.js';
 import { registry } from '../core/registry.js';
-import { getActiveChatContext, getCurrentChatId, onMany, selectCharacterChat } from '../core/st-bridge.js';
+import { getActiveChatContext, getCurrentChatId, on, onMany, selectCharacterChat } from '../core/st-bridge.js';
 import {
   fetchCharacterChatList,
   fetchChatFile,
@@ -22,6 +22,7 @@ import {
   isEditableElement,
   promoteJQueryEventHandlers,
   runConcurrencyPool,
+  scrollChatToMessage,
 } from '../shared/utils.js';
 import {
   acquireKeepAlive,
@@ -611,5 +612,212 @@ test('st-bridge selectCharacterChat：跨角色非默认聊天单步直达，同
   } finally {
     globalThis.SillyTavern = prevST;
     globalThis.document = prevDoc;
+  }
+});
+
+test('st-bridge on 键名映射与 selectCharacterChat 浅加载/回滚/表单竞态防护', async () => {
+  const listeners = new Map();
+  let charEditCalls = 0;
+
+  const ctx = {
+    characterId: 0,
+    groupId: null,
+    characters: [
+      { name: 'Alice', avatar: 'alice.png', chat: 'a_chat1' },
+      { name: 'Bob', avatar: 'bob.png', chat: 'b_default', shallow: true },
+      { name: 'Cara', avatar: 'cara.png', chat: 'c_default', shallow: true },
+    ],
+    eventTypes: { CHAT_CHANGED: 'chat_id_changed' },
+    eventSource: {
+      on(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev).add(fn);
+      },
+      removeListener(ev, fn) {
+        listeners.get(ev)?.delete(fn);
+      },
+      emit(ev, ...args) {
+        for (const fn of [...(listeners.get(ev) || [])]) fn(...args);
+      },
+    },
+    getCurrentChatId: () => ctx.characters[ctx.characterId]?.chat || '',
+    selectCharacterById: async id => {
+      if (id === 1) {
+        ctx.characterId = 1;
+        ctx.characters[1] = { name: 'Bob', avatar: 'bob.png', chat: ctx.characters[1].chat };
+      } else if (id === 2) {
+        // 模拟 unshallow 替换了数组槽位对象，但随后切卡失败仍停留在旧角色
+        ctx.characters[2] = { name: 'Cara', avatar: 'cara.png', chat: ctx.characters[2].chat };
+      }
+    },
+    saveSettingsDebounced: () => {},
+  };
+
+  let formAction = 'editcharacter';
+  let formAvatar = '';
+  let selectedChatPole = '';
+  const mockJq = sel => ({
+    attr: name => (sel === '#form_create' && name === 'actiontype' ? formAction : ''),
+    val: v => {
+      if (sel === '#avatar_url_pole') return formAvatar;
+      if (sel === '#selected_chat_pole') {
+        if (v !== undefined) selectedChatPole = v;
+        return selectedChatPole;
+      }
+      return '';
+    },
+  });
+
+  const prevST = globalThis.SillyTavern;
+  const prevDoc = globalThis.document;
+  const prevJq = globalThis.$;
+  globalThis.SillyTavern = { getContext: () => ctx };
+  globalThis.document = { body: { classList: { contains: () => false } } };
+  globalThis.$ = mockJq;
+  try {
+    // 1. st.on 支持 eventTypes 键名自动映射为真实事件名，且解绑精准移除
+    let chatChangedHits = 0;
+    const off = on('CHAT_CHANGED', () => {
+      chatChangedHits++;
+    });
+    assert.equal(listeners.get('chat_id_changed')?.size, 1);
+    assert.equal(listeners.has('CHAT_CHANGED'), false);
+    ctx.eventSource.emit('chat_id_changed');
+    assert.equal(chatChangedHits, 1);
+    off();
+    ctx.eventSource.emit('chat_id_changed');
+    assert.equal(chatChangedHits, 1);
+
+    // 2. shallow 角色命中默认聊天时不触发多余 createOrEditCharacter 整卡写盘
+    const okDefault = await selectCharacterChat(1, 'b_default', {
+      switchMenu: false,
+      waitForCharacterSync: true,
+      loadNative: async () => ({
+        setActiveCharacter: () => {},
+        setActiveGroup: () => {},
+        createOrEditCharacter: async () => {
+          charEditCalls++;
+        },
+      }),
+    });
+    assert.equal(okDefault, true);
+    assert.equal(charEditCalls, 0);
+
+    // 3. 切卡失败且 characters[2] 已被 unshallow 替换引用时，回滚须作用在新对象上
+    const okFail = await selectCharacterChat(2, 'c_other', {
+      switchMenu: false,
+      waitForCharacterSync: true,
+      loadNative: async () => ({}),
+    });
+    assert.equal(okFail, false);
+    assert.equal(ctx.characters[2].chat, 'c_default');
+
+    // 4. 表单 #avatar_url_pole 为空串或 await loadNative 期间表单切换时，绝不误调 createOrEditCharacter
+    ctx.characterId = 0;
+    formAvatar = '';
+    await selectCharacterChat(1, 'b_new', {
+      switchMenu: false,
+      waitForCharacterSync: true,
+      loadNative: async () => ({
+        setActiveCharacter: () => {},
+        setActiveGroup: () => {},
+        createOrEditCharacter: async () => {
+          charEditCalls++;
+        },
+      }),
+    });
+    assert.equal(charEditCalls, 0);
+
+    ctx.characterId = 0;
+    ctx.characters[1].chat = 'b_default';
+    formAvatar = 'bob.png';
+    await selectCharacterChat(1, 'b_race', {
+      switchMenu: false,
+      waitForCharacterSync: true,
+      loadNative: async () => {
+        // 模拟异步加载期间用户把表单切到了别的角色
+        formAvatar = 'alice.png';
+        return {
+          setActiveCharacter: () => {},
+          setActiveGroup: () => {},
+          createOrEditCharacter: async () => {
+            charEditCalls++;
+          },
+        };
+      },
+    });
+    assert.equal(charEditCalls, 0);
+  } finally {
+    globalThis.SillyTavern = prevST;
+    globalThis.document = prevDoc;
+    if (prevJq === undefined) delete globalThis.$;
+    else globalThis.$ = prevJq;
+  }
+});
+
+test('scrollChatToMessage：次帧 rAF 尊重用户手动滚动且高亮仅触发一次', () => {
+  let scrollTop = 0;
+  let flashAddCount = 0;
+  const classSet = new Set();
+  const rafQueue = new Map();
+  let nextRafId = 1;
+
+  const chatEl = {
+    clientHeight: 800,
+    scrollHeight: 2400,
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v) {
+      scrollTop = v;
+    },
+    getBoundingClientRect: () => ({ top: 0, height: 800 }),
+  };
+  const mesEl = {
+    offsetWidth: 400,
+    classList: {
+      add(c) {
+        classSet.add(c);
+        flashAddCount++;
+      },
+      remove(c) {
+        classSet.delete(c);
+      },
+    },
+    getBoundingClientRect: () => ({ top: 900 - scrollTop, height: 900 }),
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = {
+    getElementById: id => (id === 'chat' ? chatEl : null),
+    querySelector: sel => (sel === '#chat > .mes[mesid="2"]' ? mesEl : null),
+  };
+  globalThis.window = {
+    requestAnimationFrame(fn) {
+      const id = nextRafId++;
+      rafQueue.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      rafQueue.delete(id);
+    },
+    setTimeout: () => 1,
+  };
+
+  try {
+    const ok = scrollChatToMessage(2, { flashClass: 'flash-hit', stabilize: true });
+    assert.equal(ok, true);
+    assert.equal(scrollTop, 884);
+    assert.equal(flashAddCount, 1);
+
+    // 模拟用户在首帧后手动滚到顶部，次帧 rAF 不得强拉回 884，也不得重复闪烁
+    scrollTop = 120;
+    for (const fn of [...rafQueue.values()]) fn();
+    assert.equal(scrollTop, 120);
+    assert.equal(flashAddCount, 1);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
   }
 });

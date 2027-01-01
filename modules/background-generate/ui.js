@@ -318,13 +318,15 @@ export function mountUI() {
               const item = recentTasks.find(x => x.id === id);
               if (!item) return;
               const loc = describeTaskLocation(item, st.computeCurrentChatKey(), st.getContext()?.chat);
+              if (loc.canJump) {
+                closeIfCollapseOnBlur();
+              }
               if (item.unread) {
                 item.unread = false;
                 persistRecentTasks();
                 renderCapsule();
               }
               if (!loc.canJump) return;
-              closeIfCollapseOnBlur();
               jumpToTask(item);
             },
             onTogglePauseQueue: slotKey => {

@@ -12,20 +12,23 @@ export function getContext() {
 }
 
 /**
- * 订阅 SillyTavern eventSource 事件，返回解绑函数。
+ * 订阅 SillyTavern eventSource 事件（支持直接传 eventTypes 键名或真实事件名），返回解绑函数。
  */
 export function on(eventName, handler) {
   if (!eventName || typeof handler !== 'function') {
     return () => {};
   }
-  const { eventSource } = getContext();
-  eventSource.on(eventName, handler);
+  const ctx = getContext();
+  const ev = ctx?.eventTypes || ctx?.event_types || {};
+  const resolved = Object.hasOwn(ev, eventName) ? ev[eventName] : eventName;
+  const { eventSource } = ctx;
+  eventSource.on(resolved, handler);
   return () => {
     try {
       if (typeof eventSource.removeListener === 'function') {
-        eventSource.removeListener(eventName, handler);
+        eventSource.removeListener(resolved, handler);
       } else if (typeof eventSource.off === 'function') {
-        eventSource.off(eventName, handler);
+        eventSource.off(resolved, handler);
       }
     } catch (_) {
       // 忽略解绑异常
@@ -433,20 +436,32 @@ async function openChatFileFast(targetId, targetFile, { waitForCharacterSync = f
   return getCurrentChatFileName(getContext()) === targetFile;
 }
 
+function isCharacterFormMatching(id, avatar, targetFile) {
+  const cur = getContext();
+  if (!cur || cur.groupId || String(cur.characterId) !== String(id) || getCurrentChatFileName(cur) !== targetFile) {
+    return false;
+  }
+  if (typeof $ === 'function') {
+    if ($('#form_create').attr('actiontype') !== 'editcharacter') return false;
+    const formAvatar = String($('#avatar_url_pole').val() ?? '');
+    if (avatar && (!formAvatar || formAvatar !== String(avatar))) return false;
+  }
+  return true;
+}
+
 async function syncCharacterCardSelectedChat(id, avatar, targetFile, { loadNative = loadNativeModules } = {}) {
   try {
-    const cur = getContext();
-    if (!cur || cur.groupId || String(cur.characterId) !== String(id) || getCurrentChatFileName(cur) !== targetFile) {
+    if (!isCharacterFormMatching(id, avatar, targetFile)) {
       return;
-    }
-    if (typeof $ === 'function') {
-      if ($('#form_create').attr('actiontype') !== 'editcharacter') return;
-      const formAvatar = String($('#avatar_url_pole').val() ?? '');
-      if (avatar && formAvatar && formAvatar !== String(avatar)) return;
-      $('#selected_chat_pole').val(targetFile);
     }
     const native =
       loadNative === loadNativeModules && cachedNativeModules ? cachedNativeModules : await loadNative();
+    if (!isCharacterFormMatching(id, avatar, targetFile)) {
+      return;
+    }
+    if (typeof $ === 'function') {
+      $('#selected_chat_pole').val(targetFile);
+    }
     if (typeof native?.createOrEditCharacter === 'function' && typeof CustomEvent === 'function') {
       await native.createOrEditCharacter(new CustomEvent('newChat'));
     }
@@ -483,8 +498,9 @@ export async function selectCharacterChat(
   const hadPrevChat = Object.hasOwn(ch, 'chat');
   const prevChat = ch.chat;
   const prevNormChat = normalizeFileName(prevChat);
-  const preAppliedTarget = Boolean(normalizedTarget && (ch.shallow || prevNormChat !== normalizedTarget));
-  if (normalizedTarget) {
+  // ST shallow 角色对象已包含真实 chat 字段，仅当目标不同于默认聊天时才需预写并在切卡后回写角色卡
+  const preAppliedTarget = Boolean(normalizedTarget && prevNormChat !== normalizedTarget);
+  if (preAppliedTarget) {
     ch.chat = normalizedTarget;
   }
 
@@ -492,8 +508,9 @@ export async function selectCharacterChat(
   const afterCtx = getContext();
   if (!selected || afterCtx?.groupId || String(afterCtx?.characterId) !== String(id)) {
     if (preAppliedTarget) {
-      if (hadPrevChat) ch.chat = prevChat;
-      else delete ch.chat;
+      const rollbackTarget = afterCtx?.characters?.[id] || ch;
+      if (hadPrevChat) rollbackTarget.chat = prevChat;
+      else delete rollbackTarget.chat;
     }
     return false;
   }

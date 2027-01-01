@@ -528,3 +528,111 @@ test('revealBranchPath：在 DOM 重绘与控件刷新后、进入 MESSAGE_SWIPE
     restoreDom();
   }
 });
+
+test('branch-tx：微任务窗口续存不丢盘、awaitSave:false 接入 flushPendingSave 且上游切分支裁剪下游待通知 ID', async () => {
+  const restoreDom = installMinimalDomMocks();
+  try {
+    let saveCalls = 0;
+    let releaseRevealSave = null;
+    const emittedIds = [];
+    const stCtx = {
+      chat: [
+        { is_user: true, mes: 'u0' },
+        {
+          is_user: false,
+          mes: 'A0',
+          swipe_id: 0,
+          swipes: ['A0', 'A1'],
+          swipe_info: [
+            { extra: {} },
+            { extra: {}, [BRANCH_TAIL_KEY]: [{ is_user: true, mes: 'u1-short' }] },
+          ],
+        },
+        { is_user: true, mes: 'u1-long' },
+        {
+          is_user: false,
+          mes: 'B0',
+          swipe_id: 0,
+          swipes: ['B0', 'B1'],
+          swipe_info: [{ extra: {} }, { extra: {} }],
+        },
+      ],
+      eventTypes: { MESSAGE_SWIPED: 'MESSAGE_SWIPED' },
+      eventSource: {
+        emit: async (_ev, id) => {
+          emittedIds.push(id);
+        },
+      },
+      updateMessageBlock: () => {},
+      saveChat: async () => {
+        saveCalls++;
+        if (saveCalls === 3) {
+          await new Promise(r => {
+            releaseRevealSave = r;
+          });
+        }
+      },
+    };
+
+    const { modCtx } = createModCtx(stCtx, { branchMode: 'dependency' });
+    modCtx.st.getCachedNativeModules = () => ({ redisplayChat: async () => {} });
+
+    // 1. 先滑下游 #3，再在防抖窗口内滑上游 #1 切到仅剩 3 层（#0..#2）的短分支：#3 必须被裁剪，绝不越界派发
+    await stepSwipe(modCtx, 3, 'right', { allowLast: true, wrapLeft: false });
+    await stepSwipe(modCtx, 1, 'right', { allowLast: false, wrapLeft: true });
+    assert.equal(stCtx.chat.length, 3);
+    await flushPendingMessageSwiped();
+    assert.deepEqual(emittedIds, [1]);
+
+    // 2. 在上一轮 flushDebouncedChatSave 结束后的 .then 微任务里立即再次切页并 flush，绝不因微任务空窗丢盘
+    const p1 = flushDebouncedChatSave();
+    const p2 = p1.then(async () => {
+      await stepSwipe(modCtx, 1, 'left', { allowLast: false, wrapLeft: true });
+      return flushDebouncedChatSave();
+    });
+    await p2;
+    assert.equal(saveCalls, 2);
+
+    // 3. revealBranchPath({ awaitSave: false }) 在途保存必须被 flushDebouncedChatSave() 等待完毕
+    const revealOk = await revealBranchPath(modCtx, [{ mesId: 1, swipeIndex: 1 }], {
+      scroll: false,
+      flash: false,
+      awaitSave: false,
+    });
+    assert.equal(revealOk, true);
+    let flushResolved = false;
+    const waitFlush = flushDebouncedChatSave().then(() => {
+      flushResolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(flushResolved, false);
+    releaseRevealSave();
+    await waitFlush;
+    assert.equal(flushResolved, true);
+    assert.equal(saveCalls, 3);
+
+    // 4. preserveQueuedSave: true 保留刚入队的尾随保存不丢盘
+    let holdSave = null;
+    stCtx.saveChat = async () => {
+      saveCalls++;
+      if (saveCalls === 4) {
+        await new Promise(r => {
+          holdSave = r;
+        });
+      }
+    };
+    await stepSwipe(modCtx, 1, 'left', { allowLast: false, wrapLeft: true });
+    const inFlight = flushDebouncedChatSave();
+    await stepSwipe(modCtx, 1, 'right', { allowLast: false, wrapLeft: true });
+    void flushDebouncedChatSave();
+    cancelDebouncedChatSave({ preserveQueuedSave: true });
+    holdSave();
+    await inFlight;
+    assert.equal(saveCalls, 5);
+  } finally {
+    resetPendingSwipeSteps();
+    cancelDebouncedChatSave();
+    restoreDom();
+  }
+});

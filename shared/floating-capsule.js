@@ -504,10 +504,18 @@ export function createFloatingCapsule({
 
   function destroy() {
     if (destroyed) return;
+    const wasOpen = opened;
     destroyed = true;
     opened = false;
     setPanelVisible(false);
     activeResizeCleanup?.(false);
+    if (wasOpen) {
+      try {
+        onClose?.();
+      } catch {
+        // 忽略销毁回调异常，继续回收 DOM 与监听
+      }
+    }
     if (suppressOutsideClickTimer !== null) {
       window.clearTimeout(suppressOutsideClickTimer);
       suppressOutsideClickTimer = null;

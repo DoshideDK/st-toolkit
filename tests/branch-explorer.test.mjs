@@ -23,12 +23,17 @@ import {
   toggleQueryToken,
 } from '../modules/branch-explorer/query-syntax.js';
 import { mergeChatTrees } from '../modules/branch-explorer/chat-loader.js';
+import { bus } from '../core/bus.js';
 import {
   analyzeMutationImpact,
   buildDetachedChatMessages,
   applyDeleteInChatArray,
   parseDetachedTargetInput,
 } from '../modules/branch-explorer/mutations.js';
+import {
+  handlePendingBranchExplorerJumpOnChatChanged,
+  jumpToBranchEntry,
+} from '../modules/branch-explorer/jump.js';
 
 function makeNestedChat() {
   return [
@@ -613,4 +618,95 @@ test('sortResultItems 与 formatEntryTime：支持相关优先、最新/最早�
   const now = Date.parse('2026-12-15T12:00:00.000Z');
   assert.match(formatEntryTime({ timestamp: tMid }, { now }), /^\d{2}-\d{2} \d{2}:\d{2}$/);
   assert.match(formatEntryTime({ timestamp: tOld }, { now }), /^2025-\d{2}-\d{2} \d{2}:\d{2}$/);
+});
+
+test('jumpToBranchEntry：切聊失败严禁污染旧聊天，成功时在 CHAT_CHANGED 首帧前展开隐藏分支', async () => {
+  const prevToastr = globalThis.toastr;
+  const toasts = { error: [], warning: [], info: [] };
+  globalThis.toastr = {
+    error: m => toasts.error.push(m),
+    warning: m => toasts.warning.push(m),
+    info: m => toasts.info.push(m),
+  };
+
+  const pendingSignals = [];
+  const offPending = bus.on('chat:jump-pending', detail => pendingSignals.push(detail));
+  const revealCalls = [];
+  let activeChatFile = 'chat_old';
+
+  const makeCtx = ({ selectResult, fireChatChanged = false }) => {
+    const ctx = {
+      st: {
+        getContext: () => ({
+          characterId: 0,
+          groupId: null,
+          characters: [{ name: 'Alice', avatar: 'alice.png', chat: activeChatFile }],
+          getCurrentChatId: () => activeChatFile,
+        }),
+        getActiveChatContext: () => ({
+          isGroup: false,
+          characterId: 0,
+          avatarUrl: 'alice.png',
+          currentFile: activeChatFile,
+        }),
+        normalizeFileName: f => String(f ?? '').replace(/\.jsonl$/i, ''),
+        makeChatKey: (a, f) => `char:${a}:${String(f ?? '').replace(/\.jsonl$/i, '')}`,
+        computeCurrentChatKey: () => `char:alice.png:${activeChatFile}`,
+        selectCharacterChat: async (_charId, file) => {
+          if (!selectResult) return false;
+          activeChatFile = file;
+          if (fireChatChanged) {
+            await handlePendingBranchExplorerJumpOnChatChanged(ctx);
+          }
+          return true;
+        },
+      },
+      getService: id => {
+        if (id === 'global-swipe') {
+          return {
+            flushPendingSave: async () => {},
+            revealBranchPath: async (steps, opts) => {
+              revealCalls.push({ steps, awaitSave: opts.awaitSave, file: activeChatFile });
+              return true;
+            },
+            scrollToMessage: () => true,
+          };
+        }
+        return null;
+      },
+    };
+    return ctx;
+  };
+
+  const hiddenEntry = {
+    isCurrentChat: false,
+    isOnCurrentMainline: false,
+    swipeable: true,
+    chatFile: 'chat_target',
+    mesId: 2,
+    steps: [{ mesId: 1, swipeIndex: 1 }, { mesId: 2, swipeIndex: 0 }],
+  };
+
+  try {
+    // 1. selectCharacterChat 返回 false：中止跳转并清理 chat:jump-pending，绝不调用 revealBranchPath
+    const failCtx = makeCtx({ selectResult: false });
+    const okFail = await jumpToBranchEntry(failCtx, hiddenEntry);
+    assert.equal(okFail, false);
+    assert.equal(revealCalls.length, 0);
+    assert.equal(toasts.error.length, 1);
+    assert.equal(pendingSignals[pendingSignals.length - 1], null);
+
+    // 2. 切聊成功且 CHAT_CHANGED 首帧前命中：以 awaitSave:false 展开一次且不重复展开
+    const okCtx = makeCtx({ selectResult: true, fireChatChanged: true });
+    const okJump = await jumpToBranchEntry(okCtx, hiddenEntry);
+    assert.equal(okJump, true);
+    assert.equal(revealCalls.length, 1);
+    assert.equal(revealCalls[0].file, 'chat_target');
+    assert.equal(revealCalls[0].awaitSave, false);
+    assert.equal(pendingSignals[pendingSignals.length - 1], null);
+  } finally {
+    offPending();
+    if (prevToastr === undefined) delete globalThis.toastr;
+    else globalThis.toastr = prevToastr;
+  }
 });

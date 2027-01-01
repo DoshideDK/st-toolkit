@@ -29,7 +29,7 @@ let internalSwipeEmitDepth = 0;
 let debouncedSaveTimer = null;
 let pendingSaveState = null;
 let saveInFlightPromise = null;
-let saveQueuedState = null;
+const saveTaskQueue = [];
 let debouncedSwipedTimer = null;
 let pendingSwipedModCtx = null;
 let pendingSwipedOriginKey = '';
@@ -47,7 +47,72 @@ function cancelPendingAnchorRafs() {
 }
 
 export function hasPendingDebouncedSave() {
-  return (debouncedSaveTimer !== null && pendingSaveState !== null) || saveQueuedState !== null;
+  return (
+    (debouncedSaveTimer !== null && pendingSaveState !== null) ||
+    saveTaskQueue.some(item => item.coalesceKey === 'debounced')
+  );
+}
+
+async function runSingleChatSave(targetState) {
+  if (!targetState?.modCtx?.st) return false;
+  if (isBgPrepping(targetState.modCtx)) {
+    const stillSame = await waitIfBgPrepping(targetState.modCtx);
+    if (!stillSame) return false;
+  }
+  if (targetState.originChatKey && targetState.modCtx.st.computeCurrentChatKey?.() !== targetState.originChatKey) {
+    return false;
+  }
+  const latestCtx = targetState.modCtx.st.getContext?.();
+  if (typeof latestCtx?.saveChat !== 'function') return false;
+  try {
+    await latestCtx.saveChat();
+    return true;
+  } catch (err) {
+    console.warn(LOG, targetState.saveErrorLabel, err);
+    return false;
+  }
+}
+
+function dropQueuedDebouncedSaves() {
+  for (let i = saveTaskQueue.length - 1; i >= 0; i--) {
+    if (saveTaskQueue[i].coalesceKey === 'debounced') {
+      saveTaskQueue.splice(i, 1);
+    }
+  }
+}
+
+function enqueueSaveTask(task, { coalesceKey = '' } = {}) {
+  if (saveInFlightPromise) {
+    if (coalesceKey && saveTaskQueue.length > 0 && saveTaskQueue[saveTaskQueue.length - 1].coalesceKey === coalesceKey) {
+      saveTaskQueue[saveTaskQueue.length - 1].task = task;
+    } else {
+      saveTaskQueue.push({ task, coalesceKey });
+    }
+    return saveInFlightPromise;
+  }
+
+  let chain;
+  chain = (async () => {
+    let savedAny = false;
+    let cur = task;
+    try {
+      while (cur) {
+        const ok = await cur();
+        if (ok) savedAny = true;
+        const next = saveTaskQueue.shift();
+        cur = next ? next.task : null;
+      }
+      return savedAny;
+    } finally {
+      // 在 async 体内同步复位，消除外层 .finally() 微任务空窗导致的新入队任务永久悬空
+      if (saveInFlightPromise === chain) {
+        saveInFlightPromise = null;
+      }
+    }
+  })();
+
+  saveInFlightPromise = chain;
+  return chain;
 }
 
 export function flushDebouncedChatSave() {
@@ -60,45 +125,7 @@ export function flushDebouncedChatSave() {
   if (!state?.modCtx?.st) {
     return saveInFlightPromise ? saveInFlightPromise.then(() => false) : Promise.resolve(false);
   }
-  if (saveInFlightPromise) {
-    saveQueuedState = state;
-    return saveInFlightPromise;
-  }
-
-  const runSave = targetState => {
-    if (!targetState?.modCtx?.st) return Promise.resolve(false);
-    if (targetState.originChatKey && targetState.modCtx.st.computeCurrentChatKey?.() !== targetState.originChatKey) {
-      return Promise.resolve(false);
-    }
-    const latestCtx = targetState.modCtx.st.getContext?.();
-    if (typeof latestCtx?.saveChat !== 'function') return Promise.resolve(false);
-    return Promise.resolve()
-      .then(() => latestCtx.saveChat())
-      .then(() => true)
-      .catch(err => {
-        console.warn(LOG, targetState.saveErrorLabel, err);
-        return false;
-      });
-  };
-
-  const chain = (async () => {
-    let savedAny = false;
-    let cur = state;
-    while (cur) {
-      const ok = await runSave(cur);
-      if (ok) savedAny = true;
-      cur = saveQueuedState;
-      saveQueuedState = null;
-    }
-    return savedAny;
-  })().finally(() => {
-    if (saveInFlightPromise === chain) {
-      saveInFlightPromise = null;
-    }
-  });
-
-  saveInFlightPromise = chain;
-  return chain;
+  return enqueueSaveTask(() => runSingleChatSave(state), { coalesceKey: 'debounced' });
 }
 
 export async function flushPendingMessageSwiped({ excludeMesId = null } = {}) {
@@ -117,14 +144,15 @@ export async function flushPendingMessageSwiped({ excludeMesId = null } = {}) {
   if (!modCtx?.st) return;
   if (originKey && modCtx.st.computeCurrentChatKey?.() !== originKey) return;
   const latestCtx = modCtx.st.getContext?.();
-  if (!latestCtx) return;
+  if (!latestCtx || !Array.isArray(latestCtx.chat)) return;
   for (const id of ids) {
     if (excludeMesId !== null && id === excludeMesId) continue;
+    if (!Number.isInteger(id) || id < 0 || id >= latestCtx.chat.length) continue;
     await emitInternalMessageSwiped(latestCtx, id);
   }
 }
 
-export function cancelDebouncedChatSave() {
+export function cancelDebouncedChatSave({ preserveQueuedSave = false } = {}) {
   cancelPendingAnchorRafs();
   if (debouncedSwipedTimer !== null) {
     clearTimeout(debouncedSwipedTimer);
@@ -138,7 +166,9 @@ export function cancelDebouncedChatSave() {
     debouncedSaveTimer = null;
   }
   pendingSaveState = null;
-  saveQueuedState = null;
+  if (!preserveQueuedSave) {
+    dropQueuedDebouncedSaves();
+  }
 }
 
 export function scheduleDebouncedMessageSwiped(modCtx, mesId) {
@@ -532,6 +562,12 @@ export async function commitSwipeMutation(
   }
 
   if (branchChanged) {
+    // 上游楼层切分支后，原下游楼层已被收起或替换，裁剪已失效的待通知 ID
+    for (const id of [...pendingSwipedMesIds]) {
+      if (id > redrawTailFromMesId) {
+        pendingSwipedMesIds.delete(id);
+      }
+    }
     modCtx.bus.emit('gs:branch:changed', { mesId });
   }
 
@@ -550,23 +586,19 @@ export async function commitSwipeMutation(
     debouncedSaveTimer = null;
   }
   pendingSaveState = null;
-  saveQueuedState = null;
+  dropQueuedDebouncedSaves();
 
-  const persist = async () => {
+  const originChatKey = modCtx?.st?.computeCurrentChatKey?.() ?? '';
+  const persistPromise = enqueueSaveTask(async () => {
     await flushPendingMessageSwiped({ excludeMesId: mesId });
     await emitInternalMessageSwiped(stCtx, mesId);
-
-    try {
-      await stCtx.saveChat();
-    } catch (err) {
-      console.warn(LOG, saveErrorLabel, err);
-    }
-  };
+    return await runSingleChatSave({ modCtx, originChatKey, saveErrorLabel });
+  });
 
   if (awaitSave) {
-    await persist();
+    await persistPromise;
   } else {
-    void persist();
+    void persistPromise;
   }
 }
 
@@ -690,7 +722,7 @@ export async function handleNativeSwipeRestore(modCtx, rawMesId, { onAfterRestor
         restorePrefixGhosts(stCtx.chat, mesId, targetInfo);
       }
       if (hasTail) {
-        stCtx.chat.push(...structuredClone(savedTail));
+        stCtx.chat.push(...savedTail);
         delete targetInfo[BRANCH_TAIL_KEY];
 
         await syncTailDOMAfterBranchSwitch(modCtx, stCtx, mesId);
